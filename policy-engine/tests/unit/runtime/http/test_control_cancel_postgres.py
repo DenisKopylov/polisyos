@@ -328,6 +328,7 @@ def test_pg_completion_and_cancellation_use_one_row_first_order(
     from polisyos.runtime.http.services.control_plane_store import (
         GenericModelInputEvaluationFrontierValue,
     )
+    from polisyos.runtime.http.services.control_worker import ControlWorker
     from polisyos.runtime.quality.acquisition_evaluation import (
         GenericModelInputEvaluationBasisV1,
     )
@@ -385,9 +386,13 @@ def test_pg_completion_and_cancellation_use_one_row_first_order(
     with client:
         service = client.app.state.runtime_container.control_service
         assert service is not None
-        assert service._worker is None, (
-            "external-worker profile must not start an in-process worker"
+        maintenance_worker = service._worker
+        assert isinstance(maintenance_worker, ControlWorker)
+        assert maintenance_worker._handler is None
+        assert maintenance_worker._maintenance_callback == (
+            service._run_external_control_worker_maintenance
         )
+        assert maintenance_worker._thread is not None and maintenance_worker._thread.is_alive()
         assert service.execution_policy_resolver.default_profile == "dev"
         assert service.execution_policy_resolver.worker_backend == "external"
         assert service.execution_policy_resolver.state_store_backend == "postgres"
@@ -419,6 +424,16 @@ def test_pg_completion_and_cancellation_use_one_row_first_order(
             kind="natural_language_run",
             run_id=cas_run_id,
         )
+        queued_source = owner.get_job(source_job.job_id)
+        assert queued_source is not None
+        assert (queued_source.state, queued_source.attempt, queued_source.lease_owner) == (
+            "pending",
+            0,
+            None,
+        )
+        assert maintenance_worker.dispatch_once() is False
+        assert owner.get_job(source_job.job_id) == queued_source
+        assert owner.list_worker_leases(active_only=True) == []
         source_worker = f"terminal-race-source-{uuid.uuid4().hex}"
         source_lease = owner.lease_next_job(worker_id=source_worker, lease_seconds=60)
         assert source_lease is not None and source_lease.job_id == source_job.job_id

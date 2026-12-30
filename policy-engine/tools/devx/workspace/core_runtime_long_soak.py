@@ -117,8 +117,13 @@ def _build_parser() -> argparse.ArgumentParser:
         "--source-revision", help="Full source Git revision for the rehearsal manifest."
     )
     parser.add_argument(
-        "--runtime-manifest-digest",
-        help="SHA-256 digest from the 10.11 runtime workload manifest.",
+        "--runtime-profile-root",
+        type=Path,
+        help="Directory containing the verified 10.11 runtime workload manifest and inputs.",
+    )
+    parser.add_argument(
+        "--expected-runtime-manifest-digest",
+        help="Optional digest cross-check; the manifest artifact is still required and recomputed.",
     )
     parser.add_argument(
         "--schema-profile", help="Explicit non-public disposable PostgreSQL schema."
@@ -726,10 +731,20 @@ def _run_postgres_control_rehearsal(args: argparse.Namespace) -> dict[str, objec
         run_postgres_control_rehearsal,
         validate_new_rehearsal_cas_root,
     )
+    from tools.quality.testing.stand2_workload_manifest import verify_workload_manifest
+
+    if args.runtime_profile_root is None:
+        raise ValueError("runtime workload profile root is required")
+    runtime_workload = verify_workload_manifest(
+        args.runtime_profile_root,
+        args.runtime_profile_root / "runtime-workload-manifest.json",
+        expected_digest=args.expected_runtime_manifest_digest,
+        source_root=Path(__file__).resolve(strict=True).parents[3],
+    )
 
     manifest = build_control_rehearsal_manifest(
         source_revision=args.source_revision,
-        runtime_manifest_digest=args.runtime_manifest_digest,
+        runtime_workload=runtime_workload,
         schema_profile=args.schema_profile,
         execution_profile=args.execution_profile,
         seed=args.seed,
@@ -776,7 +791,7 @@ def _write_control_rehearsal_summary(path: Path, report: dict[str, object]) -> N
         f"- Status: `{report.get('status')}`",
         f"- Error code: `{report.get('error_code')}`",
         f"- Source revision: `{manifest.get('source_revision')}`",
-        "- Runtime workload digest (caller-declared external input; not verified by this runner): "
+        "- Runtime workload digest (recomputed from the verified 10.11 workload profile): "
         f"`{manifest.get('runtime_manifest_digest')}`",
         f"- Schema profile: `{manifest.get('schema_profile')}`",
         f"- Worker profile: `{manifest.get('execution_profile')}`",
@@ -808,14 +823,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     explicit_inputs = (
         args.source_revision,
-        args.runtime_manifest_digest,
+        args.runtime_profile_root,
         args.schema_profile,
         args.run_identity,
     )
     if args.postgres_control_rehearsal:
         if not all(explicit_inputs):
             parser.error(
-                "PostgreSQL rehearsal requires source revision, runtime manifest digest, "
+                "PostgreSQL rehearsal requires source revision, runtime profile root, "
                 "schema profile, and run identity"
             )
         try:
@@ -848,6 +863,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--rehearsal-cas-root requires --postgres-control-rehearsal")
     if (
         any(value is not None for value in explicit_inputs)
+        or args.expected_runtime_manifest_digest is not None
         or args.seed != 1015
         or args.execution_profile != "dev"
     ):

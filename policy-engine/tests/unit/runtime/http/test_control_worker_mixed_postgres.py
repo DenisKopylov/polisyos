@@ -19,6 +19,7 @@ from tools.devx.workspace import core_runtime_control_rehearsal as rehearsal
 DISPOSABLE_POSTGRES_DSN_ENV = "POLISYOS_TEST_C57_DISPOSABLE_PG_DSN"
 SOURCE_REVISION_ENV = "POLISYOS_TEST_C57_SOURCE_REVISION"
 RUNTIME_MANIFEST_DIGEST_ENV = "POLISYOS_TEST_1011_RUNTIME_MANIFEST_DIGEST"
+RUNTIME_PROFILE_ROOT_ENV = "POLISYOS_TEST_1011_RUNTIME_PROFILE_ROOT"
 _SCHEMA_PROFILE = "rehearsal10"
 _RUN_IDENTITY = "block10-local-profile"
 _SEED = 1015
@@ -166,15 +167,22 @@ def test_mixed_postgres_worker_profile_refuses_cancelled_late_attempt(
         _job_execution_scope,
         _sql_cancel,
     )
+    from tools.quality.testing.stand2_workload_manifest import verify_workload_manifest
 
     source_revision = os.getenv(SOURCE_REVISION_ENV)
-    runtime_manifest_digest = os.getenv(RUNTIME_MANIFEST_DIGEST_ENV)
-    assert source_revision, f"{SOURCE_REVISION_ENV} must be supplied by the caller"
-    assert runtime_manifest_digest, f"{RUNTIME_MANIFEST_DIGEST_ENV} must be supplied by the caller"
+    profile_root_raw = os.getenv(RUNTIME_PROFILE_ROOT_ENV)
+    assert profile_root_raw, f"{RUNTIME_PROFILE_ROOT_ENV} must identify the collected profile root"
+    profile_root = Path(profile_root_raw)
+    runtime_workload = verify_workload_manifest(
+        profile_root,
+        profile_root / "runtime-workload-manifest.json",
+        expected_digest=os.getenv(RUNTIME_MANIFEST_DIGEST_ENV),
+        source_root=Path(__file__).resolve(strict=True).parents[4],
+    )
 
     manifest = rehearsal.build_control_rehearsal_manifest(
+        runtime_workload=runtime_workload,
         source_revision=source_revision,
-        runtime_manifest_digest=runtime_manifest_digest,
         schema_profile=_SCHEMA_PROFILE,
         seed=_SEED,
         run_identity=_RUN_IDENTITY,

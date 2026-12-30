@@ -13,7 +13,7 @@ import stat
 import subprocess
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
         ControlPlaneStore,
         ControlWorkerLeaseRecord,
     )
+    from tools.quality.testing.stand2_workload_manifest import VerifiedWorkloadManifest
 
 DISPOSABLE_POSTGRES_DSN_ENV = "POLISYOS_TEST_C57_DISPOSABLE_PG_DSN"
 CONTROL_PROFILE_SCHEMA = "polisyos.runtime.control_rehearsal_manifest.v1"
@@ -75,6 +76,8 @@ _CONTROL_SCHEMA_TABLES = (
     "runtime_scenario_heads",
     "runtime_step_up_replays",
     "runtime_human_decision_reservations",
+    "runtime_framing_proposal_heads",
+    "runtime_framing_proposal_reservations",
 )
 _EXPECTED_SQL_TABLE_DELTA = dict.fromkeys(_CONTROL_SCHEMA_TABLES, 0)
 _EXPECTED_SQL_TABLE_DELTA.update(
@@ -137,10 +140,11 @@ class ControlOperation:
 
 @dataclass(frozen=True, slots=True)
 class ControlRehearsalManifest:
-    """Bind deterministic operation identities to a declared local test profile."""
+    """Bind deterministic operation identities to a verified local test profile."""
 
     source_revision: str
     runtime_manifest_digest: str
+    runtime_profile_root: Path = field(repr=False)
     schema_profile: str
     execution_profile: Literal["dev", "research"]
     seed: int
@@ -162,6 +166,7 @@ class ControlRehearsalManifest:
             "schema_version": CONTROL_PROFILE_SCHEMA,
             "source_revision": self.source_revision,
             "runtime_manifest_digest": self.runtime_manifest_digest,
+            "runtime_manifest_path": "runtime-workload-manifest.json",
             "schema_profile": self.schema_profile,
             "execution_profile": self.execution_profile,
             "seed": self.seed,
@@ -237,14 +242,32 @@ def _sha256(payload: bytes) -> str:
 
 def build_control_rehearsal_manifest(
     *,
-    source_revision: str,
-    runtime_manifest_digest: str,
+    runtime_workload: VerifiedWorkloadManifest,
     schema_profile: str,
     execution_profile: Literal["dev", "research"] = "dev",
     seed: int = 1015,
     run_identity: str,
+    source_revision: str | None = None,
 ) -> ControlRehearsalManifest:
-    """Create the same ordered three-operation profile from the same explicit inputs."""
+    """Create operation identities from a verified 10.11 workload manifest."""
+    from tools.quality.testing.stand2_workload_manifest import VerifiedWorkloadManifest
+
+    if not isinstance(runtime_workload, VerifiedWorkloadManifest):
+        raise ControlRehearsalInputError("verified_runtime_workload_manifest_required")
+    profile_root = runtime_workload.manifest_path.parent
+    if (
+        runtime_workload.manifest_path.name != "runtime-workload-manifest.json"
+        or runtime_workload.profile_path.parent != profile_root
+        or runtime_workload.profile_path.name != "profile.json"
+        or runtime_workload.receipt_path.parent != profile_root
+        or runtime_workload.receipt_path.name != "python-receipt.json.gz"
+    ):
+        raise ControlRehearsalInputError("runtime_workload_manifest_path_invalid")
+    runtime_manifest_digest = runtime_workload.workload_digest
+    manifest_source_revision = runtime_workload.source_revision
+    if source_revision is not None and source_revision != manifest_source_revision:
+        raise ControlRehearsalInputError("runtime_workload_source_revision_mismatch")
+    source_revision = manifest_source_revision
     if type(source_revision) is not str or not _REVISION_RE.fullmatch(source_revision):
         raise ControlRehearsalInputError("source_revision_must_be_full_git_sha")
     if type(runtime_manifest_digest) is not str or not _SHA256_RE.fullmatch(
@@ -302,6 +325,7 @@ def build_control_rehearsal_manifest(
     return ControlRehearsalManifest(
         source_revision=source_revision,
         runtime_manifest_digest=runtime_manifest_digest,
+        runtime_profile_root=profile_root,
         schema_profile=schema_profile,
         execution_profile=execution_profile,
         seed=seed,
@@ -579,6 +603,11 @@ def _read_head_revision() -> str:
     return revision
 
 
+def _runtime_workload_source_root() -> Path:
+    """Resolve the checkout whose selected sources must match the workload receipt."""
+    return Path(__file__).resolve(strict=True).parents[3]
+
+
 def _first_mapping_row(rows: list[Any]) -> Mapping[str, Any] | None:
     if not rows:
         return None
@@ -595,54 +624,13 @@ def _schema_control_counts(store: ControlPlaneStore) -> dict[str, int]:
     table_names = {str(row["table_name"]) for row in discovered if isinstance(row, Mapping)}
     if table_names != set(_CONTROL_SCHEMA_TABLES):
         raise ControlRehearsalInputError("control_schema_table_set_mismatch")
-    rows = store._fetchall(
-        """
-SELECT 'control_jobs' AS table_name, COUNT(*) AS row_count FROM control_jobs
-UNION ALL
-SELECT 'control_job_events' AS table_name, COUNT(*) AS row_count FROM control_job_events
-UNION ALL
-SELECT 'control_pre_admission_attempts' AS table_name, COUNT(*) AS row_count FROM control_pre_admission_attempts
-UNION ALL
-SELECT 'control_pre_admission_attempt_events' AS table_name, COUNT(*) AS row_count FROM control_pre_admission_attempt_events
-UNION ALL
-SELECT 'control_job_progress' AS table_name, COUNT(*) AS row_count FROM control_job_progress
-UNION ALL
-SELECT 'runtime_acquisition_action_heads' AS table_name, COUNT(*) AS row_count FROM runtime_acquisition_action_heads
-UNION ALL
-SELECT 'runtime_acquisition_evaluation_frontier_heads' AS table_name, COUNT(*) AS row_count FROM runtime_acquisition_evaluation_frontier_heads
-UNION ALL
-SELECT 'runtime_acquisition_evaluation_frontier_versions' AS table_name, COUNT(*) AS row_count FROM runtime_acquisition_evaluation_frontier_versions
-UNION ALL
-SELECT 'runtime_generic_model_input_evaluation_frontier_heads' AS table_name, COUNT(*) AS row_count FROM runtime_generic_model_input_evaluation_frontier_heads
-UNION ALL
-SELECT 'runtime_generic_model_input_evaluation_frontier_versions' AS table_name, COUNT(*) AS row_count FROM runtime_generic_model_input_evaluation_frontier_versions
-UNION ALL
-SELECT 'runtime_generic_model_input_evaluation_uses' AS table_name, COUNT(*) AS row_count FROM runtime_generic_model_input_evaluation_uses
-UNION ALL
-SELECT 'control_worker_leases' AS table_name, COUNT(*) AS row_count FROM control_worker_leases
-UNION ALL
-SELECT 'control_outbox_events' AS table_name, COUNT(*) AS row_count FROM control_outbox_events
-UNION ALL
-SELECT 'control_search_hte_delivery_order' AS table_name, COUNT(*) AS row_count FROM control_search_hte_delivery_order
-UNION ALL
-SELECT 'control_diagnostic_events' AS table_name, COUNT(*) AS row_count FROM control_diagnostic_events
-UNION ALL
-SELECT 'runtime_operation_intents' AS table_name, COUNT(*) AS row_count FROM runtime_operation_intents
-UNION ALL
-SELECT 'runtime_protected_promotion_effects' AS table_name, COUNT(*) AS row_count FROM runtime_protected_promotion_effects
-UNION ALL
-SELECT 'runtime_protected_promotion_heads' AS table_name, COUNT(*) AS row_count FROM runtime_protected_promotion_heads
-UNION ALL
-SELECT 'control_dead_letter_jobs' AS table_name, COUNT(*) AS row_count FROM control_dead_letter_jobs
-UNION ALL
-SELECT 'runtime_scenario_heads' AS table_name, COUNT(*) AS row_count FROM runtime_scenario_heads
-UNION ALL
-SELECT 'runtime_step_up_replays' AS table_name, COUNT(*) AS row_count FROM runtime_step_up_replays
-UNION ALL
-SELECT 'runtime_human_decision_reservations' AS table_name, COUNT(*) AS row_count FROM runtime_human_decision_reservations
-""",
-        (),
+    # These names are code-owned constants, after requiring the database set to
+    # match the same exact tuple. They are not caller-controlled identifiers.
+    count_query = "\nUNION ALL\n".join(
+        f"SELECT '{table_name}' AS table_name, COUNT(*) AS row_count FROM {table_name}"  # noqa: S608
+        for table_name in _CONTROL_SCHEMA_TABLES
     )
+    rows = store._fetchall(count_query, ())
     counts = {
         str(row["table_name"]): int(row["row_count"]) for row in rows if isinstance(row, Mapping)
     }
@@ -1042,17 +1030,68 @@ def run_postgres_control_rehearsal(
             error_code=exc.args[0] if exc.args else "cas_root_invalid",
             inputs_read=[],
         )
+    from tools.quality.testing.stand2_workload_manifest import (
+        WorkloadManifestError,
+        verify_workload_manifest,
+    )
+
+    profile_root = manifest.runtime_profile_root
+    try:
+        runtime_workload = verify_workload_manifest(
+            profile_root,
+            profile_root / "runtime-workload-manifest.json",
+            source_root=_runtime_workload_source_root(),
+        )
+    except WorkloadManifestError:
+        return _base_report(
+            manifest,
+            status="not_established",
+            error_code="runtime_workload_manifest_unverified",
+            inputs_read=[
+                {
+                    "name": "10.11 runtime workload manifest",
+                    "source": "fixed profile manifest, census inputs and compressed pytest receipt",
+                    "status": "refused",
+                    "error_code": "runtime_workload_manifest_unverified",
+                }
+            ],
+        )
+    if (
+        runtime_workload.workload_digest != manifest.runtime_manifest_digest
+        or runtime_workload.source_revision != manifest.source_revision
+    ):
+        return _base_report(
+            manifest,
+            status="not_established",
+            error_code="runtime_workload_manifest_changed_after_binding",
+            inputs_read=[
+                {
+                    "name": "10.11 runtime workload manifest",
+                    "source": "fixed profile manifest, census inputs and compressed pytest receipt",
+                    "status": "mismatch",
+                    "recomputed_sha256": runtime_workload.workload_digest,
+                    "bound_sha256": manifest.runtime_manifest_digest,
+                    "recomputed_source_revision": runtime_workload.source_revision,
+                    "bound_source_revision": manifest.source_revision,
+                }
+            ],
+        )
     inputs_read: list[dict[str, Any]] = [
         {
-            "name": "runtime workload manifest digest",
-            "source": "caller-supplied external digest; workload content is not read by this runner",
-            "status": "declared_not_verified",
-            "sha256": manifest.runtime_manifest_digest,
+            "name": "10.11 runtime workload manifest",
+            "source": "canonical manifest, selector census, source bindings and compressed pytest receipt",
+            "status": "verified",
+            "path": "runtime-workload-manifest.json",
+            "sha256": runtime_workload.workload_digest,
+            "selected_python_files": runtime_workload.totals["selected_python_files"],
+            "selected_dashboard_files": runtime_workload.totals["selected_dashboard_files"],
+            "selected_pytest_cases": runtime_workload.totals["selected_pytest_cases"],
+            "selected_vitest_cases": runtime_workload.totals["selected_vitest_cases"],
         },
         {
             "name": "source revision",
-            "source": "caller and local git HEAD",
-            "status": "declared",
+            "source": "verified 10.11 runtime workload manifest and local git HEAD",
+            "status": "bound_to_workload_manifest",
             "value": manifest.source_revision,
         },
         {
@@ -1131,7 +1170,7 @@ def run_postgres_control_rehearsal(
         )
     repeat_manifest = build_control_rehearsal_manifest(
         source_revision=manifest.source_revision,
-        runtime_manifest_digest=manifest.runtime_manifest_digest,
+        runtime_workload=runtime_workload,
         schema_profile=manifest.schema_profile,
         execution_profile=manifest.execution_profile,
         seed=manifest.seed,

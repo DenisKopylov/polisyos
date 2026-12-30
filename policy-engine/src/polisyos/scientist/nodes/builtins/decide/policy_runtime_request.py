@@ -76,6 +76,31 @@ class PolicyRuntimeRequest:
     causal_method_params: dict[str, JsonValue]
     method_metric_source_run_id: str | None = None
     method_metric_source_request_status: Literal["absent", "requested", "invalid"] = "absent"
+    selected_period_deficit_projection_ref: ArtifactRef | None = None
+
+
+def _parse_selected_period_deficit_projection_ref(
+    params: Mapping[str, object],
+) -> ArtifactRef | None:
+    """Accept only the existing profiled candidate period-deficit artifact ref."""
+    raw_ref = params.get("selected_period_deficit_projection_ref")
+    if raw_ref is None:
+        return None
+    try:
+        selected_ref = (
+            raw_ref
+            if isinstance(raw_ref, ArtifactRef)
+            else ArtifactRef.model_validate(raw_ref, strict=True)
+        )
+        from polisyos.scientist.methods.search.objective import BudgetDeficitObjective
+
+        BudgetDeficitObjective(
+            expected_unit="usd",
+            selected_period_deficit_projection_ref=selected_ref,
+        )
+    except (TypeError, ValueError):
+        raise ValueError("selected_period_deficit_projection_ref_invalid") from None
+    return selected_ref
 
 
 def resolve_policy_runtime_request(
@@ -95,6 +120,9 @@ def resolve_policy_runtime_request(
     )
     method_metric_source_run_id, method_metric_source_request_status = (
         _parse_method_metric_source_request(state.params)
+    )
+    selected_period_deficit_projection_ref = _parse_selected_period_deficit_projection_ref(
+        state.params
     )
     ambiguity_required = phase3_ambiguity_required(ctx, state, candidate=candidate)
     ambiguity_certificate_ref = ensure_optimization_ambiguity_certificate(
@@ -132,6 +160,7 @@ def resolve_policy_runtime_request(
         causal_method_params=dict(state.causal_method_params),
         method_metric_source_run_id=method_metric_source_run_id,
         method_metric_source_request_status=method_metric_source_request_status,
+        selected_period_deficit_projection_ref=selected_period_deficit_projection_ref,
     )
 
 

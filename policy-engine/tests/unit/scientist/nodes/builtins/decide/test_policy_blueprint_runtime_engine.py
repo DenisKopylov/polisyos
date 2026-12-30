@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import json
+from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+import polisyos.scientist.methods.search.objective as objective_module
 from polisyos.core.artifacts import (
     ArtifactRef,
     artifact_manifest_profile_sha256,
@@ -34,8 +38,12 @@ from polisyos.scientist.methods.search.uncertainty import (
     reconcile_search_method_selection_sources,
 )
 from polisyos.scientist.nodes.builtins.decide.policy_blueprint_runtime_engine import (
+    _bind_selected_period_deficit_projection,
     _build_search_uncertainty_owner_context,
     _persist_policy_runtime_work_packet,
+)
+from polisyos.scientist.nodes.builtins.decide.policy_runtime_request import (
+    _parse_selected_period_deficit_projection_ref,
 )
 from polisyos.scientist.nodes.builtins.decide.policy_runtime_support import (
     PolicyRuntimeEvaluationArtifact,
@@ -114,6 +122,30 @@ def _runtime_artifact(
         fidelity=fidelity,
         provenance=provenance,
     )
+
+
+def test_runtime_request_accepts_only_profiled_candidate_period_projection_refs() -> None:
+    projection_ref = ArtifactRef(
+        artifact_id=f"sha256:{'1' * 64}",
+        kind="scientist.search.candidate_period_deficit_projection",
+        media_type="application/json",
+        manifest_profile_sha256=f"sha256:{'2' * 64}",
+    )
+
+    parsed = _parse_selected_period_deficit_projection_ref(
+        {"selected_period_deficit_projection_ref": projection_ref.model_dump(mode="json")}
+    )
+    assert parsed == projection_ref
+
+    for invalid_ref in (
+        projection_ref.model_dump(mode="json") | {"kind": "scientist.other.artifact"},
+        projection_ref.model_dump(mode="json") | {"manifest_profile_sha256": None},
+        "sha256:" + "3" * 64,
+    ):
+        with pytest.raises(ValueError, match="selected_period_deficit_projection_ref_invalid"):
+            _parse_selected_period_deficit_projection_ref(
+                {"selected_period_deficit_projection_ref": invalid_ref}
+            )
 
 
 def _initial_state(store: FileSystemCAS, candidate_ref, *, run_id: str) -> dict[str, Any]:
@@ -211,6 +243,137 @@ def test_engine_persists_typed_work_packet_with_candidate_and_result_cas_lineage
         (str(candidate_ref.artifact_id), "candidate"),
         (str(packet.source_result_ref.artifact_id), "source_result"),
     }
+
+
+def test_runtime_initial_projection_is_replayed_and_bound_into_cold_work_packet(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A selected fiscal period survives initial runtime evaluation and persisted replay."""
+    store = FileSystemCAS(tmp_path / "cas")
+    candidate = _candidate("candidate_period_projection")
+    candidate_ref = persist_policy_candidate_schema(store, candidate)
+    projection_ref = ArtifactRef(
+        artifact_id=f"sha256:{'1' * 64}",
+        kind="scientist.search.candidate_period_deficit_projection",
+        media_type="application/json",
+        manifest_profile_sha256=f"sha256:{'2' * 64}",
+    )
+    direct_ref = ArtifactRef(
+        artifact_id=f"sha256:{'3' * 64}",
+        kind="test.direct_catalog_projection",
+        media_type="application/json",
+        manifest_profile_sha256=f"sha256:{'4' * 64}",
+    )
+    monkeypatch.setattr(
+        objective_module,
+        "_read_candidate_period_deficit_projection",
+        lambda _store, _ref: SimpleNamespace(
+            direct_catalog_projection_ref=direct_ref,
+            deficit_amount=Decimal("42"),
+        ),
+    )
+
+    runtime_artifact = _bind_selected_period_deficit_projection(
+        _runtime_artifact(candidate, "medium"),
+        projection_ref,
+        owner_context=store,
+    )
+    packet_ref, reason = _persist_policy_runtime_work_packet(
+        initial_state=_initial_state(store, candidate_ref, run_id="run_period_projection"),
+        fidelity="medium",
+        evaluation_attempt_id="attempt:medium",
+        runtime_artifact=runtime_artifact,
+    )
+
+    assert reason is None
+    assert packet_ref is not None
+    assert runtime_artifact.simulation_results["selected_period_deficit_projection_ref"] == (
+        projection_ref.model_dump(mode="json")
+    )
+    period_score = runtime_artifact.simulation_results[
+        "selected_period_deficit_projection_score"
+    ]
+    assert period_score["authority_purpose"] == "candidate_search_scoring_only"
+    assert period_score["status"] == "available"
+    assert period_score["value"] == 42.0
+    assert period_score["limitation"] is None
+    assert json.loads(period_score["rule_spec"])["projection_ref"] == projection_ref.model_dump(
+        mode="json"
+    )
+    assert isinstance(period_score["source_sha256"], str)
+    measurement = runtime_artifact.evaluation_vector.metadata[
+        "policy_runtime_fiscal_measurement"
+    ]
+    assert "selected_period_deficit_projection_ref" not in measurement
+    assert runtime_artifact.evaluation_vector.metadata[
+        "policy_runtime_selected_period_deficit_projection_ref"
+    ] == projection_ref.model_dump(mode="json")
+    assert runtime_artifact.evaluation_vector.metadata[
+        "policy_runtime_selected_period_deficit_score"
+    ] == period_score
+    packet = FunnelExecutedWorkPacket.model_validate(
+        from_canonical_bytes(store.get_bytes(packet_ref))
+    )
+    persisted = from_canonical_bytes(store.get_bytes(packet.source_result_ref))
+    assert "selected_period_deficit_projection_ref" not in persisted["metadata"][
+        "policy_runtime_fiscal_measurement"
+    ]
+    assert persisted["metadata"]["policy_runtime_selected_period_deficit_projection_ref"] == (
+        projection_ref.model_dump(mode="json")
+    )
+    assert persisted["metadata"]["policy_runtime_selected_period_deficit_score"] == period_score
+
+
+def test_work_packet_refuses_projection_ref_when_candidate_score_was_removed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    candidate = _candidate("candidate_period_projection_without_score")
+    candidate_ref = persist_policy_candidate_schema(store, candidate)
+    projection_ref = ArtifactRef(
+        artifact_id=f"sha256:{'5' * 64}",
+        kind="scientist.search.candidate_period_deficit_projection",
+        media_type="application/json",
+        manifest_profile_sha256=f"sha256:{'6' * 64}",
+    )
+    direct_ref = ArtifactRef(
+        artifact_id=f"sha256:{'7' * 64}",
+        kind="test.direct_catalog_projection",
+        media_type="application/json",
+        manifest_profile_sha256=f"sha256:{'8' * 64}",
+    )
+    monkeypatch.setattr(
+        objective_module,
+        "_read_candidate_period_deficit_projection",
+        lambda _store, _ref: SimpleNamespace(
+            direct_catalog_projection_ref=direct_ref,
+            deficit_amount=Decimal("42"),
+        ),
+    )
+    bound = _bind_selected_period_deficit_projection(
+        _runtime_artifact(candidate, "medium"), projection_ref, owner_context=store
+    )
+    results = dict(bound.simulation_results)
+    results.pop("selected_period_deficit_projection_score")
+    metadata = dict(bound.evaluation_vector.metadata)
+    metadata.pop("policy_runtime_selected_period_deficit_score")
+    scoreless = replace(
+        bound,
+        simulation_results=results,
+        evaluation_vector=bound.evaluation_vector.model_copy(update={"metadata": metadata}),
+    )
+
+    packet_ref, reason = _persist_policy_runtime_work_packet(
+        initial_state=_initial_state(store, candidate_ref, run_id="run_period_projection_scoreless"),
+        fidelity="medium",
+        evaluation_attempt_id="attempt:medium",
+        runtime_artifact=scoreless,
+    )
+
+    assert packet_ref is None
+    assert reason == "runtime_execution_binding_unavailable"
 
 
 def test_engine_rejects_candidate_ref_drift_before_any_cas_write(tmp_path: Path) -> None:

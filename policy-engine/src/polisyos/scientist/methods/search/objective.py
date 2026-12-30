@@ -2497,6 +2497,7 @@ class BudgetDeficitObjective(BaseObjective):
 _DefaultSearchObjectiveLimitation = Literal[
     "search_objective_fiscal_measurement_unavailable",
     "search_objective_fiscal_measurement_invalid",
+    "search_objective_fiscal_period_flow_not_established",
 ]
 _DEFAULT_SEARCH_OBJECTIVE_FALLBACK_LIMITATION: _DefaultSearchObjectiveLimitation = (
     "search_objective_fiscal_measurement_unavailable"
@@ -2505,15 +2506,21 @@ _DEFAULT_SEARCH_OBJECTIVE_FALLBACK_LIMITATION: _DefaultSearchObjectiveLimitation
 
 @dataclass(frozen=True)
 class _DefaultSearchObjectiveAssessment:
-    """One source-derived scalar assessment and its typed limitations."""
+    """Default aggregate assessment and an optional standalone candidate metric."""
 
     objective_value: float | None
     score_status: ObjectiveScoreStatus
     score_assessment: ObjectiveScoreAssessment
     limitations: tuple[_DefaultSearchObjectiveLimitation, ...] = ()
+    selected_period_deficit_assessment: ObjectiveScoreAssessment | None = None
 
     def __post_init__(self) -> None:
         _validate_objective_score_state(self.objective_value, self.score_status)
+
+    @property
+    def candidate_score_assessment(self) -> ObjectiveScoreAssessment:
+        """Return the explicitly selected standalone candidate metric when present."""
+        return self.selected_period_deficit_assessment or self.score_assessment
 
 
 def _read_finite_numeric_metric(
@@ -2585,9 +2592,36 @@ def _assess_search_fiscal_measurement(
 
 
 def _assess_default_search_objective(
-    results: dict[str, Any], *, expected_unit: str | None = None
+    results: dict[str, Any],
+    *,
+    expected_unit: str | None = None,
+    selected_period_deficit_projection_ref: ArtifactRef | None = None,
+    owner_context: object | None = None,
 ) -> _DefaultSearchObjectiveAssessment:
-    """Use the existing scalar only when values and its selected unit basis are present."""
+    """Assess the default scalar and separate selected fiscal projection when available.
+
+    A selected period projection is reported as its own candidate metric. It does
+    not silently become one operand of the default aggregate, whose GDP and fiscal
+    operands still need a compatible, explicitly declared common unit basis.
+    """
+    selected_period_deficit_assessment = None
+    if selected_period_deficit_projection_ref is not None:
+        selected_period_rule = {
+            "kind": "selected_period_deficit_projection",
+            "projection_ref": selected_period_deficit_projection_ref.model_dump(mode="json"),
+            "expected_unit": "usd",
+            "weight": 1.0,
+            "threshold": None,
+            "rule_version": _SELECTED_PERIOD_DEFICIT_PROJECTION_VERSION,
+        }
+        selected_period_deficit_assessment = _evaluate_configured_objective_source(
+            selected_period_rule,
+            {
+                "selected_period_deficit_projection_ref": selected_period_deficit_projection_ref,
+                "simulation_results": results,
+            },
+            owner_context=owner_context,
+        )
     score_assessment = _evaluate_configured_objective_source(
         {
             "kind": "default_policy_scalar",
@@ -2602,6 +2636,7 @@ def _assess_default_search_objective(
             objective_value=score_assessment.value,
             score_status=status,
             score_assessment=score_assessment,
+            selected_period_deficit_assessment=selected_period_deficit_assessment,
         )
     limitation = (
         "search_objective_fiscal_measurement_unavailable"
@@ -2617,6 +2652,7 @@ def _assess_default_search_objective(
         score_status=status,
         score_assessment=score_assessment,
         limitations=(limitation,),
+        selected_period_deficit_assessment=selected_period_deficit_assessment,
     )
 
 
@@ -2639,8 +2675,26 @@ def _apply_default_search_objective_limitations(
         if isinstance(previous, (list, tuple))
         else []
     )
-    limitations = [*retained, *assessment.limitations]
-    feedback["objective_score_status"] = assessment.score_status.value
+    selected_period = assessment.selected_period_deficit_assessment
+    if selected_period is None:
+        feedback.pop("default_policy_objective_score_status", None)
+        feedback.pop("default_policy_objective_limitations", None)
+        limitations = [*retained, *assessment.limitations]
+        feedback["objective_score_status"] = assessment.score_status.value
+        feedback.pop("selected_period_deficit_projection_score", None)
+    else:
+        feedback["default_policy_objective_score_status"] = assessment.score_status.value
+        feedback["default_policy_objective_limitations"] = list(assessment.limitations)
+        feedback["objective_score_status"] = selected_period.status.value
+        feedback["selected_period_deficit_projection_score"] = {
+            "authority_purpose": "candidate_search_scoring_only",
+            "status": selected_period.status.value,
+            "value": selected_period.value,
+            "rule_spec": selected_period.rule_spec,
+            "source_sha256": selected_period.source_sha256,
+            "limitation": selected_period.limitation,
+        }
+        limitations = retained
     if limitations:
         feedback["objective_limitations"] = limitations
     else:
@@ -3063,6 +3117,18 @@ def _fiscal_alias_source_unit_error(spec: dict[str, Any], results: dict[str, Any
         expected_unit = requirements.get(field_name, _MISSING)
         if observed_unit is _INVALID:
             return "objective_source_unit_malformed_or_conflicting"
+        if observed_unit is not _MISSING and (
+            not isinstance(observed_unit, str)
+            or not observed_unit.strip()
+            or observed_unit != observed_unit.strip()
+        ):
+            return "objective_source_unit_malformed_or_conflicting"
+        if (
+            spec.get("fiscal_rule_version") == _PERIOD_DEFICIT_RULE_VERSION
+            and field_name in _DEFICIT_ALIASES
+            and (expected_unit is _MISSING or expected_unit is None)
+        ):
+            return "objective_rule_unit_not_established"
         if observed_unit is _MISSING:
             if (
                 field_name in _DEFICIT_ALIASES
@@ -3071,12 +3137,6 @@ def _fiscal_alias_source_unit_error(spec: dict[str, Any], results: dict[str, Any
             ):
                 return "objective_source_unit_not_established"
             continue
-        if (
-            not isinstance(observed_unit, str)
-            or not observed_unit.strip()
-            or observed_unit != observed_unit.strip()
-        ):
-            return "objective_source_unit_malformed_or_conflicting"
         if expected_unit is _INVALID or (
             expected_unit is not _MISSING
             and expected_unit is not None
@@ -3519,17 +3579,25 @@ def _assessment_for_rule_spec(
             else:
                 unit_error = _fiscal_alias_source_unit_error(spec, results)
                 if unit_error is not None:
-                    status = (
-                        ObjectiveScoreStatus.NOT_ESTABLISHED
-                        if unit_error == "objective_source_unit_not_established"
-                        else ObjectiveScoreStatus.INVALID
-                    )
+                    if unit_error == "objective_rule_unit_not_established":
+                        status = ObjectiveScoreStatus.UNAVAILABLE
+                    elif unit_error == "objective_source_unit_not_established":
+                        status = ObjectiveScoreStatus.NOT_ESTABLISHED
+                    else:
+                        status = ObjectiveScoreStatus.INVALID
                     limitation = unit_error
-                elif deficit_score is not None:
-                    # A configured deficit operand is the selected objective input.
-                    # A balance-stock alias alone cannot establish that period measure.
+                elif deficit_score is not None and use_legacy_balance_basis:
+                    # Versionless history keeps its original replay semantics. New
+                    # fiscal rules require the selected period projection path;
+                    # an amount alias plus unit metadata does not identify a period.
                     status = ObjectiveScoreStatus.AVAILABLE
                     score = deficit_score
+                elif deficit_score is not None:
+                    # Keep the observed scalar in diagnostic source evidence, but
+                    # do not rank it as established without the typed, replayable
+                    # CandidatePeriodDeficitProjection path.
+                    status = ObjectiveScoreStatus.NOT_ESTABLISHED
+                    limitation = "budget_deficit_period_flow_source_not_established"
                 else:
                     status = ObjectiveScoreStatus.NOT_ESTABLISHED
                     limitation = "budget_deficit_period_flow_source_not_established"

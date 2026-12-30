@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import json
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
+import polisyos.scientist.methods.search.objective as objective_module
+from polisyos.core.artifacts import ArtifactRef
+from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.scientist.methods.search.funnel.level3_medium import (
     _FORBIDDEN_PRUNING_METRICS,
     Level3MediumFidelity,
@@ -58,12 +65,14 @@ class TestLevel3MediumFidelity:
         assert stage.fidelity_level == 3
         assert stage.estimated_cost_usd > 0
 
-    def test_successful_evaluation(self):
+    def test_approval_without_period_flow_defers_candidate(self):
         engine = _make_mock_engine()
         stage = _configured_stage(engine)
         result = stage.evaluate(_make_candidate(), {})
 
-        assert result.is_promising is True
+        assert result.is_promising is False
+        assert result.score_status is ObjectiveScoreStatus.NOT_ESTABLISHED
+        assert result.terminal_action == "defer"
         assert result.fidelity_level == 3
         assert result.simulation_results["gdp_change"] == 0.03
 
@@ -120,8 +129,8 @@ class TestLevel3MediumFidelity:
         assert result.score_status is ObjectiveScoreStatus.UNAVAILABLE
         assert any(fc.failure_type == "workflow_error" for fc in result.failure_cards)
 
-    def test_objective_matches_expensive_stage_formula(self):
-        """Objective formula must match ExpensiveStage._compute_default_objective."""
+    def test_default_scalar_does_not_score_stock_aliases_without_selected_period_flow(self):
+        """A balance stock and a unit label cannot fill the selected period-flow basis."""
         engine = _make_mock_engine(
             {
                 "simulation_results": {
@@ -138,10 +147,11 @@ class TestLevel3MediumFidelity:
         stage = _configured_stage(engine)
         result = stage.evaluate(_make_candidate(), {})
 
-        expected = -(0.05 - 0.5 * 0.02)  # -(gdp - 0.5 * deficit)
-        assert abs(result.objective_value - expected) < 1e-10
+        assert result.score_status is ObjectiveScoreStatus.NOT_ESTABLISHED
+        assert result.objective_value is None
+        assert result.is_promising is False
 
-    def test_budget_deficit_alias_contributes_to_the_existing_objective(self):
+    def test_raw_budget_deficit_alias_and_approval_marker_do_not_establish_period_source(self):
         engine = _make_mock_engine(
             {
                 "simulation_results": {
@@ -158,7 +168,9 @@ class TestLevel3MediumFidelity:
         )
         result = _configured_stage(engine).evaluate(_make_candidate(), {})
 
-        assert abs(result.objective_value - (-(0.05 - 0.5 * 0.02))) < 1e-10
+        assert result.score_status is ObjectiveScoreStatus.INVALID
+        assert result.objective_value is None
+        assert result.is_promising is False
 
     @pytest.mark.parametrize(
         ("simulation_results", "expected_score", "expected_status"),
@@ -191,9 +203,9 @@ class TestLevel3MediumFidelity:
                         "budget_deficit": "fixture-unit",
                     },
                 },
-                -0.04,
-                "available",
-                id="valid-alias-marker-absent",
+                None,
+                "not_established",
+                id="direct-alias-without-period-projection",
             ),
             pytest.param(
                 {
@@ -207,8 +219,8 @@ class TestLevel3MediumFidelity:
                     },
                 },
                 None,
-                "invalid",
-                id="conflicting-unavailable-marker",
+                "not_established",
+                id="unavailable-marker-preserves-unbound-period-limit",
             ),
             pytest.param(
                 {
@@ -221,9 +233,9 @@ class TestLevel3MediumFidelity:
                         "budget_deficit": "fixture-unit",
                     },
                 },
-                -0.04,
-                "available",
-                id="producer-paired-marker",
+                None,
+                "invalid",
+                id="producer-marker-cannot-authorize-raw-alias",
             ),
         ],
     )
@@ -246,8 +258,97 @@ class TestLevel3MediumFidelity:
             assert "objective_limitations" not in result.feedback
         else:
             assert result.feedback["objective_limitations"] == [
-                f"search_objective_fiscal_measurement_{expected_status}"
+                {
+                    "not_established": "search_objective_fiscal_period_flow_not_established",
+                    "invalid": "search_objective_fiscal_measurement_invalid",
+                    "unavailable": "search_objective_fiscal_measurement_unavailable",
+                }[expected_status]
             ]
+
+    def test_selected_projection_reaches_stage_as_a_separate_candidate_metric(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The typed projection is measured without promoting the compound scalar."""
+        store = FileSystemCAS(tmp_path / "cas")
+        projection_ref = ArtifactRef(
+            artifact_id=f"sha256:{'5' * 64}",
+            kind="scientist.search.candidate_period_deficit_projection",
+            media_type="application/json",
+            manifest_profile_sha256=f"sha256:{'6' * 64}",
+        )
+        direct_ref = ArtifactRef(
+            artifact_id=f"sha256:{'7' * 64}",
+            kind="test.direct_catalog_projection",
+            media_type="application/json",
+            manifest_profile_sha256=f"sha256:{'8' * 64}",
+        )
+        monkeypatch.setattr(
+            objective_module,
+            "_read_candidate_period_deficit_projection",
+            lambda owner, ref: (
+                SimpleNamespace(
+                    direct_catalog_projection_ref=direct_ref,
+                    deficit_amount=Decimal("21"),
+                )
+                if owner is store and ref == projection_ref
+                else pytest.fail("unexpected projection owner or reference")
+            ),
+        )
+        engine = _make_mock_engine(
+            {
+                "simulation_results": {
+                    "gdp_change": 0.05,
+                    "gov_balance": 99.0,
+                    "budget_deficit": 21.0,
+                    "metric_units": {
+                        "gdp_change": "fixture-unit",
+                        "gov_balance": "fixture-unit",
+                        "budget_deficit": "fixture-unit",
+                    },
+                },
+                "feedback": {"verdict": "APPROVE"},
+            }
+        )
+        result = _configured_stage(engine).evaluate(
+            _make_candidate(),
+            {
+                "store": store,
+                "selected_period_deficit_projection_ref": projection_ref,
+            },
+        )
+
+        assert result.score_status is ObjectiveScoreStatus.AVAILABLE
+        assert result.objective_value == 21.0
+        assert result.is_promising is True
+        assert result.score_admission is not None
+        assert result.score_admission.predicate_status == "recomputed"
+        assert result.score_assessment is not None
+        assert json.loads(result.score_assessment.rule_spec or "{}")["kind"] == (
+            "selected_period_deficit_projection"
+        )
+        assert objective_module.score_assessment_matches_source(
+            result.score_assessment,
+            result.simulation_results,
+            owner_context=store,
+        )
+        assert result.simulation_results["selected_period_deficit_projection_ref"] == (
+            projection_ref.model_dump(mode="json")
+        )
+        period_score = result.feedback["selected_period_deficit_projection_score"]
+        assert period_score["authority_purpose"] == "candidate_search_scoring_only"
+        assert period_score["status"] == "available"
+        assert period_score["value"] == 21.0
+        assert result.feedback["objective_score_status"] == "available"
+        assert result.feedback["default_policy_objective_score_status"] == "not_established"
+        assert result.feedback["default_policy_objective_limitations"] == [
+            "search_objective_fiscal_period_flow_not_established"
+        ]
+        assert json.loads(period_score["rule_spec"])["projection_ref"] == projection_ref.model_dump(
+            mode="json"
+        )
+        assert engine.run.call_args.args[0]["selected_period_deficit_projection_ref"] == (
+            projection_ref
+        )
 
     def test_approved_verdict_with_missing_unit_is_limited_not_promoted(self):
         engine = _make_mock_engine(
@@ -265,11 +366,11 @@ class TestLevel3MediumFidelity:
             expected_objective_unit="fixture-unit",
         ).evaluate(_make_candidate(), {})
 
-        assert result.score_status is ObjectiveScoreStatus.UNAVAILABLE
+        assert result.score_status is ObjectiveScoreStatus.NOT_ESTABLISHED
         assert result.objective_value is None
         assert result.is_promising is False
         assert result.terminal_action == "defer"
-        assert result.feedback["selected_objective_admission"] == "unavailable"
+        assert result.feedback["selected_objective_admission"] == "not_established"
 
     def test_duration_based_cost_is_explicitly_estimated(self):
         engine = _make_mock_engine()
@@ -296,7 +397,9 @@ class TestLevel3MediumFidelity:
         result = callable_fn(_make_candidate(), {})
         assert "simulation_results" in result
         assert "feedback" in result
-        assert result["is_promising"] is True
+        assert result["is_promising"] is False
+        assert result["objective_value"] is None
+        assert result["feedback"]["selected_objective_admission"] == "not_established"
 
     def test_context_keys_propagated(self):
         """Non-reserved context keys should be propagated to engine."""

@@ -158,13 +158,13 @@ def _evaluation(
     )
 
 
-def test_default_scalar_requires_its_complete_basis_but_other_objectives_do_not() -> None:
+def test_default_scalar_and_direct_fiscal_aliases_require_a_period_projection() -> None:
     fiscal_only = {"budget_deficit": 100.0}
     selected_fiscal = BudgetDeficitObjective(expected_unit="fixture-unit").evaluate(
         _with_fixture_units(fiscal_only)
     )
-    assert selected_fiscal.score_status is ObjectiveScoreStatus.AVAILABLE
-    assert selected_fiscal.raw_value == 100.0
+    assert selected_fiscal.score_status is ObjectiveScoreStatus.NOT_ESTABLISHED
+    assert selected_fiscal.raw_value != selected_fiscal.raw_value
 
     missing_gdp = _assess_default_search_objective({"budget_deficit": 100.0})
     assert missing_gdp.objective_value is None
@@ -176,8 +176,8 @@ def test_default_scalar_requires_its_complete_basis_but_other_objectives_do_not(
         expected_unit="fixture-unit",
     )
     assert same_gdp_unknown.objective_value is None
-    assert same_gdp_known.score_status is ObjectiveScoreStatus.AVAILABLE
-    assert same_gdp_known.objective_value == 50.0
+    assert same_gdp_known.score_status is ObjectiveScoreStatus.NOT_ESTABLISHED
+    assert same_gdp_known.objective_value is None
 
 
 def test_missing_or_malformed_default_operands_never_become_zero() -> None:
@@ -192,7 +192,7 @@ def test_missing_or_malformed_default_operands_never_become_zero() -> None:
             _with_fixture_units({"gdp_change": 0.0, "budget_deficit": 100.0}),
             expected_unit="fixture-unit",
         ).score_status
-        is ObjectiveScoreStatus.AVAILABLE
+        is ObjectiveScoreStatus.NOT_ESTABLISHED
     )
     for source in malformed_cases:
         assessment = _assess_default_search_objective(
@@ -242,8 +242,8 @@ def test_fiscal_reader_reconciles_conflicts_within_the_period_deficit_basis() ->
     matching = objective.evaluate(
         _with_fixture_units({"government_balance": -100.0, "deficit": 100.0})
     )
-    assert matching.score_status is ObjectiveScoreStatus.AVAILABLE
-    assert matching.raw_value == 100.0
+    assert matching.score_status is ObjectiveScoreStatus.NOT_ESTABLISHED
+    assert matching.raw_value != matching.raw_value
     assert score_assessment_matches_source(
         matching.score_assessment,
         _with_fixture_units({"government_balance": -100.0, "deficit": 100.0}),
@@ -252,8 +252,8 @@ def test_fiscal_reader_reconciles_conflicts_within_the_period_deficit_basis() ->
     null_primary_fallback = objective.evaluate(
         _with_fixture_units({"gov_balance": None, "budget_deficit": 100.0})
     )
-    assert null_primary_fallback.score_status is ObjectiveScoreStatus.AVAILABLE
-    assert null_primary_fallback.raw_value == 100.0
+    assert null_primary_fallback.score_status is ObjectiveScoreStatus.NOT_ESTABLISHED
+    assert null_primary_fallback.raw_value != null_primary_fallback.raw_value
     assert score_assessment_matches_source(
         null_primary_fallback.score_assessment,
         _with_fixture_units({"gov_balance": None, "budget_deficit": 100.0}),
@@ -278,8 +278,8 @@ def test_fiscal_reader_reconciles_conflicts_within_the_period_deficit_basis() ->
     )
 
     true_zero = objective.evaluate(_with_fixture_units({"gov_balance": 0.0, "budget_deficit": 0.0}))
-    assert true_zero.score_status is ObjectiveScoreStatus.AVAILABLE
-    assert true_zero.raw_value == 0.0
+    assert true_zero.score_status is ObjectiveScoreStatus.NOT_ESTABLISHED
+    assert true_zero.raw_value != true_zero.raw_value
     assert score_assessment_matches_source(
         true_zero.score_assessment, _with_fixture_units({"gov_balance": 0.0, "budget_deficit": 0.0})
     )
@@ -394,7 +394,7 @@ def test_selected_rule_binding_is_generic_over_labels_and_rejects_wrong_rule() -
 
     fiscal_zero_source = _with_fixture_units({"gov_balance": 0.0, "budget_deficit": 0.0})
     fiscal_zero = BudgetDeficitObjective(expected_unit="fixture-unit").evaluate(fiscal_zero_source)
-    assert objective_value_matches_rule(
+    assert not objective_value_matches_rule(
         fiscal_zero,
         fiscal_zero_source,
         expected_name="budget_deficit",
@@ -1022,8 +1022,8 @@ def test_objective_score_requires_exact_selected_and_observed_unit_binding() -> 
             "metric_units": {"budget_deficit": "currency-unit"},
         }
     )
-    assert null_alias_fallback.score_status is ObjectiveScoreStatus.AVAILABLE
-    assert null_alias_fallback.raw_value == 0.0
+    assert null_alias_fallback.score_status is ObjectiveScoreStatus.NOT_ESTABLISHED
+    assert null_alias_fallback.raw_value != null_alias_fallback.raw_value
     conflicted_units = BudgetDeficitObjective(expected_unit="currency-unit").evaluate(
         {
             "gov_balance": -2.0,

@@ -24,7 +24,7 @@ from polisyos.scientist.methods.search.objective import (
     ObjectiveScoreStatus,
     _apply_default_search_objective_limitations,
     _assess_default_search_objective,
-    selected_score_admission_status,
+    reconcile_objective_score_assessment,
 )
 from polisyos.scientist.methods.search.stage_contracts import SearchStage, StageResult
 from polisyos.scientist.orchestration.workflows.engine_base import WorkflowEngine
@@ -211,6 +211,18 @@ class ExpensiveStage(SearchStage):
         duration = (datetime.now(UTC) - start).total_seconds()
 
         sim_results = result.get("simulation_results", {})
+        selected_period_ref = context.get("selected_period_deficit_projection_ref")
+        if (
+            selected_period_ref is not None
+            and isinstance(sim_results, dict)
+            and "selected_period_deficit_projection_ref" not in sim_results
+        ):
+            sim_results = {
+                **sim_results,
+                "selected_period_deficit_projection_ref": selected_period_ref.model_dump(
+                    mode="json"
+                ),
+            }
         feedback = result.get("feedback", {})
         feedback = dict(feedback) if isinstance(feedback, dict) else {}
         verdict = feedback.get("verdict", "UNKNOWN")
@@ -222,21 +234,41 @@ class ExpensiveStage(SearchStage):
         method_metric_admission = admit_funnel_method_metric_objective_score(context)
         if method_metric_admission is None:
             objective_assessment = _assess_default_search_objective(
-                sim_results, expected_unit=self._expected_objective_unit
+                sim_results,
+                expected_unit=self._expected_objective_unit,
+                selected_period_deficit_projection_ref=selected_period_ref,
+                owner_context=context.get("store"),
             )
-            score_status = selected_score_admission_status(
-                objective_assessment.score_assessment, sim_results
+            candidate_score_assessment = objective_assessment.candidate_score_assessment
+            score_admission = (
+                reconcile_objective_score_assessment(
+                    candidate_score_assessment,
+                    sim_results,
+                    reported_status=candidate_score_assessment.status,
+                    reported_value=candidate_score_assessment.value,
+                    owner_context=context.get("store"),
+                )
+                if candidate_score_assessment.status is ObjectiveScoreStatus.AVAILABLE
+                else None
+            )
+            score_status = (
+                candidate_score_assessment.status
+                if score_admission is None
+                else score_admission.status
             )
             objective = (
-                objective_assessment.objective_value
-                if score_status is ObjectiveScoreStatus.AVAILABLE
+                score_admission.recomputed_assessment.value
+                if score_admission is not None
+                and score_status is ObjectiveScoreStatus.AVAILABLE
+                and score_admission.recomputed_assessment is not None
                 else None
             )
             _apply_default_search_objective_limitations(feedback, objective_assessment)
-            score_admission = None
+            feedback["objective_score_status"] = score_status.value
         else:
             score_admission = method_metric_admission
             objective_assessment = None
+            candidate_score_assessment = score_admission.reported_assessment
             score_status = score_admission.status
             objective = (
                 score_admission.recomputed_assessment.value
@@ -257,11 +289,7 @@ class ExpensiveStage(SearchStage):
             objective_value=objective,
             is_promising=is_promising,
             score_status=score_status,
-            score_assessment=(
-                objective_assessment.score_assessment
-                if method_metric_admission is None
-                else method_metric_admission.reported_assessment
-            ),
+            score_assessment=candidate_score_assessment,
             score_admission=score_admission,
             stage_name=self.stage_name,
             duration_seconds=duration,

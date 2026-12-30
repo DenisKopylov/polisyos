@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from copy import deepcopy
 from dataclasses import replace
+from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+import polisyos.scientist.methods.search.objective as objective_module
 from polisyos.core.artifacts import input_ref_from_artifact_ref, load_core_json_artifact
 from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
@@ -339,9 +341,11 @@ def _put_profiled_balance_source(
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("with_selected_projection", [False, True])
 def test_runtime_session_recomputes_indexed_balance_before_selection(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    with_selected_projection: bool,
 ) -> None:
     """Produce the candidate observation from state refs before selected CAS write."""
     run_id = "run_profiled_source_measurement_session"
@@ -363,6 +367,26 @@ def test_runtime_session_recomputes_indexed_balance_before_selection(
         candidate,
         return_selected_profile=True,
     )
+    selected_projection_ref = ArtifactRef(
+        artifact_id=f"sha256:{'a' * 64}",
+        kind="scientist.search.candidate_period_deficit_projection",
+        media_type="application/json",
+        manifest_profile_sha256=f"sha256:{'b' * 64}",
+    )
+    direct_projection_ref = ArtifactRef(
+        artifact_id=f"sha256:{'c' * 64}",
+        kind="test.direct_catalog_projection",
+        media_type="application/json",
+        manifest_profile_sha256=f"sha256:{'d' * 64}",
+    )
+    monkeypatch.setattr(
+        objective_module,
+        "_read_candidate_period_deficit_projection",
+        lambda _store, _ref: SimpleNamespace(
+            direct_catalog_projection_ref=direct_projection_ref,
+            deficit_amount=Decimal("42"),
+        ),
+    )
     simulation_ref, metrics_ref, snapshot_ref = _put_profiled_balance_source(store)
     state = ExperimentState(
         run_id=run_id,
@@ -375,7 +399,16 @@ def test_runtime_session_recomputes_indexed_balance_before_selection(
     synthetic_artifact = PolicyRuntimeEvaluationArtifact(
         simulation_metrics={},
         simulation_results={},
-        evaluation_vector=PolicyEvaluationVector(candidate_id=candidate.candidate_id),
+        evaluation_vector=PolicyEvaluationVector(
+            candidate_id=candidate.candidate_id,
+            metadata={
+                "policy_runtime_fiscal_measurement": {
+                    "usable": False,
+                    "normalized_value": None,
+                    "source_values": {},
+                }
+            },
+        ),
         fidelity="selection",
         provenance=PolicyRuntimeProvenance(
             backend_kind="synthetic_transport_fixture",
@@ -458,6 +491,9 @@ def test_runtime_session_recomputes_indexed_balance_before_selection(
             governance_report=None,
             ambiguity_certificate=None,
             ambiguity_certificate_ref=None,
+            selected_period_deficit_projection_ref=(
+                selected_projection_ref if with_selected_projection else None
+            ),
         ),
         owner=run_policy_blueprint_runtime,
     )
@@ -481,6 +517,26 @@ def test_runtime_session_recomputes_indexed_balance_before_selection(
     assert measurement.time_basis == "simulation_step"
     assert measurement.objective_status == "not_established"
     assert measurement.objective_value is None
+    assert session.selected_period_deficit_projection_ref == (
+        selected_projection_ref if with_selected_projection else None
+    )
+    if with_selected_projection:
+        assert session.selection_artifact.simulation_results[
+            "selected_period_deficit_projection_ref"
+        ] == selected_projection_ref.model_dump(mode="json")
+        projection_score = session.selection_artifact.simulation_results[
+            "selected_period_deficit_projection_score"
+        ]
+        assert projection_score["authority_purpose"] == "candidate_search_scoring_only"
+        assert projection_score["status"] == "available"
+        assert projection_score["value"] == 42.0
+        assert session.selection_vector.metadata[
+            "policy_runtime_selected_period_deficit_projection_ref"
+        ] == selected_projection_ref.model_dump(mode="json")
+        assert session.selection_vector.metadata[
+            "policy_runtime_selected_period_deficit_score"
+        ] == projection_score
+        assert measurement.objective_status == "not_established"
 
     selection_ref = session.selection_vector_ref
     assert selection_ref is not None

@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import math
+from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+import polisyos.scientist.methods.search.objective as objective_module
+from polisyos.core.artifacts import ArtifactRef, artifact_ref_identity_key
+from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.scientist.methods.search.objective import (
     BudgetDeficitObjective,
     ObjectiveScoreStatus,
+    _apply_default_search_objective_limitations,
     _assess_default_search_objective,
     _evaluate_configured_objective_source,
 )
@@ -117,15 +123,23 @@ def test_budget_deficit_requires_unit_evidence_for_selected_alias(
         ),
     ],
 )
-def test_budget_deficit_scores_selected_unit_compatible_deficit_aliases(
+def test_raw_deficit_aliases_are_diagnostic_until_a_period_projection_is_selected(
     results: dict[str, Any], expected_value: float
 ) -> None:
-    """A configured direct deficit operand is scored, including null alternative and zero."""
+    """A raw amount and unit cannot establish which fiscal period is being scored."""
     evaluated = BudgetDeficitObjective(expected_unit=FISCAL_UNIT_FIXTURE).evaluate(results)
 
-    assert evaluated.raw_value == expected_value
-    assert evaluated.score_status is ObjectiveScoreStatus.AVAILABLE
-    assert evaluated.is_satisfied is True
+    assert math.isnan(evaluated.raw_value)
+    assert evaluated.score_status is ObjectiveScoreStatus.NOT_ESTABLISHED
+    assert evaluated.is_satisfied is False
+    assert evaluated.score_assessment is not None
+    assert evaluated.score_assessment.limitation == (
+        "budget_deficit_period_flow_source_not_established"
+    )
+    assert any(
+        abs(value) == expected_value
+        for value in dict(evaluated.score_assessment.source_values).values()
+    )
 
 
 @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
@@ -198,7 +212,7 @@ def test_budget_deficit_rejects_boolean_measurements(value: bool) -> None:
 
 
 @pytest.mark.parametrize("balance", [0.0, -77.0, math.inf])
-def test_period_deficit_keeps_a_separate_stock_outside_its_measurement_basis(
+def test_unbound_period_deficit_keeps_a_separate_stock_outside_its_measurement_basis(
     balance: float,
 ) -> None:
     objective = BudgetDeficitObjective(expected_unit=FISCAL_UNIT_FIXTURE)
@@ -211,15 +225,14 @@ def test_period_deficit_keeps_a_separate_stock_outside_its_measurement_basis(
 
     direct = objective.evaluate(source)
     observed = objective.evaluate(combined)
-    assert observed.score_status is ObjectiveScoreStatus.AVAILABLE
-    assert observed.raw_value == 7.0
+    assert observed.score_status is ObjectiveScoreStatus.NOT_ESTABLISHED
+    assert math.isnan(observed.raw_value)
     assert observed.score_assessment == direct.score_assessment
     assert observed.score_assessment is not None
     assert observed.score_assessment.source_values == (("budget_deficit", 7.0),)
-    assert observed.score_assessment.source_unit_bindings == (("budget_deficit", "usd"),)
 
 
-def test_default_scalar_rechecks_period_deficit_without_binding_the_stock() -> None:
+def test_default_scalar_does_not_treat_approval_marker_as_period_source() -> None:
     source = {
         "gdp_change": 2.0,
         "budget_deficit": 7.0,
@@ -232,9 +245,10 @@ def test_default_scalar_rechecks_period_deficit_without_binding_the_stock() -> N
         {**source, "gov_balance": -2.0}, expected_unit=FISCAL_UNIT_FIXTURE
     )
 
-    assert observed == direct
-    assert observed.objective_value == 1.5
-    assert observed.score_status is ObjectiveScoreStatus.AVAILABLE
+    assert direct.score_status is ObjectiveScoreStatus.INVALID
+    assert direct.objective_value is None
+    assert observed.score_status is ObjectiveScoreStatus.INVALID
+    assert observed.objective_value is None
     assert (
         _assess_default_search_objective(
             {**source, "budget_deficit_objective_value": 2.0},
@@ -242,6 +256,180 @@ def test_default_scalar_rechecks_period_deficit_without_binding_the_stock() -> N
         ).score_status
         is ObjectiveScoreStatus.INVALID
     )
+
+
+@pytest.mark.parametrize(
+    "results",
+    [
+        {"gdp_change": 2.0, "budget_deficit": 7.0},
+        {
+            "gdp_change": 2.0,
+            "budget_deficit": 7.0,
+            "metric_units": {"gdp_change": FISCAL_UNIT_FIXTURE},
+        },
+        {
+            "gdp_change": 2.0,
+            "budget_deficit": 7.0,
+            "metric_units": {
+                "gdp_change": FISCAL_UNIT_FIXTURE,
+                "budget_deficit": FISCAL_UNIT_FIXTURE,
+            },
+        },
+    ],
+    ids=("no-unit-evidence", "missing-flow-unit", "no-rule-unit-binding"),
+)
+def test_default_scalar_requires_rule_unit_and_period_projection(
+    results: dict[str, Any],
+) -> None:
+    """A scalar's unit metadata cannot fill the rule's unit or period binding."""
+    assessment = _assess_default_search_objective(results)
+
+    assert assessment.score_status is ObjectiveScoreStatus.UNAVAILABLE
+    assert assessment.objective_value is None
+    assert assessment.score_assessment.value is None
+
+
+@pytest.mark.parametrize("flow", [3.0, 8.0])
+def test_unbound_period_flow_does_not_rank_when_balance_stock_is_unchanged(flow: float) -> None:
+    """A flow-shaped alias without a selected period remains visible but unranked."""
+    evaluated = BudgetDeficitObjective(expected_unit=FISCAL_UNIT_FIXTURE).evaluate(
+        {
+            "gov_balance": 17.0,
+            "budget_deficit": flow,
+            "metric_units": {
+                "gov_balance": FISCAL_UNIT_FIXTURE,
+                "budget_deficit": FISCAL_UNIT_FIXTURE,
+            },
+        }
+    )
+
+    assert evaluated.score_status is ObjectiveScoreStatus.NOT_ESTABLISHED
+    assert math.isnan(evaluated.raw_value)
+    assert evaluated.score_assessment is not None
+    assert evaluated.score_assessment.source_values == (("budget_deficit", flow),)
+    assert evaluated.score_assessment.limitation == (
+        "budget_deficit_period_flow_source_not_established"
+    )
+
+
+def test_default_scalar_keeps_selected_period_projection_as_separate_candidate_metric(
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two period flows change the fiscal metric while one stock and scalar stay unranked."""
+
+    def selected_ref(seed: str) -> ArtifactRef:
+        digest = seed * 64
+        return ArtifactRef(
+            artifact_id=f"sha256:{digest}",
+            kind="scientist.search.candidate_period_deficit_projection",
+            media_type="application/json",
+            manifest_profile_sha256=f"sha256:{digest}",
+        )
+
+    first_ref = selected_ref("1")
+    second_ref = selected_ref("2")
+    direct_ref = ArtifactRef(
+        artifact_id=f"sha256:{'3' * 64}",
+        kind="test.direct_catalog_projection",
+        media_type="application/json",
+        manifest_profile_sha256=f"sha256:{'4' * 64}",
+    )
+    projections = {
+        artifact_ref_identity_key(first_ref): SimpleNamespace(
+            direct_catalog_projection_ref=direct_ref,
+            deficit_amount=Decimal("5"),
+            year=2024,
+        ),
+        artifact_ref_identity_key(second_ref): SimpleNamespace(
+            direct_catalog_projection_ref=direct_ref,
+            deficit_amount=Decimal("13"),
+            year=2025,
+        ),
+    }
+    monkeypatch.setattr(
+        objective_module,
+        "_read_candidate_period_deficit_projection",
+        lambda _store, ref: projections[artifact_ref_identity_key(ref)],
+    )
+    store = FileSystemCAS(tmp_path / "cas")
+    same_runtime_metrics = {"gdp_change": 8.0, "gov_balance": 99.0, "budget_deficit": 5.0}
+
+    first = _assess_default_search_objective(
+        same_runtime_metrics,
+        selected_period_deficit_projection_ref=first_ref,
+        owner_context=store,
+    )
+    second = _assess_default_search_objective(
+        same_runtime_metrics,
+        selected_period_deficit_projection_ref=second_ref,
+        owner_context=store,
+    )
+
+    assert first.score_status is ObjectiveScoreStatus.UNAVAILABLE
+    assert second.score_status is ObjectiveScoreStatus.UNAVAILABLE
+    assert first.objective_value is None and second.objective_value is None
+    assert same_runtime_metrics["gov_balance"] == 99.0
+    assert first.selected_period_deficit_assessment is not None
+    assert second.selected_period_deficit_assessment is not None
+    assert first.selected_period_deficit_assessment.status is ObjectiveScoreStatus.AVAILABLE
+    assert second.selected_period_deficit_assessment.status is ObjectiveScoreStatus.AVAILABLE
+    assert first.selected_period_deficit_assessment.value == 5.0
+    assert second.selected_period_deficit_assessment.value == 13.0
+    assert projections[artifact_ref_identity_key(first_ref)].year == 2024
+    assert projections[artifact_ref_identity_key(second_ref)].year == 2025
+    assert first.selected_period_deficit_assessment.rule_spec != (
+        second.selected_period_deficit_assessment.rule_spec
+    )
+    missing_owner = _assess_default_search_objective(
+        same_runtime_metrics,
+        selected_period_deficit_projection_ref=first_ref,
+    )
+    assert missing_owner.selected_period_deficit_assessment is not None
+    assert missing_owner.selected_period_deficit_assessment.status is ObjectiveScoreStatus.UNAVAILABLE
+    conflicting = _assess_default_search_objective(
+        {
+            **same_runtime_metrics,
+            "selected_period_deficit_projection_ref": second_ref.model_dump(mode="json"),
+        },
+        selected_period_deficit_projection_ref=first_ref,
+        owner_context=store,
+    )
+    assert conflicting.selected_period_deficit_assessment is not None
+    assert (
+        conflicting.selected_period_deficit_assessment.status
+        is ObjectiveScoreStatus.INVALID
+    )
+    mismatched_rule = _evaluate_configured_objective_source(
+        {
+            "kind": "selected_period_deficit_projection",
+            "projection_ref": first_ref.model_dump(mode="json"),
+            "expected_unit": "usd",
+            "weight": 1.0,
+            "threshold": None,
+            "rule_version": objective_module._SELECTED_PERIOD_DEFICIT_PROJECTION_VERSION,
+        },
+        {"selected_period_deficit_projection_ref": second_ref},
+        owner_context=store,
+    )
+    assert mismatched_rule.status is ObjectiveScoreStatus.INVALID
+    assert mismatched_rule.limitation == "selected_period_deficit_selected_reference_mismatch"
+
+    feedback: dict[str, Any] = {}
+    _apply_default_search_objective_limitations(feedback, first)
+    assert feedback["objective_score_status"] == "available"
+    assert feedback["default_policy_objective_score_status"] == "unavailable"
+    assert feedback["default_policy_objective_limitations"] == [
+        "search_objective_fiscal_measurement_unavailable"
+    ]
+    assert feedback["selected_period_deficit_projection_score"] == {
+        "authority_purpose": "candidate_search_scoring_only",
+        "status": "available",
+        "value": 5.0,
+        "rule_spec": first.selected_period_deficit_assessment.rule_spec,
+        "source_sha256": first.selected_period_deficit_assessment.source_sha256,
+        "limitation": None,
+    }
 
 
 def test_legacy_fiscal_rule_replays_its_original_conflict() -> None:

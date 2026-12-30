@@ -4,7 +4,7 @@ import hashlib
 import json
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -88,6 +88,7 @@ class _RuntimeSession:
     input_signature: str
     method_metric_projection_identity: dict[str, Any] = field(default_factory=dict)
     method_metric_source_run_id: str | None = None
+    selected_period_deficit_projection_ref: ArtifactRef | None = None
     method_metric_score_required: bool = False
     method_metric_source_request_status: str = "absent"
     source_measurement: SourceMetricObservation | None = None
@@ -494,6 +495,15 @@ def prepare_runtime_session(
         governance_report=runtime_request.governance_report,
         ambiguity_certificate=runtime_request.ambiguity_certificate,
     )
+    selected_period_deficit_projection_ref = (
+        runtime_request.selected_period_deficit_projection_ref
+    )
+    if selected_period_deficit_projection_ref is not None:
+        selection_artifact = _bind_selected_period_deficit_projection(
+            selection_artifact,
+            selected_period_deficit_projection_ref,
+            owner_context=ctx.store,
+        )
     selection_vector = selection_artifact.evaluation_vector.model_copy(
         update={
             "metadata": {
@@ -622,6 +632,7 @@ def prepare_runtime_session(
         input_signature=input_signature,
         method_metric_projection_identity=method_metric_projection_identity,
         method_metric_source_run_id=runtime_request.method_metric_source_run_id,
+        selected_period_deficit_projection_ref=selected_period_deficit_projection_ref,
         runtime_artifacts_index=runtime_artifacts_index,
         selection_artifact=selection_artifact,
         selection_vector=selection_vector,
@@ -635,6 +646,71 @@ def prepare_runtime_session(
             runtime_request.method_metric_source_request_status != "absent"
         ),
         method_metric_source_request_status=(runtime_request.method_metric_source_request_status),
+    )
+
+
+def _bind_selected_period_deficit_projection(
+    runtime_artifact: PolicyRuntimeEvaluationArtifact,
+    projection_ref: ArtifactRef,
+    *,
+    owner_context: object,
+) -> PolicyRuntimeEvaluationArtifact:
+    """Replay and carry one selected fiscal period as a separate candidate metric."""
+    from polisyos.scientist.methods.search.objective import BudgetDeficitObjective
+
+    reference = projection_ref.model_dump(mode="json")
+    simulation_results = dict(runtime_artifact.simulation_results)
+    existing_result_ref = maybe_artifact_ref(
+        simulation_results.get("selected_period_deficit_projection_ref")
+    )
+    if (
+        "selected_period_deficit_projection_ref" in simulation_results
+        and existing_result_ref != projection_ref
+    ):
+        raise ValueError("selected_period_deficit_projection_result_ref_conflict")
+    simulation_results["selected_period_deficit_projection_ref"] = reference
+    candidate_score = BudgetDeficitObjective(
+        expected_unit="usd",
+        selected_period_deficit_projection_ref=projection_ref,
+    ).evaluate_selected_period_deficit(owner_context, projection_ref)
+    assessment = candidate_score.score_assessment
+    projection_score = {
+        "authority_purpose": "candidate_search_scoring_only",
+        "status": candidate_score.score_status.value,
+        "value": (
+            candidate_score.raw_value
+            if candidate_score.score_status.value == "available"
+            else None
+        ),
+        "rule_spec": None if assessment is None else assessment.rule_spec,
+        "source_sha256": None if assessment is None else assessment.source_sha256,
+        "limitation": None if assessment is None else assessment.limitation,
+    }
+    simulation_results["selected_period_deficit_projection_score"] = projection_score
+
+    metadata = dict(runtime_artifact.evaluation_vector.metadata)
+    raw_measurement = metadata.get("policy_runtime_fiscal_measurement")
+    if not isinstance(raw_measurement, Mapping):
+        raise ValueError("selected_period_deficit_runtime_measurement_missing")
+    fiscal_measurement = dict(raw_measurement)
+    existing_projection_ref = maybe_artifact_ref(
+        metadata.get("policy_runtime_selected_period_deficit_projection_ref")
+    )
+    if (
+        "policy_runtime_selected_period_deficit_projection_ref" in metadata
+        and existing_projection_ref != projection_ref
+    ):
+        raise ValueError("selected_period_deficit_runtime_projection_ref_conflict")
+    metadata["policy_runtime_fiscal_measurement"] = fiscal_measurement
+    metadata["policy_runtime_selected_period_deficit_projection_ref"] = reference
+    metadata["policy_runtime_selected_period_deficit_score"] = projection_score
+    evaluation_vector = runtime_artifact.evaluation_vector.model_copy(
+        update={"metadata": metadata}
+    )
+    return replace(
+        runtime_artifact,
+        evaluation_vector=evaluation_vector,
+        simulation_results=simulation_results,
     )
 
 
@@ -794,6 +870,10 @@ def run_runtime_funnel(session: _RuntimeSession) -> None:
         search_uncertainty_historical_attempt_association_resolver=historical_resolver,
         search_uncertainty_source_projection_verifier=source_verifier,
     )
+    if session.selected_period_deficit_projection_ref is not None:
+        session.funnel_context["selected_period_deficit_projection_ref"] = (
+            session.selected_period_deficit_projection_ref
+        )
     ticket = orchestrator.submit(
         owner._candidate_search_payload(candidate, state),
         session.funnel_context,
@@ -922,6 +1002,7 @@ def _persist_policy_runtime_work_packet(
             requested_draw_source == "unavailable"
             and (requested_draw_count is not None or config_digest is not None)
         )
+        or not isinstance(vector_metadata, Mapping)
         or not isinstance(fiscal_measurement, Mapping)
     ):
         return None, "runtime_execution_binding_unavailable"
@@ -935,7 +1016,31 @@ def _persist_policy_runtime_work_packet(
             if alias in simulation_results
         },
     }
+    selected_period_projection_ref = simulation_results.get(
+        "selected_period_deficit_projection_ref"
+    )
+    selected_period_ref = None
+    if selected_period_projection_ref is not None:
+        selected_period_ref = maybe_artifact_ref(selected_period_projection_ref)
+        if selected_period_ref is None:
+            return None, "runtime_execution_binding_unavailable"
     if fiscal_measurement != expected_fiscal_measurement:
+        return None, "runtime_execution_binding_unavailable"
+    vector_selected_period_projection_ref = vector_metadata.get(
+        "policy_runtime_selected_period_deficit_projection_ref"
+    )
+    if selected_period_projection_ref is None:
+        if vector_selected_period_projection_ref is not None:
+            return None, "runtime_execution_binding_unavailable"
+    elif vector_selected_period_projection_ref != selected_period_ref.model_dump(mode="json"):
+        return None, "runtime_execution_binding_unavailable"
+    selected_projection_score = simulation_results.get("selected_period_deficit_projection_score")
+    vector_projection_score = vector_metadata.get("policy_runtime_selected_period_deficit_score")
+    if selected_period_projection_ref is not None and not isinstance(
+        selected_projection_score, Mapping
+    ):
+        return None, "runtime_execution_binding_unavailable"
+    if selected_projection_score != vector_projection_score:
         return None, "runtime_execution_binding_unavailable"
 
     backend_kind = _exact_builtin_string(runtime_artifact.provenance.backend_kind)

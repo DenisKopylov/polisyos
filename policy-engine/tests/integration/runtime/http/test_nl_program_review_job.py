@@ -16,6 +16,7 @@ from polisyos.runtime.http.security import build_fixture_identity_claims
 from polisyos.runtime.http.services.adapters.core_run import (
     load_completed_control_job_core_run_source,
 )
+from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tests._helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
 from tests._helpers.runtime_http import build_runtime_api_env, close_runtime_api_env
 from tests.integration.runtime.http.test_nl_district_recovery import (
@@ -249,7 +250,16 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
     assert cases
     cases_by_request = {str(case["request"]): case for case in cases}
     compiler_requests: list[str] = []
+    simulated_stages: list[object] = []
     original_problem_payload = simulated_gateway._design_problem_payload
+    original_simulated_payload = simulated_gateway._payload_for_prompt
+
+    def observe_simulated_payload(prompt: str, *, system_prompt: str = "") -> dict[str, object]:
+        payload = original_simulated_payload(prompt, system_prompt=system_prompt)
+        simulated_stages.append(payload.get("_simulated_response_kind"))
+        return payload
+
+    monkeypatch.setattr(simulated_gateway, "_payload_for_prompt", observe_simulated_payload)
 
     def controlled_problem_payload(
         prompt: str,
@@ -306,10 +316,11 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
 
     monkeypatch.setattr(simulated_gateway, "_design_problem_payload", controlled_problem_payload)
     env: dict[str, object] | None = None
+    catalog = build_isolated_candidate_catalog(tmp_path)
     try:
         app_env = build_runtime_api_env(
             tmp_path,
-            app_kwargs={"repo_root": _PROJECT_ROOT},
+            app_kwargs={"repo_root": _PROJECT_ROOT, "catalog_source_selection": catalog},
             cell_id=principal.cell_id,
         )
         env = app_env
@@ -365,6 +376,7 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
                 )
                 assert response.status_code == 200, response.text
                 job_id = response.json()["job_id"]
+                stage_start = len(simulated_stages)
                 assert (
                     dispatch_one_control_job(
                         store=queue,
@@ -393,6 +405,10 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
                 if case["proposal"] is None:
                     # Absence permits atom exploration, never an inferred package.
                     assert progress["stage"] == "n4_proposal_only"
+                    stages = simulated_stages[stage_start:]
+                    assert progress.get("candidate_proposal_ref") is not None, (progress, stages)
+                    assert stages.count("drafter_multipass_review") == 2, stages
+                    assert stages.count("critic") == 1, stages
                     assert progress["program_review_status"] == "not_established"
                     assert progress["program_review_option_count"] == 0
                     assert progress.get("program_review_ref") is None
@@ -743,6 +759,7 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
                 cas_root=cas_root,
                 core_runs_root=cas_root / "runs",
                 repo_root=_PROJECT_ROOT,
+                catalog_source_selection=catalog,
                 allow_fixture_identity=True,
             )
             reopened_env: dict[str, object] = {"app": reopened_app, "client": None}

@@ -381,6 +381,17 @@ assert result.report.status == 'ok'
             await asyncio.sleep(0.05)
         raise AssertionError(f"work request {request_id} did not reach the expected state")
 
+    async def await_ready(ready_path, *, process):
+        end = asyncio.get_running_loop().time() + 120
+        while asyncio.get_running_loop().time() < end:
+            if process.poll() is not None:
+                _out, err = await asyncio.to_thread(process.communicate)
+                raise AssertionError(f"workflow process exited before readiness: {err}")
+            if ready_path.exists():
+                return
+            await asyncio.sleep(0.05)
+        raise AssertionError("workflow process did not become ready")
+
     def start_child(ready_name):
         return subprocess.Popen(
             [
@@ -406,6 +417,7 @@ assert result.report.status == 'ok'
     short_task = None
     try:
         first_process = start_child("first-ready")
+        await await_ready(tmp_path / "first-ready", process=first_process)
         old_wait = await await_status(
             old_id, lambda status: status.state == "waiting", process=first_process
         )
@@ -419,6 +431,7 @@ assert result.report.status == 'ok'
         short_wait = await await_status(short_id, lambda status: status.state == "waiting")
         assert old_wait.sequence < short_wait.sequence
         restart_process = start_child("restart-ready")
+        await await_ready(tmp_path / "restart-ready", process=restart_process)
         reattached = await await_status(
             old_id,
             lambda status: status.state == "waiting" and status.attached,

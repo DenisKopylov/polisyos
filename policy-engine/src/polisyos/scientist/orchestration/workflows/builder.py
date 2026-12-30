@@ -421,6 +421,31 @@ def _pin_policy_verified_trinity_binding(
     return input_ref
 
 
+def _require_default_workflow_trinity_input_profile(
+    state: ExperimentState,
+    *,
+    store: ArtifactStore,
+) -> None:
+    """Refuse an unselected Trinity view before the default workflow has effects."""
+    if INPUT_TRINITY_BUNDLE_REF not in state.inputs:
+        return
+    input_ref = _artifact_ref_or_none(state.inputs[INPUT_TRINITY_BUNDLE_REF])
+    if (
+        input_ref is None
+        or input_ref.kind != "ir.trinity_bundle"
+        or input_ref.media_type != "application/json"
+    ):
+        raise ValueError("default_workflow_trinity_ref_invalid")
+    if input_ref.manifest_profile_sha256 is None:
+        raise ValueError("default_workflow_trinity_selected_profile_missing")
+    try:
+        verified = store.verify(input_ref).ok
+    except (OSError, TypeError, ValueError):
+        verified = False
+    if not verified:
+        raise ValueError("default_workflow_trinity_selected_profile_invalid")
+
+
 def build_default_registry(store: ArtifactStore) -> ArtifactRef:
     """Persist the default component registry bundle used by Scientist workflows.
 
@@ -1282,6 +1307,7 @@ def run_default_workflow(
         initial_state,
         workflow_id="scientist_default",
     )
+    _require_default_workflow_trinity_input_profile(state, store=store)
 
     if registry_bundle_ref is None:
         registry_bundle_ref = state.inputs.get(INPUT_REGISTRY_BUNDLE_REF)

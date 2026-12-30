@@ -7,8 +7,10 @@ from decimal import Decimal
 
 import pytest
 
-from polisyos.core.artifacts.manifest import SchemaInfo
+from polisyos.core.artifacts import ensure_ir_artifact_store, input_ref_from_artifact_ref
+from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
+from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts.fabric import DataSnapshot, DataSnapshotRef
 from polisyos.core.contracts.foundry import StateSnapshotRef
 from polisyos.core.registry import build_default_registry_bundle
@@ -18,7 +20,7 @@ from polisyos.ir.governance.policy_spec import InterventionSpec, PolicySpec
 from polisyos.ir.governance.problem_frame import ProblemDomain, ProblemFrame
 from polisyos.ir.model_layer.model_spec import ModelSpec
 from polisyos.ir.model_layer.types import SelectorOperator
-from polisyos.ir.trinity import TrinityBundle
+from polisyos.ir.trinity import TrinityBundle, persist_trinity_bundle_artifact
 from polisyos.scientist import run_experiment
 
 pytestmark = pytest.mark.integration
@@ -37,12 +39,18 @@ def _put_data_snapshot(
     ref = store.put_json(
         snapshot,
         PutOptions(
-            kind="fabric.data_snapshot",
-            media_type="application/json",
-            schema=SchemaInfo(name="polisyos.core.DataSnapshot", version="0.1.0"),
+            kind=DataSnapshot.ARTIFACT_KIND,
+            media_type=DataSnapshot.ARTIFACT_MEDIA_TYPE,
+            schema=SchemaInfo(
+                name=DataSnapshot.ARTIFACT_SCHEMA_NAME,
+                version=DataSnapshot.ARTIFACT_SCHEMA_VERSION,
+            ),
+            inputs=[input_ref_from_artifact_ref(state_snapshot_ref, role="data_ref")],
         ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
     )
-    return DataSnapshotRef(artifact_id=ref.artifact_id)
+    return DataSnapshotRef.model_validate(ref.model_dump(mode="python"))
 
 
 def test_full_workflow_trace_consistency(in_memory_exporter, monkeypatch, tmp_path):
@@ -51,10 +59,11 @@ def test_full_workflow_trace_consistency(in_memory_exporter, monkeypatch, tmp_pa
         "polisyos.scientist.orchestration.workflows.builder.DEFAULT_CAS_ROOT", tmp_path
     )
 
-    registry_bundle = build_default_registry_bundle(store)
+    registry_bundle = build_default_registry_bundle(store, return_selected_profile=True)
     base_state = GlobalState.empty(n_agents=5, n_firms=2)
-    snapshot_ref_payload = put_state_snapshot(store, state=base_state, step=0)
-    state_snapshot_ref = StateSnapshotRef(artifact_id=snapshot_ref_payload.artifact_id)
+    state_snapshot_ref = put_state_snapshot(
+        store, state=base_state, step=0, return_selected_profile=True
+    )
     data_snapshot_ref = _put_data_snapshot(store, state_snapshot_ref)
 
     trinity_bundle = TrinityBundle(
@@ -82,16 +91,10 @@ def test_full_workflow_trace_consistency(in_memory_exporter, monkeypatch, tmp_pa
             registry_bundle_ref=str(registry_bundle.bundle_ref.artifact_id),
         ),
     )
-    trinity_ref = store.put_json(
-        trinity_bundle,
-        PutOptions(
-            kind="ir.trinity_bundle",
-            media_type="application/json",
-            schema=SchemaInfo(
-                name="polisyos.ir.TrinityBundle",
-                version=trinity_bundle.schema_version,
-            ),
-        ),
+    trinity_ref = ArtifactRef.model_validate(
+        persist_trinity_bundle_artifact(
+            ensure_ir_artifact_store(store), trinity_bundle
+        ).model_dump(mode="python")
     )
 
     initial_state = {

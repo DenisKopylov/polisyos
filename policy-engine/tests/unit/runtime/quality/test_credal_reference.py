@@ -604,7 +604,11 @@ def test_catalog_row_profile_stream_preserves_full_hash_and_tuple_primary_key_gu
         _profile_data_forge_alignment_rows(iter([rows[0], rows[0]]))
 
 
-def test_catalog_edge_key_collision_refuses_second_distinct_tuple_identity() -> None:
+@pytest.mark.parametrize("memory_payload_bytes", [0, 1024 * 1024])
+def test_catalog_edge_key_collision_refuses_second_distinct_tuple_identity(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_payload_bytes: int,
+) -> None:
     from types import SimpleNamespace
 
     from polisyos.runtime.quality import credal_reference as owner
@@ -615,25 +619,35 @@ def test_catalog_edge_key_collision_refuses_second_distinct_tuple_identity() -> 
     )
     profile = SimpleNamespace(source_version="fixture-v1", content_hash="sha256:" + "a" * 64)
     source = SimpleNamespace(profile=profile, iter_rows=lambda: iter(rows))
-    edge_index = {}
+    monkeypatch.setenv("POLISYOS_RUNTIME_KREF_INDEX_MEMORY_BYTES", str(memory_payload_bytes))
+    builder = owner._CredalReferenceEdgeIndexBuilder(
+        owner.resolve_credal_reference_index_storage_policy()
+    )
+    emitted = []
 
     def add_edges() -> None:
         for edge in owner._iter_data_forge_variable_alignment_edges(
             Path("."),
             variable_names=set(),
             catalog_source=source,
-            existing_edge_index=edge_index,
+            existing_edge_index=builder,
         ):
-            owner._insert_l2_edge(edge_index, edge)
+            emitted.append(edge)
+            owner._insert_l2_edge(builder, edge)
 
-    with pytest.raises(
-        ValueError,
-        match="credal_reference_data_forge_alignment_edge_identity_collision",
-    ):
-        add_edges()
+    try:
+        with pytest.raises(
+            ValueError,
+            match="credal_reference_data_forge_alignment_edge_identity_collision",
+        ):
+            add_edges()
 
-    assert len(edge_index) == 1
-    assert next(iter(edge_index.values())).edge_id == "x:y:z->w"
+        assert len(emitted) == 1
+        retained = builder.get(emitted[0].key)
+        assert retained is not None
+        assert retained.edge_id == "x:y:z->w"
+    finally:
+        builder.close()
 
 
 def test_l3_successor_index_matches_legacy_dates_without_per_row_id_metadata() -> None:

@@ -23,6 +23,13 @@ The embedding admission path checks the selected generation against current grap
 
 ## Amendment-window receipt
 
+Rule v2 reads the entire effective date as a calendar day (`YYYY-MM-DD`).
+The owner projects typed SQL dates and timestamps to that day before writing
+the snapshot. A text cell with a time suffix or an invalid date stays in
+the snapshot verbatim. When visible, it leaves the affected chain unresolved.
+It cannot establish an end for a predecessor. Other chains keep their own
+assessments. Historical v1 receipts retain their original replay rule.
+
 `LegalKnowledgeStore.resolve_amendment_window_denominator()` reads every row from the local `lex_amendments` table and joins scope values from `lex_facts`. It returns a content-addressed owner snapshot and a typed `LegalAmendmentWindowDenominatorReceipt`. The snapshot retains the source rows independently of the query. Missing owner tables and unresolved or ambiguous inputs produce an unresolved receipt with failure codes, and unresolved rows stay in the declared denominator.
 
 The query keeps the valid-effect date, visibility knowledge cutoff, and purpose-admission cutoff distinct. A row is locally visible when its offset-aware `created_at` is no later than both cutoffs. An undeclared offset leaves visibility unresolved. Issuer publication, actual institutional knowledge, and purpose admission each require their own evidence. Rule v2 derives an amendment's end from the next visible start for the same document and anchor. The resulting window is half-open (`effective_from <= valid_effect_date < effective_to`) and extends forward when the visible chain has no successor. The receipt records that interval. See the active-version window in [NormPack](normpack.md#time-identity-and-replay).

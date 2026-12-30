@@ -1145,6 +1145,20 @@ is unestablished, preserve the conditional comparison with that limitation on
 every current surface. Reconcile historical numbers before applying current
 limitations. Check the consumer with only that limitation removed.
 
+### P05/P29/P38 — Restoring a selected view can create a default claim
+
+**Diagnostic.** Transfer only an authorized manifest profile. Publish it
+as a run output and reopen it after recovery. Did either operation claim
+a default view? Can a different cell read the same bytes under a different
+purpose? Does a request for the selected view require a default that was
+never transferred?
+
+**Repair.** Preserve the selector through publication, recovery and delivery.
+Reconcile the selected manifest with the current scoped ownership record.
+Distinguish a legitimately absent default from a missing claimed manifest.
+Exercise both cases, substitution of the selected view and a protected sibling
+under the same content ID. Verify the response and the ownership records.
+
 ### P10/P37/P38 — Defaults can supply the missing evidence
 
 **Diagnostic.** Remove the declared outcome range, replace distinct controls

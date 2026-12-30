@@ -1147,7 +1147,11 @@ def recompute_legal_amendment_window_assessments(
     def parse_date(value: object) -> date | None:
         if value is None or value == "":
             return None
-        token = str(value)[:10]
+        # Only the historical rule projected a date from a longer string.
+        # A malformed v2 start must not close a visible predecessor.
+        if infer_visible_ends and not isinstance(value, str):
+            return None
+        token = str(value) if infer_visible_ends else str(value)[:10]
         try:
             parsed = date.fromisoformat(token)
         except ValueError:
@@ -1208,7 +1212,12 @@ def recompute_legal_amendment_window_assessments(
             unresolved.add(index)
         document_id = str(source.get("amended_doc_id") or "")
         target_anchor = str(source.get("target_anchor") or "")
-        if not document_id or not target_anchor:
+        # Group by the exact keys used for scope lookup and document identity.
+        if (
+            not document_id
+            or not target_anchor
+            or (infer_visible_ends and (not document_id.strip() or not target_anchor.strip()))
+        ):
             unresolved.add(index)
         elif not infer_visible_ends or visible is not False:
             groups.setdefault((document_id, target_anchor), []).append(index)

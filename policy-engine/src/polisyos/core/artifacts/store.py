@@ -1927,8 +1927,14 @@ class FileSystemCAS:
                             )
                             if not exact_allowed and not equivalent_root:
                                 raise ArtifactUnavailableError("artifact_unavailable")
-                if not (found_blob and found_default and found_selected):
+                if not (found_blob and found_selected):
                     raise ArtifactUnavailableError("artifact_unavailable")
+                if not found_default and selected_profile is None:
+                    raise ArtifactUnavailableError("artifact_unavailable")
+                # Exact-view transfers do not necessarily include a default
+                # manifest. Admit that layout only with current exact ownership.
+                exact_owner = None if found_default else self._resolve_owner(required=True)
+                found_exact_owner = False
                 owner_snapshot = self._ownership_index._load_snapshot_for_claim_query()
                 owner_map = owner_snapshot.payload.get("artifacts")
                 if not isinstance(owner_map, RuntimeMapping):
@@ -1943,6 +1949,8 @@ class FileSystemCAS:
                     if not isinstance(row, RuntimeMapping):
                         raise ArtifactUnavailableError("artifact_unavailable")
                     if "manifest_profile_sha256" not in row:
+                        if not found_default:
+                            raise ArtifactUnavailableError("artifact_unavailable")
                         continue
                     profile = row["manifest_profile_sha256"]
                     if (
@@ -1953,6 +1961,11 @@ class FileSystemCAS:
                     expected = shard / f"{aid.hex}.view.{profile[7:]}.manifest.json"
                     if not stat.S_ISREG(expected.lstat().st_mode):
                         raise ArtifactUnavailableError("artifact_unavailable")
+                    if exact_owner is not None and profile == selected_profile:
+                        row_owner = (row.get("tenant_id"), _normal_cell_id(row.get("cell_id")))
+                        found_exact_owner |= row_owner == exact_owner
+                if not found_default and not found_exact_owner:
+                    raise ArtifactUnavailableError("artifact_unavailable")
             except (OSError, ValueError, TypeError, RuntimeError, ArtifactOwnershipError):
                 if interrupted:
                     raise interrupted[-1] from None
@@ -2359,6 +2372,57 @@ class FileSystemCAS:
                 writer=writer,
                 _lease=lease,
             )
+
+    def _record_existing_default_owner(
+        self,
+        ref: ArtifactRef,
+        *,
+        tenant_id: str,
+        cell_id: str | None,
+        writer: str,
+    ) -> None:
+        """Record an existing local legacy default without widening any claims."""
+        aid, profile, _ = _artifact_reference(ref)
+        if profile is not None:
+            raise ArtifactOwnershipError("legacy_default_requires_profileless_ref")
+        tenant_id = _normal_tenant_id(tenant_id)
+        cell_id = _normal_cell_id(cell_id)
+        active_tenant, active_cell = self._resolve_owner(required=False)
+        if active_tenant is not None and (
+            _normal_tenant_id(active_tenant),
+            _normal_cell_id(active_cell),
+        ) != (tenant_id, cell_id):
+            raise ArtifactOwnershipError("legacy_default_owner_scope_mismatch")
+
+        with self._coordinator.artifact_lease(aid, exclusive=True) as lease:
+            self._ownership_index.require_no_pending_transaction(aid)
+            owned = self._ownership_index.is_owned_by(aid, tenant_id=tenant_id, cell_id=cell_id)
+            if not owned and (
+                self._ownership_enforced
+                or _GOVERNED_PUBLIC_READ.get() is not None
+                or self._ownership_index.has_any_tenant_claim(aid)
+            ):
+                raise ArtifactOwnershipError("legacy_default_owner_not_established")
+            manifest = self.get_manifest(ref)
+            self._require_bound_context_for_owner(
+                manifest.tenant_context, {"tenant_id": tenant_id, "cell_id": cell_id}
+            )
+            if not stat.S_ISREG(self._paths(aid)[0].lstat().st_mode):
+                raise ArtifactUnavailableError("artifact_unavailable")
+            if not owned:
+                self._ownership_index.record_owner(
+                    aid, tenant_id=tenant_id, cell_id=cell_id, writer=writer, _lease=lease
+                )
+
+    def _read_unclaimed_local_manifest(self, ref: ArtifactRef) -> ArtifactManifest:
+        """Reopen a legacy local view while ruling out every tenant claim."""
+        if self._ownership_enforced or _GOVERNED_PUBLIC_READ.get() is not None:
+            raise ArtifactOwnershipError("legacy_unclaimed_local_manifest_not_available")
+        aid, _profile, _ = _artifact_reference(ref)
+        with self._coordinator.artifact_lease(aid, exclusive=False):
+            if self._ownership_index.has_any_tenant_claim(aid):
+                raise ArtifactOwnershipError("legacy_local_artifact_already_claimed")
+            return self.get_manifest(ref)
 
     def ownership_evidence(
         self,

@@ -21,7 +21,13 @@ from pydantic import BaseModel
 from polisyos.common.logger import get_logger
 from polisyos.common.serialization import fast_json_dumps
 
-from ..artifacts import ArtifactID, ManifestLifecycle, read_core_json_artifact
+from ..artifacts import (
+    ArtifactID,
+    ArtifactOwnershipError,
+    FileSystemCAS,
+    ManifestLifecycle,
+    read_core_json_artifact,
+)
 from ..artifacts._atomic_write import AtomicFileWriter
 from ..artifacts.manifest import (
     ArtifactManifest,
@@ -1508,10 +1514,10 @@ def _validate_terminal_run_manifest_ref(
         raise _FinalizeRecoveryError("run_finalize_manifest_write_profile_mismatch") from exc
 
 
-def _trace_run_started_identity(trace_path: Path) -> _RunOwnerIdentity | None:
+def _trace_run_started_record(trace_path: Path) -> TraceRecord | None:
     if not trace_path.exists():
         return None
-    owners: set[_RunOwnerIdentity] = set()
+    started: TraceRecord | None = None
     for line in trace_path.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
@@ -1520,36 +1526,94 @@ def _trace_run_started_identity(trace_path: Path) -> _RunOwnerIdentity | None:
         except TypeError, ValueError:
             return None
         if record.phase == "core" and record.event == "RUN_STARTED":
-            if record.run_terminality not in {None, RunTerminality.NON_TERMINAL}:
+            if started is not None or record.run_terminality not in {
+                None,
+                RunTerminality.NON_TERMINAL,
+            }:
                 return None
-            owners.add(
-                _RunOwnerIdentity(
-                    run_id=record.run_id,
-                    tenant_id=record.tenant_id,
-                    cell_id=record.cell_id,
-                )
-            )
-    if len(owners) != 1:
+            started = record
+    return started
+
+
+def _trace_run_started_identity(trace_path: Path) -> _RunOwnerIdentity | None:
+    record = _trace_run_started_record(trace_path)
+    if record is None:
         return None
-    return next(iter(owners))
+    return _RunOwnerIdentity(record.run_id, record.tenant_id, record.cell_id)
 
 
-def _record_recovered_run_manifest_owner(
+def _initial_run_snapshot(started: TraceRecord) -> ArtifactRef | None:
+    outputs = started.refs.outputs
+    if len(outputs) == 1 and outputs[0].kind == _RUN_OWNER_SNAPSHOT_KIND:
+        return outputs[0]
+    return None
+
+
+def _run_artifact_store(
     store: ArtifactStore,
+    ref: ArtifactRef,
     *,
-    run_manifest: RunManifest,
-    run_ref: ArtifactRef,
+    tenant_id: str | None,
+    cell_id: str | None,
+) -> ArtifactStore:
+    """Bind a filesystem writer to a run whose selected basis is already owned."""
+    if tenant_id is None:
+        return store
+    scope_check = getattr(store, "has_scoped_read_owner", None)
+    if not callable(scope_check):
+        return store
+    if scope_check(tenant_id=tenant_id, cell_id=cell_id):
+        store.get_manifest(ref)
+        return store
+    if type(store) is not FileSystemCAS:
+        # Rebinding through an adapter could drop its access or execution guard.
+        raise ArtifactOwnershipError("run_artifact_store_scope_not_established")
+    current = store.ownership_scope_evidence()
+    if current and (current.get("tenant_id"), current.get("cell_id")) != (tenant_id, cell_id):
+        raise ArtifactOwnershipError("run_artifact_store_scope_mismatch")
+    scoped = store.for_tenant(tenant_id, cell_id)
+    try:
+        scoped.get_manifest(ref)
+    except ArtifactOwnershipError:
+        # A legacy local run may read an entirely unclaimed basis without
+        # claiming it. The CAS checks for every ownership claim under its lease.
+        manifest = store._read_unclaimed_local_manifest(ref)
+        bound_scope = manifest.tenant_context
+        if bound_scope is not None and (bound_scope.tenant_id, bound_scope.cell_id) != (
+            tenant_id,
+            cell_id,
+        ):
+            raise ArtifactOwnershipError("run_artifact_manifest_scope_mismatch") from None
+        return store
+    return scoped
+
+
+def _record_run_artifact_owner(
+    store: ArtifactStore,
+    ref: ArtifactRef,
+    *,
+    tenant_id: str | None,
+    cell_id: str | None,
+    writer: str,
 ) -> None:
-    if not run_manifest.tenant_id:
+    if not tenant_id:
         return
     recorder = getattr(store, "record_artifact_owner", None)
-    if callable(recorder):
-        recorder(
-            run_ref.artifact_id,
-            tenant_id=run_manifest.tenant_id,
-            cell_id=run_manifest.cell_id,
-            writer="recover_pending_run_finalize.manifest",
-        )
+    if not callable(recorder):
+        return
+    if ref.manifest_profile_sha256 is not None:
+        # A CAS write or import admits the exact view. A run recording that
+        # view must keep its selector, including when there is no default view.
+        if callable(getattr(store, "has_scoped_read_owner", None)):
+            _run_artifact_store(store, ref, tenant_id=tenant_id, cell_id=cell_id)
+        else:
+            store.get_manifest(ref)
+        return
+    default_recorder = getattr(store, "_record_existing_default_owner", None)
+    if callable(default_recorder):
+        default_recorder(ref, tenant_id=tenant_id, cell_id=cell_id, writer=writer)
+        return
+    recorder(ref.artifact_id, tenant_id=tenant_id, cell_id=cell_id, writer=writer)
 
 
 def _finalize_request_matches(
@@ -1638,11 +1702,12 @@ def _recover_pending_run_finalize_locked(
 
     trace_path = run_dir / "trace.jsonl"
     try:
-        trace_owner = _trace_run_started_identity(trace_path)
+        started = _trace_run_started_record(trace_path)
     except (OSError, UnicodeError) as exc:
         raise _FinalizeRecoveryError("run_finalize_trace_owner_unreadable") from exc
-    if trace_owner is None:
+    if started is None:
         raise _FinalizeRecoveryError("run_finalize_trace_owner_not_established")
+    trace_owner = _RunOwnerIdentity(started.run_id, started.tenant_id, started.cell_id)
     journal_owner = _RunOwnerIdentity(
         run_id=run_manifest.run_id,
         tenant_id=run_manifest.tenant_id,
@@ -1652,6 +1717,14 @@ def _recover_pending_run_finalize_locked(
         raise _FinalizeRecoveryError("run_finalize_journal_owner_scope_mismatch")
     if authorized_owner is not None and trace_owner != authorized_owner:
         raise _FinalizeRecoveryError("run_finalize_authorized_owner_scope_mismatch")
+    initial_snapshot = _initial_run_snapshot(started)
+    verify_history = authorized_owner is not None
+    if initial_snapshot is not None:
+        owner_store = _run_artifact_store(
+            store, initial_snapshot, tenant_id=trace_owner.tenant_id, cell_id=trace_owner.cell_id
+        )
+        verify_history = verify_history or owner_store is not store
+        store = owner_store
     selection = journal.workflow_finalization_ref
     expected_inputs: tuple[ArtifactRef, ...] | None = None
     if journal.records_workflow_selection:
@@ -1666,11 +1739,11 @@ def _recover_pending_run_finalize_locked(
     existing_ref = _trace_terminal_run_finalized_ref(
         trace_path, owner=trace_owner, expected_workflow_inputs=expected_inputs
     )
-    if authorized_owner is not None:
+    if verify_history:
         records, snapshot, _ = _read_run_owner_records(
             store,
             trace_path,
-            run_id=authorized_owner.run_id,
+            run_id=trace_owner.run_id,
             require_registry_profile=False,
         )
         trace_bytes = _read_run_trace_bytes(
@@ -1716,10 +1789,12 @@ def _recover_pending_run_finalize_locked(
         run_ref=run_ref,
         require_selected_profile=True,
     )
-    _record_recovered_run_manifest_owner(
+    _record_run_artifact_owner(
         store,
-        run_manifest=run_manifest,
-        run_ref=run_ref,
+        run_ref,
+        tenant_id=run_manifest.tenant_id,
+        cell_id=run_manifest.cell_id,
+        writer="recover_pending_run_finalize.manifest",
     )
     _append_run_finalized_event(
         trace_path=trace_path,
@@ -2104,6 +2179,7 @@ class RunContext:
     access_scope: AccessScope | None = None
     _active_lease: _RunExecutionLease | None = None
     _owner_snapshot_ref: ArtifactRef | None = None
+    _owner_artifact_store: ArtifactStore | None = field(default=None, repr=False, compare=False)
     _runtime_invocation_tail_ref: ArtifactRef | None = None
     _closed: bool = False
     _suspended: bool = False
@@ -2546,7 +2622,10 @@ class RunContext:
         _parent_manifest: RunManifest | None = None,
     ) -> RunContext:
         """Start a new run, persisting its selected-profile owner before RUN_STARTED."""
-        _require_return_selected_profile_writer(store, "put_json")
+        owner_store = _run_artifact_store(
+            store, registry_bundle, tenant_id=tenant_id, cell_id=cell_id
+        )
+        _require_return_selected_profile_writer(owner_store, "put_json")
         run_id = run_id or new_run_id()
         run_dir = run_dir or _default_run_dir(store, run_id)
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -2601,10 +2680,11 @@ class RunContext:
                 cell_id=cell_id,
                 access_scope=access_scope,
                 _active_lease=active_lease,
+                _owner_artifact_store=owner_store,
             )
             ctx._record_ref_owner(registry_bundle, writer="RunContext.start.registry_bundle")
             owner_ref = _persist_run_owner_snapshot(
-                store,
+                owner_store,
                 run_manifest=ctx.run_manifest,
                 access_scope_sha256=_access_scope_sha256(access_scope),
                 previous_snapshot_ref=None,
@@ -2771,8 +2851,22 @@ class RunContext:
                 run_id=run_id,
                 allow_incomplete_worker_invocation_id=allow_incomplete_worker_invocation_id,
             )
+            start_scope = (started.tenant_id, started.cell_id)
+            supplied_scope = (
+                (None, None)
+                if access_scope is None
+                else (access_scope.tenant_id, access_scope.cell_id)
+            )
+            if start_scope != supplied_scope:
+                raise _FinalizeRecoveryError("run_resume_owner_inputs_mismatch")
+            initial_snapshot = _initial_run_snapshot(started)
+            owner_store = store
+            if initial_snapshot is not None:
+                owner_store = _run_artifact_store(
+                    store, initial_snapshot, tenant_id=started.tenant_id, cell_id=started.cell_id
+                )
             snapshot, owner_ref, last_snapshot_index = _run_owner_snapshot_chain(
-                store,
+                owner_store,
                 records=records,
                 started=started,
                 allow_incomplete_worker_invocation_id=allow_incomplete_worker_invocation_id,
@@ -2863,6 +2957,7 @@ class RunContext:
                 access_scope=access_scope,
                 _active_lease=active_lease,
                 _owner_snapshot_ref=owner_ref,
+                _owner_artifact_store=owner_store,
                 _runtime_invocation_tail_ref=getattr(
                     snapshot,
                     "runtime_invocation_tail_ref",
@@ -2885,16 +2980,20 @@ class RunContext:
     def _record_ref_owner(self, ref: ArtifactRef, *, writer: str) -> None:
         if self._worker_staging:
             return
-        if not self.tenant_id:
-            return
-        recorder = getattr(self.store, "record_artifact_owner", None)
-        if not callable(recorder):
-            return
-        recorder(
-            ref.artifact_id,
+        _record_run_artifact_owner(
+            self._owner_artifact_store or self.store,
+            ref,
             tenant_id=self.tenant_id,
             cell_id=self.cell_id,
             writer=writer,
+        )
+
+    def _store_for_owner_write(self) -> ArtifactStore:
+        store = self._owner_artifact_store or self.store
+        if self._owner_snapshot_ref is None:
+            return store
+        return _run_artifact_store(
+            store, self._owner_snapshot_ref, tenant_id=self.tenant_id, cell_id=self.cell_id
         )
 
     def _append_runtime_invocation_record(
@@ -2911,8 +3010,9 @@ class RunContext:
                 or self._owner_snapshot_ref is None
             ):
                 raise _FinalizeRecoveryError("run_invocation_owner_not_active")
+            owner_store = self._store_for_owner_write()
             current_snapshot = _validate_run_owner_snapshot_ref(
-                self.store,
+                owner_store,
                 self._owner_snapshot_ref,
                 require_registry_profile=False,
             )
@@ -2925,7 +3025,7 @@ class RunContext:
                 record = record.model_copy(update={"previous_record_ref": current_tail})
             if type(record) is RunInvocationCompleted:
                 basis = _load_run_invocation_record(
-                    self.store,
+                    owner_store,
                     record.basis_ref,
                     run_manifest=self.run_manifest,
                 )
@@ -2937,12 +3037,12 @@ class RunContext:
                 ):
                     raise _FinalizeRecoveryError("run_invocation_completion_basis_mismatch")
             record_ref = _persist_run_invocation_record(
-                self.store,
+                owner_store,
                 record,
                 run_manifest=self.run_manifest,
             )
             owner_ref = _persist_run_owner_snapshot(
-                self.store,
+                owner_store,
                 run_manifest=self.run_manifest,
                 access_scope_sha256=_access_scope_sha256(self.access_scope),
                 previous_snapshot_ref=self._owner_snapshot_ref,
@@ -3105,7 +3205,7 @@ class RunContext:
             if updated == self.run_manifest:
                 return
             owner_ref = _persist_run_owner_snapshot(
-                self.store,
+                self._store_for_owner_write(),
                 run_manifest=updated,
                 access_scope_sha256=_access_scope_sha256(self.access_scope),
                 previous_snapshot_ref=self._owner_snapshot_ref,
@@ -3528,10 +3628,11 @@ class RunContext:
         candidate_owner_ref = self._owner_snapshot_ref
         if candidate_owner_ref is None:
             raise _FinalizeRecoveryError("worker_merge_owner_snapshot_stale")
+        owner_store = self._store_for_owner_write()
         scope_digest = _access_scope_sha256(self.access_scope)
         for record in admitted_records:
             candidate_manifest, candidate_owner_ref = _apply_worker_run_operation(
-                self.store,
+                owner_store,
                 manifest=candidate_manifest,
                 owner_snapshot_ref=candidate_owner_ref,
                 access_scope_sha256=scope_digest,
@@ -3719,8 +3820,9 @@ class RunContext:
     ) -> ArtifactRef:
         """Perform finalization while holding the run's exclusive lease."""
         self._require_audit_sink_recovery_clear()
+        owner_store = self._store_for_owner_write()
         _validate_finalize_workflow_selection(
-            self.store, self.run_manifest, workflow_finalization_ref
+            owner_store, self.run_manifest, workflow_finalization_ref
         )
         if run_dir is not None:
             journal_path = _finalize_journal_path(run_dir)
@@ -3734,7 +3836,7 @@ class RunContext:
             ):
                 raise _FinalizeRecoveryError("run_finalize_pending_request_conflict")
             recovered_ref = _recover_pending_run_finalize_locked(
-                self.store,
+                owner_store,
                 run_dir,
                 expected_workflow_finalization_ref=workflow_finalization_ref,
             )
@@ -3761,7 +3863,7 @@ class RunContext:
                 )
                 if existing_ref is not None:
                     _validate_terminal_run_manifest_ref(
-                        self.store,
+                        owner_store,
                         run_manifest=self.run_manifest,
                         run_ref=existing_ref,
                         require_selected_profile=False,
@@ -3784,7 +3886,7 @@ class RunContext:
         trace_ref = None
         if self._trace_path and self._trace_path.exists():
             data = self._trace_path.read_bytes()
-            trace_ref = self.store.put_bytes(
+            trace_ref = owner_store.put_bytes(
                 data,
                 ArtifactWriteOptions(kind="core.trace.jsonl", media_type="application/jsonl"),
             )
@@ -3797,13 +3899,13 @@ class RunContext:
                 self.run_manifest,
                 workflow_finalization_ref=workflow_finalization_ref,
             )
-        run_ref = self.store.put_json(
+        run_ref = owner_store.put_json(
             self.run_manifest,
             _run_manifest_write_options(self.run_manifest),
             return_selected_profile=True,
         )
         _validate_terminal_run_manifest_ref(
-            self.store,
+            owner_store,
             run_manifest=self.run_manifest,
             run_ref=run_ref,
             require_selected_profile=True,

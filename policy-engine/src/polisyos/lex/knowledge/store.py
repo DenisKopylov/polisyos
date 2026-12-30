@@ -2309,16 +2309,25 @@ class LegalKnowledgeStore:
         )
 
     @staticmethod
-    def _parse_lex_date(value: str | None) -> date | None:
-        token = str(value or "").strip()
-        if not token:
+    def _parse_lex_date(value: object) -> date | None:
+        if isinstance(value, datetime):
+            return value.date()
+        if isinstance(value, date):
+            return value
+        if not isinstance(value, str):
             return None
-        for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%Y.%m.%d"):
-            try:
-                return datetime.strptime(token[:10], fmt).date()
-            except ValueError:
-                continue
-        return None
+        token = value.strip()
+        if len(token) != 10:
+            return None
+        if token[2] == token[5] == ".":
+            token = f"{token[6:]}-{token[3:5]}-{token[:2]}"
+        elif token[4] == token[7] == ".":
+            token = token.replace(".", "-")
+        try:
+            parsed = date.fromisoformat(token)
+        except ValueError:
+            return None
+        return parsed if token == parsed.isoformat() else None
 
     @staticmethod
     def _date_to_iso(value: date | None) -> str:
@@ -2368,16 +2377,21 @@ class LegalKnowledgeStore:
                 amendment_id=amendment_id,
                 reason="amendment_store_unavailable",
             )
-        row = self._con.execute(
+        matches = self._con.execute(
             """
             SELECT amendment_id, amendment_type, effective_from, amended_doc_id, target_anchor
             FROM lex_amendments
             WHERE amendment_id = ?
-            LIMIT 1
+            LIMIT 2
             """,
             [str(amendment_id).strip()],
-        ).fetchone()
-        if row is None:
+        ).fetchall()
+        # An ID-only lookup cannot select between two distinct targets.
+        if (
+            len(matches) != 1
+            or not str(matches[0][3] or "").strip()
+            or not str(matches[0][4] or "").strip()
+        ):
             return LegalTemporalCompetence(
                 status="blocked",
                 subject_ref=subject_ref,
@@ -2385,11 +2399,14 @@ class LegalKnowledgeStore:
                 amendment_id=amendment_id,
                 reason="amendment_unresolved",
             )
-        effective_from = str(row[2] or "").strip()
+        row = matches[0]
+        effective_from = row[2]
         amendment_type = str(row[1] or "").strip()
-        amended_doc_id = str(row[3] or "").strip()
-        target_anchor = str(row[4] or "").strip()
-        if not effective_from:
+        amended_doc_id = str(row[3])
+        target_anchor = str(row[4])
+        if effective_from is None or (
+            isinstance(effective_from, str) and not effective_from.strip()
+        ):
             return LegalTemporalCompetence(
                 status="blocked",
                 subject_ref=subject_ref,
@@ -2405,7 +2422,7 @@ class LegalKnowledgeStore:
                 status="blocked",
                 subject_ref=subject_ref,
                 as_of=str(as_of),
-                effective_from=effective_from,
+                effective_from=str(effective_from).strip(),
                 amendment_id=str(row[0]),
                 amendment_type=amendment_type,
                 reason="amendment_date_unparseable",
@@ -2420,12 +2437,22 @@ class LegalKnowledgeStore:
                 amendment_type=amendment_type,
                 reason="as_of_before_effective_from",
             )
-        superseding = self._superseding_amendment_start(
+        superseding, chain_resolved = self._superseding_amendment_start(
             amendment_id=str(row[0]),
             amended_doc_id=amended_doc_id,
             target_anchor=target_anchor,
             effective_from=effective_from_date,
         )
+        if not chain_resolved:
+            return LegalTemporalCompetence(
+                status="blocked",
+                subject_ref=subject_ref,
+                as_of=str(as_of),
+                effective_from=self._date_to_iso(effective_from_date),
+                amendment_id=str(row[0]),
+                amendment_type=amendment_type,
+                reason="amendment_unresolved",
+            )
         if superseding is not None and as_of_date >= superseding:
             return LegalTemporalCompetence(
                 status="stale",
@@ -2456,35 +2483,28 @@ class LegalKnowledgeStore:
         amended_doc_id: str,
         target_anchor: str,
         effective_from: date,
-    ) -> date | None:
-        clauses = ["amendment_id != ?", "effective_from IS NOT NULL", "effective_from != ''"]
-        params: list[Any] = [amendment_id]
-        if amended_doc_id:
-            clauses.append("amended_doc_id = ?")
-            params.append(amended_doc_id)
-        else:
-            clauses.append("COALESCE(amended_doc_id, '') = ''")
-        if target_anchor:
-            clauses.append("target_anchor = ?")
-            params.append(target_anchor)
-        else:
-            clauses.append("COALESCE(target_anchor, '') = ''")
+    ) -> tuple[date | None, bool]:
+        """Return the next known start and whether the chain is unambiguous."""
         rows = self._con.execute(
-            f"""
+            """
             SELECT effective_from
             FROM lex_amendments
-            {self._to_where_sql(clauses)}
-            ORDER BY effective_from ASC, amendment_id ASC
+            WHERE amendment_id IS DISTINCT FROM ?
+              AND amended_doc_id = ?
+              AND target_anchor = ?
             """,
-            params,
+            [amendment_id, amended_doc_id, target_anchor],
         ).fetchall()
-        candidates = [
-            parsed
-            for row in rows
-            if (parsed := self._parse_lex_date(str(row[0] or ""))) is not None
-            and parsed > effective_from
-        ]
-        return min(candidates) if candidates else None
+        starts = {effective_from}
+        next_start = None
+        for (value,) in rows:
+            parsed = self._parse_lex_date(value)
+            if parsed is None or parsed in starts:
+                return None, False
+            starts.add(parsed)
+            if parsed > effective_from and (next_start is None or parsed < next_start):
+                next_start = parsed
+        return next_start, True
 
     def find_constraints(
         self,

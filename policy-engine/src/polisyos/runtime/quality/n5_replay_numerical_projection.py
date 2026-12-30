@@ -98,7 +98,7 @@ N5_ROOT_DIAGNOSTIC_ROLES = _roles(
     "horizon_loop_iterations temporal_capability coupling_gate_disabled coupling_support_status "
     "coupling_support_blockers coupling_gate_blocked comparator_refs_status effect_basis "
     "effect_basis_status physical_time_basis_status evidence_source requested_replications "
-    "replication_seeds checked_interaction_orders engine_run_claimed "
+    "replication_seeds replication_seed_schedule checked_interaction_orders engine_run_claimed "
     "interaction_numerical_tolerance intervention_numeric_limitations "
     "intervention_semantics_limitation interaction_sampling_issues "
     "interaction_evidence_issues ncm_conditional_comparator "

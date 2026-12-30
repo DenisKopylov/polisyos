@@ -60,6 +60,85 @@ def _apply(
     )
 
 
+def _import_exact_views(
+    source: FileSystemCAS, tmp_path: Path, refs: tuple[ArtifactRef, ...]
+) -> FileSystemCAS:
+    archive = tmp_path / "transfer"
+    source.export_subgraph(refs, archive, compress=False)
+    destination = FileSystemCAS(tmp_path / "restored").for_tenant("tenant-a", "cell-a")
+    destination.import_subgraph(archive, verify_integrity=True)
+    _, default_manifest = destination._paths(refs[0].artifact_id)
+    assert not default_manifest.exists()
+    return destination
+
+
+def test_census_delivers_exact_owned_import_without_default_manifest(tmp_path: Path) -> None:
+    source = FileSystemCAS(tmp_path / "source").for_tenant("tenant-a", "cell-a")
+    selected = _put(source, "test.ordinary")
+    restored = _import_exact_views(source, tmp_path, (selected,))
+    owners = restored._ownership_index.owners_for(selected.artifact_id)
+    assert [claim.get("manifest_profile_sha256") for claim in owners] == [
+        selected.manifest_profile_sha256
+    ]
+    assert (
+        _apply(restored, selected, action=lambda: restored.get_bytes(selected)) == b"shared bytes"
+    )
+    assert restored._ownership_index.owners_for(selected.artifact_id) == owners
+
+
+@pytest.mark.parametrize("control", ["bare", "other-cell", "missing-view", "substituted-view"])
+def test_census_refuses_unproved_exact_import_delivery(tmp_path: Path, control: str) -> None:
+    source = FileSystemCAS(tmp_path / "source").for_tenant("tenant-a", "cell-a")
+    selected = _put(source, "test.ordinary")
+    restored = _import_exact_views(source, tmp_path, (selected,))
+    ref = selected
+    reader = restored
+    view_path = restored._member_path(
+        selected.artifact_id, "manifest", selected.manifest_profile_sha256
+    )
+    if control == "bare":
+        ref = selected.model_copy(update={"manifest_profile_sha256": None})
+    elif control == "other-cell":
+        reader = restored.for_tenant("tenant-a", "cell-b")
+    elif control == "missing-view":
+        view_path.unlink()
+    else:
+        alternate = _put(source, "test.ordinary", producer="substituted")
+        assert alternate.artifact_id == selected.artifact_id
+        assert alternate.manifest_profile_sha256 != selected.manifest_profile_sha256
+        other_path = source._member_path(
+            alternate.artifact_id, "manifest", alternate.manifest_profile_sha256
+        )
+        view_path.write_bytes(other_path.read_bytes())
+    called: list[bool] = []
+    with pytest.raises(ArtifactUnavailableError, match=r"^artifact_unavailable$"):
+        _apply(reader, ref, action=lambda: called.append(True))
+    assert called == []
+
+
+def test_census_refuses_missing_claimed_default_for_exact_selection(tmp_path: Path) -> None:
+    store = FileSystemCAS(tmp_path / "cas").for_tenant("tenant-a", "cell-a")
+    selected = _put(store, "test.ordinary")
+    _, default_manifest = store._paths(selected.artifact_id)
+    assert _apply(store, selected) == "accepted"
+    default_manifest.unlink()
+    called: list[bool] = []
+    with pytest.raises(ArtifactUnavailableError, match=r"^artifact_unavailable$"):
+        _apply(store, selected, action=lambda: called.append(True))
+    assert called == []
+
+
+def test_census_refuses_protected_sibling_of_exact_only_import(tmp_path: Path) -> None:
+    source = FileSystemCAS(tmp_path / "source").for_tenant("tenant-a", "cell-a")
+    selected = _put(source, "test.ordinary")
+    protected = _put(source, "test.protected.segment", producer="sibling")
+    restored = _import_exact_views(source, tmp_path, (selected, protected))
+    called: list[bool] = []
+    with pytest.raises(ArtifactUnavailableError, match=r"^artifact_unavailable$"):
+        _apply(restored, selected, action=lambda: called.append(True))
+    assert called == []
+
+
 def test_census_denies_allowed_profile_with_protected_sibling(tmp_path: Path) -> None:
     store = FileSystemCAS(tmp_path / "cas").for_tenant("tenant-a")
     ordinary = _put(store, "test.ordinary")

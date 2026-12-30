@@ -3648,6 +3648,7 @@ def test_actual_graph_replicates_use_disjoint_step_streams(
     import jax.numpy as jnp
 
     from polisyos.runtime.quality import joint_simulation_horizon as owner
+    from polisyos.runtime.quality import n5_replay_numerical_projection as projection
     from polisyos.runtime.quality.n5_replay_execution import n5_replay_seed_schedule_hash
 
     plan = _program_graph_plan(tmp_path, rates_by_atom=(0.0, 0.0))
@@ -3691,6 +3692,12 @@ def test_actual_graph_replicates_use_disjoint_step_streams(
     assert len(executed) > len(set(executed))
     assert result.diagnostics["replication_seeds"] == [7, 11]
     assert result.diagnostics["replication_seed_schedule"] == "disjoint_step_ranges.v2"
+    numerical = projection._root_diagnostics(result.diagnostics)
+    assert numerical["replication_seed_schedule"] == "disjoint_step_ranges.v2"
+    missing = dict(result.diagnostics)
+    del missing["replication_seed_schedule"]
+    assert projection._root_diagnostics(missing) != numerical
+    assert b"disjoint_step_ranges.v2" in projection.project_n5_diagnostic_freshness_bytes(result)
     for trajectory in result.trajectories:
         point = trajectory.points[-1]
         assert point.outcomes["mean_income"] == pytest.approx(0.0)

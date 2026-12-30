@@ -1058,6 +1058,25 @@ def test_lex_replay_normalizes_explicit_offsets_and_rejects_naive_instants() -> 
     assert after.disposition == "applicable"
     assert equal_offset.disposition == "applicable"
     assert equal_z == equal_offset
+    for key in ("amended_doc_id", "target_anchor"):
+        unidentified = disposition(b"2025-02-01T21:00:00Z", {**source_row, key: "  "})
+        assert unidentified.disposition == "unresolved"
+        assert unidentified.failure_code == "amendment_valid_effect_window_unresolved"
+
+    padded = dict(
+        source_row,
+        amendment_id="different-doc",
+        amended_doc_id=" doc-offset",
+        effective_from="2025-01-10",
+        scope_values=[],
+    )
+    exact, unknown = epoch_contract.recompute_legal_amendment_window_assessments(
+        source_rows=[source_row, padded],
+        query=_amendment_query(knowledge_cutoff=b"2025-02-01T21:00:00Z"),
+        applicability_rule_version=epoch_contract.LEX_AMENDMENT_WINDOW_RULE_VERSION,
+    )
+    assert exact == equal_z
+    assert unknown.disposition == "unresolved"
 
     # This would look visible if 01:00 naive were compared with 02:00 after
     # stripping the query's +02:00 offset. The source zone is undeclared.
@@ -1136,7 +1155,13 @@ def test_missing_amendment_effective_window_stays_in_complete_denominator(
     assert b'"effective_from":""' in snapshot
 
 
-def test_unresolved_lex_window_partition_is_typed_and_verified(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "invalid_start",
+    ["2025-W02-1", "2025-01-10junk", "2025-01-10T00:00:00Z", "2025-02-29"],
+)
+def test_unresolved_lex_window_partition_is_typed_and_verified(
+    tmp_path: Path, invalid_start: str
+) -> None:
     db_path = tmp_path / "inverted-amendment-window.duckdb"
     with duckdb.connect(str(db_path)) as con:
         con.execute(
@@ -1162,13 +1187,14 @@ def test_unresolved_lex_window_partition_is_typed_and_verified(tmp_path: Path) -
         con.execute(
             "INSERT INTO lex_amendments VALUES "
             "('a-inverted', 'doc-1', 'article-1', '2025-12-01', '2025-02-01T00:00:00Z'), "
-            "('b-week-date', 'doc-1', 'article-1', '2025-W02-1', '2025-02-01T00:00:00Z'), "
+            "('b-invalid-date', 'doc-1', 'article-1', ?, '2025-02-01T00:00:00Z'), "
             "('c-missing-window', 'doc-2', 'article-2', '', 'not-a-time'), "
             "('d-bad-created', 'doc-3', 'article-3', '2025-01-01', 'not-a-time'), "
             "('e-calendar-before', 'doc-4', 'article-4', '2025-01-01', '2025-02-01T00:00:00Z'), "
             "('f-calendar-after', 'doc-4', 'article-4', '2025-06-01', '2025-02-01T00:00:00Z'), "
             "('g-duplicate-start-a', 'doc-5', 'article-5', '2025-01-01', '2025-02-01T00:00:00Z'), "
-            "('h-duplicate-start-b', 'doc-5', 'article-5', '2025-01-01', '2025-02-01T00:00:00Z')"
+            "('h-duplicate-start-b', 'doc-5', 'article-5', '2025-01-01', '2025-02-01T00:00:00Z')",
+            [invalid_start],
         )
         con.execute(
             "INSERT INTO lex_facts VALUES "
@@ -1184,6 +1210,27 @@ def test_unresolved_lex_window_partition_is_typed_and_verified(tmp_path: Path) -
         snapshot = store.load_amendment_owner_snapshot(ref=receipt.owner_source_snapshot_ref)
         semantic_epoch._verify_lex_snapshot(
             owner=store, payload=snapshot, receipt=receipt, expected_query=query
+        )
+        assert json.loads(snapshot)["rows"][1]["effective_from"] == invalid_start
+        batch = semantic_epoch.LexEpochBoundaryOwnerAdapter(
+            owner=store, artifacts=FileSystemCAS(tmp_path / "cas")
+        ).resolve_complete_batch(
+            registration=semantic_epoch.EpochBoundarySourceRegistration(
+                registration_id="invalid-amendment-start",
+                owner_kind="lex_amendment_window",
+                owner_source_ref="sha256:" + "2" * 64,
+                opaque_scope_binding_ref="sha256:" + "3" * 64,
+            ),
+            owner_query=query,
+        )
+        reopened = FileSystemCAS(tmp_path / "cas")
+        selected, persisted = semantic_epoch._load_owner_projection_mapping(
+            reopened, batch.denominator_receipt_ref
+        )
+        assert semantic_epoch._resolve_selected_reference_graph(reopened, selected) is not None
+        assert (
+            epoch_contract.LegalAmendmentWindowDenominatorReceipt.model_validate(persisted)
+            == receipt
         )
         invalid_time_query = _amendment_query(
             knowledge_cutoff=b"not-a-cutoff",

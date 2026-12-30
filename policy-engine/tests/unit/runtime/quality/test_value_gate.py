@@ -648,8 +648,10 @@ def test_n8_audit_world_uses_canonical_design_problem_contract() -> None:
     assert value_contract._audit_world_record().policy_domain == problem.domain
 
 
-def test_n8_first_vertical_resolves_world_identity_before_value() -> None:
-    """The real N4 atom reaches N5 despite scenario/WMR label drift."""
+def test_n8_first_vertical_resolves_world_identity_before_value(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The real N4 atom reaches N5 and a removed basis cannot reuse that lane."""
 
     lane = value_contract._canonical_first_vertical_lane()
 
@@ -680,6 +682,113 @@ def test_n8_first_vertical_resolves_world_identity_before_value() -> None:
     )
     assert observation.authority_blockers == ("acquire_data:value_panel_data_missing",)
     assert observation.acquisition_requirement is not None
+
+    from tools.quality.validation import check_layer3_gy_design_generation_contract as n4
+
+    artifact_path = tmp_path / n4.OUTPUT_PATH
+    artifact_path.parent.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(value_contract, "_repo_root", lambda: tmp_path)
+    with pytest.raises(
+        RuntimeError,
+        match=r"first_vertical_n4_artifact_invalid:.*design_generation_contract_missing",
+    ):
+        value_contract._canonical_first_vertical_lane()
+
+
+def test_n8_first_vertical_preserves_bounded_n4_validation_causes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The N8 caller exposes N4 issue codes without echoing artifact details."""
+
+    from tools.quality.validation import check_layer3_gy_design_generation_contract as n4
+
+    artifact_path = tmp_path / n4.OUTPUT_PATH
+    artifact_path.parent.mkdir(parents=True, exist_ok=True)
+    artifact_path.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(value_contract, "_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(
+        n4,
+        "validate",
+        lambda _repo_root: {
+            "status": "fail",
+            "issues": [
+                {"code": "zeta_basis_missing", "error": "private detail"},
+                {"code": "alpha_receipt_invalid", "path": "sensitive/path"},
+                {"code": "alpha_receipt_invalid", "path": "duplicate"},
+                {"code": "beta_read_failure"},
+                {"code": "delta_basis_mismatch"},
+                {"code": "epsilon_source_missing"},
+                {"code": "eta_input_unreadable"},
+                {"code": "gamma_owner_missing"},
+                {"code": "iota_probe_unavailable"},
+                {"code": "theta_receipt_stale"},
+            ],
+        },
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match=(
+            "first_vertical_n4_artifact_invalid:alpha_receipt_invalid,beta_read_failure,"
+            "delta_basis_mismatch,epsilon_source_missing,eta_input_unreadable,"
+            "gamma_owner_missing,iota_probe_unavailable,theta_receipt_stale,"
+            "additional_issue_codes"
+        ),
+    ) as refusal:
+        value_contract._canonical_first_vertical_lane()
+
+    assert "private detail" not in str(refusal.value)
+    assert "sensitive/path" not in str(refusal.value)
+
+
+def test_n8_first_vertical_revalidates_the_exact_n4_bytes_it_reads(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A pass for a different file cannot authorize the artifact N8 consumes."""
+
+    from tools.quality.validation import check_layer3_gy_design_generation_contract as n4
+
+    artifact_path = tmp_path / n4.OUTPUT_PATH
+    artifact_path.parent.mkdir(parents=True, exist_ok=True)
+    artifact_path.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(value_contract, "_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(n4, "validate", lambda _repo_root: {"status": "pass", "issues": []})
+    monkeypatch.setattr(
+        n4,
+        "validate_payload",
+        lambda _artifact: {"status": "fail", "issues": [{"code": "read_basis_mismatch"}]},
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="first_vertical_n4_artifact_read_invalid:read_basis_mismatch",
+    ):
+        value_contract._canonical_first_vertical_lane()
+
+
+def test_n8_first_vertical_rejects_n4_artifact_replaced_during_validation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A changed path between the N4 gate and N8 read fails closed."""
+
+    from tools.quality.validation import check_layer3_gy_design_generation_contract as n4
+
+    artifact_path = tmp_path / n4.OUTPUT_PATH
+    artifact_path.parent.mkdir(parents=True, exist_ok=True)
+    artifact_path.write_text('{"basis":"original"}', encoding="utf-8")
+    monkeypatch.setattr(value_contract, "_repo_root", lambda: tmp_path)
+
+    def replace_during_validation(_repo_root: Path) -> dict[str, object]:
+        artifact_path.write_text('{"basis":"replacement"}', encoding="utf-8")
+        return {"status": "pass", "issues": []}
+
+    monkeypatch.setattr(n4, "validate", replace_during_validation)
+
+    with pytest.raises(
+        RuntimeError,
+        match="first_vertical_n4_artifact_changed_during_validation",
+    ):
+        value_contract._canonical_first_vertical_lane()
 
 
 def test_n8_refuses_context_candidate_with_unresolved_world_slot() -> None:

@@ -1069,6 +1069,29 @@ def _hash(char: str) -> str:
     return "sha256:" + char * 64
 
 
+def _n4_validation_failure_detail(validation: object) -> str:
+    """Return bounded, non-payload N4 issue codes for a failed validation."""
+
+    if not isinstance(validation, Mapping):
+        return "issue_codes_unavailable"
+    raw_issues = validation.get("issues")
+    if not isinstance(raw_issues, Sequence) or isinstance(raw_issues, (str, bytes)):
+        return "issue_codes_unavailable"
+    issue_codes = {
+        code
+        for issue in raw_issues
+        if isinstance(issue, Mapping)
+        and isinstance((code := issue.get("code")), str)
+        and re.fullmatch(r"[a-z][a-z0-9_]{0,79}", code)
+    }
+    ordered_codes = sorted(issue_codes)
+    if not ordered_codes:
+        return "issue_codes_unavailable"
+    if len(ordered_codes) > 8:
+        return ",".join((*ordered_codes[:8], "additional_issue_codes"))
+    return ",".join(ordered_codes)
+
+
 @cache
 def _audit_registry() -> Any:
     from polisyos.runtime.quality.substrate_registry import (
@@ -1099,7 +1122,6 @@ def _audit_world_record() -> Any:
     )
 
 
-@cache
 def _canonical_first_vertical_lane() -> dict[str, Any]:
     """Resolve one real N4 shadow candidate and run it through the real N5 port."""
 
@@ -1120,13 +1142,41 @@ def _canonical_first_vertical_lane() -> dict[str, Any]:
     )
     from tools.quality.validation import check_layer3_gy_design_generation_contract as n4
 
-    validation = n4.validate(_repo_root())
+    repo_root = _repo_root()
+    artifact_path = repo_root / n4.OUTPUT_PATH
+    try:
+        artifact_bytes_before_validation = artifact_path.read_bytes()
+    except OSError:
+        artifact_bytes_before_validation = None
+    validation = n4.validate(repo_root)
     if validation.get("status") != "pass":
-        raise RuntimeError("first_vertical_n4_artifact_invalid")
-    artifact_path = _repo_root() / n4.OUTPUT_PATH
-    artifact_bytes = artifact_path.read_bytes()
-    artifact = json.loads(artifact_bytes)
-    recordings = n4._load_recordings(_repo_root())
+        detail = _n4_validation_failure_detail(validation)
+        raise RuntimeError(f"first_vertical_n4_artifact_invalid:{detail}")
+    if artifact_bytes_before_validation is None:
+        raise RuntimeError("first_vertical_n4_artifact_basis_unavailable_before_validation")
+    try:
+        artifact_bytes = artifact_path.read_bytes()
+    except OSError as exc:
+        raise RuntimeError("first_vertical_n4_artifact_read_unavailable") from exc
+    if artifact_bytes != artifact_bytes_before_validation:
+        raise RuntimeError("first_vertical_n4_artifact_changed_during_validation")
+    try:
+        artifact = json.loads(artifact_bytes)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError("first_vertical_n4_artifact_read_invalid:invalid_json") from exc
+    if not isinstance(artifact, dict):
+        raise RuntimeError("first_vertical_n4_artifact_read_invalid:artifact_not_object")
+    read_validation = n4.validate_payload(artifact)
+    if read_validation.get("status") != "pass":
+        detail = _n4_validation_failure_detail(read_validation)
+        raise RuntimeError(f"first_vertical_n4_artifact_read_invalid:{detail}")
+    try:
+        artifact_bytes_after_read = artifact_path.read_bytes()
+    except OSError as exc:
+        raise RuntimeError("first_vertical_n4_artifact_changed_during_read") from exc
+    if artifact_bytes_after_read != artifact_bytes:
+        raise RuntimeError("first_vertical_n4_artifact_changed_during_read")
+    recordings = n4._load_recordings(repo_root)
     selected: tuple[GenerationUnderAResult, ShadowGeneratedCandidate, Any, Any] | None = None
     for raw_result in artifact.get("generation_results") or ():
         result = GenerationUnderAResult.model_validate(raw_result)

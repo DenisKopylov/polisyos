@@ -148,8 +148,10 @@ from polisyos.runtime.quality.report_registry import (
     QUALITY_REPORT_RUNTIME_REFS,
 )
 from polisyos.runtime.quality.run_cost_proportionality import (
+    RUN_COST_PROPORTIONALITY_LEDGER_ARTIFACT_KIND,
+    RUN_COST_PROPORTIONALITY_LEDGER_SCHEMA_VERSION,
     RunCostProportionalityError,
-    build_run_cost_proportionality_ledger_from_quality_context,
+    load_run_cost_proportionality_ledger,
 )
 from polisyos.runtime.quality.scorecard import (
     QUALITY_REPORT_GATE_METADATA,
@@ -337,6 +339,7 @@ CANARY_GENERATED_RUNTIME_REF_REPORTS = {
     "privacy_compliance_report",
 }
 CANARY_PERFORMANCE_BUDGET_REF_KEY = "performance_budget_ref"
+RUN_COST_PROPORTIONALITY_LEDGER_REF_KEY = "run_cost_proportionality_ledger_ref"
 DEV_SMOKE_WARN_REPORT_KEYS = {
     "replay_manifest",
     "resilience_matrix",
@@ -2620,6 +2623,194 @@ def _payload_with_canary_performance_budget(
     return enriched
 
 
+def _scorecard_run_cost_ledger_ref(scorecard: Mapping[str, Any]) -> ArtifactRef | None:
+    """Return the exact run-cost ref only after the scorecard reports CAS verification."""
+    raw_ref = scorecard.get("run_cost_proportionality_ledger_artifact_ref")
+    raw_gates = scorecard.get("quality_gates")
+    proof_codes = {
+        "policy_design_run_cost_ledger_persisted",
+        "policy_design_run_cost_ledger_reopened",
+    }
+    proof_gates = []
+    if isinstance(raw_gates, list):
+        proof_gates = [
+            gate
+            for gate in raw_gates
+            if isinstance(gate, Mapping) and gate.get("code") in proof_codes
+        ]
+    if raw_ref is None:
+        if proof_gates:
+            raise ValueError("run_cost_proportionality_scorecard_ref_missing")
+        return None
+    if not isinstance(raw_ref, Mapping):
+        raise ValueError("run_cost_proportionality_scorecard_ref_unresolved")
+    try:
+        selected_ref = ArtifactRef.model_validate(raw_ref)
+    except (TypeError, ValueError):
+        raise ValueError("run_cost_proportionality_scorecard_ref_unresolved") from None
+    if (
+        selected_ref.kind != RUN_COST_PROPORTIONALITY_LEDGER_ARTIFACT_KIND
+        or selected_ref.media_type != "application/json"
+        or selected_ref.manifest_profile_sha256 is None
+    ):
+        raise ValueError("run_cost_proportionality_scorecard_ref_unresolved")
+    if not isinstance(raw_gates, list):
+        raise ValueError("run_cost_proportionality_scorecard_ref_unverified")
+    if (
+        len(proof_gates) != 1
+        or proof_gates[0].get("status") not in {"pass", "warn"}
+        or proof_gates[0].get("blocking") is not False
+        or proof_gates[0].get("evidence_ref") != str(selected_ref.artifact_id)
+        or not isinstance(proof_gates[0].get("selected_artifact_ref"), Mapping)
+    ):
+        raise ValueError("run_cost_proportionality_scorecard_ref_unverified")
+    try:
+        gate_ref = ArtifactRef.model_validate(proof_gates[0]["selected_artifact_ref"])
+    except (TypeError, ValueError):
+        raise ValueError("run_cost_proportionality_scorecard_ref_unverified") from None
+    if gate_ref != selected_ref:
+        raise ValueError("run_cost_proportionality_scorecard_ref_mismatch")
+    return selected_ref
+
+
+def _payload_with_selected_run_cost_ref(
+    payload: dict[str, Any] | None,
+    selected_ref: ArtifactRef,
+) -> dict[str, Any] | None:
+    """Add a verified ref to a derived scorecard input without changing the source job."""
+    if payload is None:
+        return None
+    enriched = deepcopy(payload)
+    progress = enriched.get("progress")
+    if not isinstance(progress, dict):
+        progress = {}
+        enriched["progress"] = progress
+    details = progress.get("details")
+    if not isinstance(details, dict):
+        details = {}
+        progress["details"] = details
+
+    raw_refs = details.get("runtime_quality_refs")
+    if raw_refs is None:
+        raw_refs = {}
+        details["runtime_quality_refs"] = raw_refs
+    if not isinstance(raw_refs, dict):
+        raise ValueError("run_cost_proportionality_runtime_ref_unresolved")
+    prior_raw_ref = raw_refs.get(RUN_COST_PROPORTIONALITY_LEDGER_REF_KEY)
+    if prior_raw_ref is not None and prior_raw_ref != str(selected_ref.artifact_id):
+        raise ValueError("run_cost_proportionality_runtime_ref_conflict")
+    raw_refs[RUN_COST_PROPORTIONALITY_LEDGER_REF_KEY] = str(selected_ref.artifact_id)
+
+    selected_refs = details.get("runtime_quality_artifact_refs")
+    if selected_refs is None:
+        selected_refs = {}
+        details["runtime_quality_artifact_refs"] = selected_refs
+    if not isinstance(selected_refs, dict):
+        raise ValueError("run_cost_proportionality_runtime_ref_unresolved")
+    prior_selected_ref = selected_refs.get(RUN_COST_PROPORTIONALITY_LEDGER_REF_KEY)
+    if prior_selected_ref is not None:
+        try:
+            prior_ref = ArtifactRef.model_validate(prior_selected_ref)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("run_cost_proportionality_runtime_ref_unresolved") from exc
+        if prior_ref != selected_ref:
+            raise ValueError("run_cost_proportionality_runtime_ref_conflict")
+    selected_refs[RUN_COST_PROPORTIONALITY_LEDGER_REF_KEY] = selected_ref.model_dump(
+        mode="json",
+        exclude_none=True,
+    )
+    return enriched
+
+
+def _project_verified_run_cost_ledger_for_scorecard_rebuild(
+    *,
+    scorecard: Mapping[str, Any],
+    quality_evidence_payload: dict[str, Any],
+    job_payload: dict[str, Any] | None,
+    run_payload: dict[str, Any] | None,
+    artifact_store: ArtifactStore | None,
+) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any] | None]:
+    """Carry the first scorecard's exact CAS result into its required closeout rebuild."""
+    selected_ref = _scorecard_run_cost_ledger_ref(scorecard)
+    if selected_ref is None:
+        return quality_evidence_payload, job_payload, run_payload
+    if artifact_store is None:
+        raise ValueError("run_cost_proportionality_artifact_store_missing_on_rebuild")
+
+    authority_refs = RuntimeQualityAuthorityRefs.from_runtime_payloads(
+        job_payload=job_payload,
+        run_payload=run_payload,
+    )
+    if any(
+        rejection.key
+        in {
+            RUN_COST_PROPORTIONALITY_LEDGER_REF_KEY,
+            "runtime_quality_refs",
+            "runtime_quality_artifact_refs",
+        }
+        for rejection in authority_refs.rejections
+    ):
+        raise ValueError("run_cost_proportionality_runtime_ref_unresolved")
+    prior_ref = authority_refs.get_selected_ref(RUN_COST_PROPORTIONALITY_LEDGER_REF_KEY)
+    if prior_ref is not None and prior_ref != selected_ref:
+        raise ValueError("run_cost_proportionality_runtime_ref_conflict")
+
+    job_id = _first_text(
+        (job_payload or {}).get("job_id")
+        or (run_payload or {}).get("job_id")
+        or scorecard.get("job_id")
+    )
+    run_id = _first_text(
+        (job_payload or {}).get("run_id")
+        or (run_payload or {}).get("run_id")
+        or scorecard.get("run_id")
+    )
+    if job_id is None or run_id is None:
+        raise ValueError("run_cost_proportionality_runtime_binding_unresolved")
+    scorecard_job_id = _first_text(scorecard.get("job_id"))
+    scorecard_run_id = _first_text(scorecard.get("run_id"))
+    if (scorecard_job_id is not None and scorecard_job_id != job_id) or (
+        scorecard_run_id is not None and scorecard_run_id != run_id
+    ):
+        raise ValueError("run_cost_proportionality_scorecard_scope_mismatch")
+    try:
+        ledger = load_run_cost_proportionality_ledger(
+            artifact_store,
+            selected_ref,
+            expected_run_id=run_id,
+            expected_job_id=job_id,
+        )
+    except RunCostProportionalityError as exc:
+        raise ValueError("run_cost_proportionality_selected_ledger_readback_failed") from exc
+    if (
+        ledger.get("schema_version") != RUN_COST_PROPORTIONALITY_LEDGER_SCHEMA_VERSION
+        or ledger.get("verification_status") != "source_recomputed_owner_unverified"
+    ):
+        raise ValueError("run_cost_proportionality_selected_ledger_not_recomputed")
+    ledger_projection = {
+        key: value for key, value in ledger.items() if key != "verification_status"
+    }
+
+    projected_evidence = dict(quality_evidence_payload)
+    case = quality_evidence_payload.get("policy_design_case")
+    if not isinstance(case, dict):
+        raise ValueError("run_cost_proportionality_case_projection_missing")
+    projected_case = deepcopy(case)
+    if not _policy_design_case_has_run_cost_record(projected_case):
+        projected_case["run_cost_proportionality_ledgers"] = [ledger_projection]
+    projected_evidence["policy_design_case"] = projected_case
+
+    projected_job = _payload_with_selected_run_cost_ref(job_payload, selected_ref)
+    projected_run = _payload_with_selected_run_cost_ref(run_payload, selected_ref)
+    reread_refs = RuntimeQualityAuthorityRefs.from_runtime_payloads(
+        job_payload=projected_job,
+        run_payload=projected_run,
+    )
+    if reread_refs.get_selected_ref(RUN_COST_PROPORTIONALITY_LEDGER_REF_KEY) != selected_ref:
+        raise ValueError("run_cost_proportionality_runtime_ref_projection_mismatch")
+    return projected_evidence, projected_job, projected_run
+
+
 def _persist_canary_performance_budget(
     artifact_store: Any | None,
     budget: Mapping[str, Any],
@@ -3229,33 +3420,6 @@ def _wave7_scenario_refs(payload: dict[str, Any]) -> list[str]:
     if isinstance(scenario, dict) and scenario.get("scenario_id"):
         return [f"scenario:{scenario['scenario_id']}"]
     return []
-
-
-def _with_run_cost_proportionality_ledger(
-    *,
-    quality_evidence_payload: dict[str, Any],
-    job_payload: dict[str, Any] | None,
-    run_payload: dict[str, Any] | None,
-    canary_kind: str,
-) -> dict[str, Any]:
-    case = quality_evidence_payload.get("policy_design_case")
-    if not isinstance(case, dict) or _policy_design_case_has_run_cost_record(case):
-        return quality_evidence_payload
-    try:
-        ledger = build_run_cost_proportionality_ledger_from_quality_context(
-            quality_evidence=quality_evidence_payload,
-            case=case,
-            job_payload=job_payload,
-            run_payload=run_payload,
-            canary_kind=canary_kind,
-        )
-    except RunCostProportionalityError:
-        return quality_evidence_payload
-    enriched = dict(quality_evidence_payload)
-    enriched_case = dict(case)
-    enriched_case["run_cost_proportionality_ledgers"] = [ledger]
-    enriched["policy_design_case"] = enriched_case
-    return enriched
 
 
 def _with_cost_degradation_telemetry(
@@ -6991,12 +7155,6 @@ def assemble_canary_evidence(
         scorecard_job_payload,
     )
     if serious_bundle:
-        quality_evidence_payload = _with_run_cost_proportionality_ledger(
-            quality_evidence_payload=quality_evidence_payload,
-            job_payload=scorecard_job_payload,
-            run_payload=scorecard_run_payload,
-            canary_kind=canary_kind,
-        )
         quality_evidence_payload = admit_quality_evidence_payload(quality_evidence_payload)
         if policy_design_case_owner_scope is not None:
             quality_evidence_payload = {
@@ -7119,6 +7277,17 @@ def assemble_canary_evidence(
         artifact_store=resolved_artifact_store,
     )
     if serious_bundle:
+        (
+            quality_evidence_payload,
+            scorecard_job_payload,
+            scorecard_run_payload,
+        ) = _project_verified_run_cost_ledger_for_scorecard_rebuild(
+            scorecard=quality_scorecard,
+            quality_evidence_payload=quality_evidence_payload,
+            job_payload=scorecard_job_payload,
+            run_payload=scorecard_run_payload,
+            artifact_store=resolved_artifact_store,
+        )
         quality_evidence_payload["decision_artifact_quality"] = (
             _decision_artifact_quality_from_payloads(
                 raw_quality_evidence=raw_quality_evidence_payload,

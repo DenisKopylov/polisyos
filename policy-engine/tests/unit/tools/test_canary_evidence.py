@@ -3993,6 +3993,10 @@ def test_assemble_canary_evidence_writes_quality_reports_and_blocks_unowned_scor
                                 "input_bindings_ref": "sha256:" + "2" * 64,
                             },
                             "assumptions": ["parallel_trends", "stable_composition"],
+                            "assumption_card": {
+                                "parallel_trends": "pass",
+                                "stable_composition": "pass",
+                            },
                             "uncertainty": {"status": "pass", "interval": [0.01, 0.07]},
                             "missingness": {"status": "pass", "missing_rate": 0.02},
                             "sensitivity": {"status": "pass", "robustness": "moderate"},
@@ -4045,27 +4049,42 @@ def test_assemble_canary_evidence_writes_quality_reports_and_blocks_unowned_scor
     assert scorecard["execution_status"] == "completed"
     assert scorecard["quality_status"] == "fail"
     assert scorecard["overall_score"] < 1.0
-    # The selected producers must pass their own content checks. A perfect
-    # aggregate would discard both independent ownership refusals and the
-    # missing statistical assessment. Check every contributing gate.
+    method_report = json.loads(
+        (output / "quality_evidence" / "foundry_method_report.json").read_text(encoding="utf-8")
+    )
+    assert method_report["status"] == "pass"
+    assert all(
+        gate["status"] == "pass"
+        for gate in method_report["selected_methods"][0]["runtime_assumption_gates"]
+    )
+    # The method's content checks pass, but its unverified input closure cannot
+    # satisfy the scorecard's runtime authority gate.
     for stage, name in (
         ("fabric", "fabric_retrieval_trace_present"),
         ("foundry", "foundry_method_evidence_present"),
     ):
-        expected = [
-            (name, name, "pass", True),
-            (name, "same_input_closure_owner_not_established", "fail", True),
-            (name, "legacy_migration_legacy_used_as_authority", "fail", True),
-        ]
         if stage == "foundry":
             validity = "causal_statistical_validity_present"
-            expected.append((validity, validity, "fail", True))
+            expected = [
+                (name, name, "pass", True),
+                (name, "same_input_closure_owner_not_established", "fail", True),
+                (name, "legacy_migration_legacy_used_as_authority", "fail", True),
+                (validity, validity, "fail", True),
+            ]
+        else:
+            expected = [
+                (name, name, "pass", True),
+                (name, "same_input_closure_owner_not_established", "fail", True),
+                (name, "legacy_migration_legacy_used_as_authority", "fail", True),
+            ]
         actual = [
             (gate["name"], gate["code"], gate["status"], gate["blocking"])
             for gate in scorecard["quality_gates"]
             if gate["stage"] == stage
         ]
-        assert sorted(actual) == sorted(expected)
+        assert sorted(actual) == sorted(expected), (
+            f"{stage=}, actual={actual!r}, expected={expected!r}"
+        )
         assert scorecard["stage_scores"][stage] == round(1.0 / len(expected), 6)
     assert (
         scorecard["evidence_refs"]["foundry_method_report"]
@@ -4075,7 +4094,7 @@ def test_assemble_canary_evidence_writes_quality_reports_and_blocks_unowned_scor
 
 
 @pytest.mark.parametrize("stopping_decision", ["continue", "stop"])
-def test_assemble_canary_evidence_projects_wave30_run_cost_ledger(
+def test_assemble_canary_evidence_does_not_issue_unowned_wave30_candidate(
     tmp_path: Path, stopping_decision: str
 ) -> None:
     job_payload = _completed_quality_job_payload()
@@ -4117,6 +4136,7 @@ def test_assemble_canary_evidence_projects_wave30_run_cost_ledger(
         "quality_evidence/policy_design_case.json"
     )
     assert scorecard["quality_status"] == "fail"
+    assert "run_cost_proportionality_ledger_artifact_ref" not in scorecard
     cost_failures = {
         failure["code"]
         for failure in scorecard["blocking_quality_failures"]
@@ -4124,26 +4144,316 @@ def test_assemble_canary_evidence_projects_wave30_run_cost_ledger(
     }
     if stopping_decision == "stop":
         assert "run_cost_proportionality_ledgers" not in persisted_case
-        assert {
-            "policy_design_run_cost_evidence_depth_under_budget",
-            "policy_design_run_cost_proportionality_ledger_missing",
-        } == cost_failures
+        assert cost_failures == {"policy_design_run_cost_evidence_depth_under_budget"}
     else:
-        (ledger,) = persisted_case["run_cost_proportionality_ledgers"]
-        assert ledger["run_id"] == "R_quality_wave30_projected"
-        assert ledger["job_id"] == "job-quality-wave30-projected"
-        assert ledger["provider_cost"]["actual_cost_usd"] == pytest.approx(0.0001)
+        assert "run_cost_proportionality_ledgers" not in persisted_case
         budget = json.loads((output / "canary_performance_budget.json").read_bytes())
         assert {"control.execution", "evidence.collection"} <= {
             row["phase"] for row in budget["phase_budgets"]
         }
-        assert ledger["elapsed_time_budget"]["actual_seconds"] == pytest.approx(15.0)
-        depth = ledger["evidence_depth_budget"]
-        assert depth["effective_independent_evidence_count"] == 0
-        assert depth["required_effective_independent_evidence_count"] >= 3
-        assert depth["stopping_decision"] == "continue"
-        assert cost_failures == set()
+        assert cost_failures == {"policy_design_run_cost_case_selected_ref_missing"}
     _assert_serious_phase_barrier_owner_scope_denies_approval(scorecard)
+
+
+def test_assemble_canary_evidence_does_not_issue_inline_run_cost_candidate(
+    tmp_path: Path,
+) -> None:
+    from polisyos.runtime.quality.run_cost_proportionality import (
+        build_run_cost_proportionality_ledger_from_quality_context,
+    )
+
+    job_payload = _completed_quality_job_payload()
+    job_payload["job_id"] = "job-inline-cost-candidate"
+    job_payload["run_id"] = "R_inline_cost_candidate"
+    evidence = _complete_quality_evidence()
+    case = evidence["policy_design_case"]
+    assert isinstance(case, dict)
+    case["synthesis_reports"] = [
+        {
+            "record_id": "synthesis-inline-candidate",
+            "effective_independent_evidence_count": 0,
+            "stopping_decision": "continue",
+            "evidence_ref": _sha("7"),
+        }
+    ]
+    candidate = build_run_cost_proportionality_ledger_from_quality_context(
+        quality_evidence=evidence,
+        case=case,
+        job_payload=job_payload,
+        run_payload=None,
+        canary_kind="production",
+    )
+    case["run_cost_proportionality_ledgers"] = [candidate]
+    source_job = deepcopy(job_payload)
+
+    output = assemble_canary_evidence(
+        output_root=tmp_path,
+        canary_kind="production",
+        command_metadata={"argv": ["policyos-canary", "--real"]},
+        job_payload=job_payload,
+        provider_preflight={"status": "passed"},
+        quality_evidence=evidence,
+    )
+
+    assert job_payload == source_job
+    persisted_case = json.loads(
+        (output / "quality_evidence" / "policy_design_case.json").read_text(encoding="utf-8")
+    )
+    scorecard = json.loads(
+        (output / "quality_evidence" / "quality_scorecard.json").read_text(encoding="utf-8")
+    )
+    cost_failures = {
+        failure["code"]
+        for failure in scorecard["blocking_quality_failures"]
+        if failure["gate"] == "policy_design_wave30_run_cost_proportionality"
+    }
+    assert persisted_case["run_cost_proportionality_ledgers"] == [candidate]
+    assert "run_cost_proportionality_ledger_artifact_ref" not in scorecard
+    assert cost_failures == {"policy_design_run_cost_artifact_ref_missing"}
+    _assert_serious_phase_barrier_owner_scope_denies_approval(scorecard)
+
+
+def test_canary_scorecard_rebuild_reopens_only_the_first_verified_run_cost_ref(
+    tmp_path: Path,
+) -> None:
+    from polisyos.runtime.http.services.debug import _ScorecardControlJobOwnerSource
+    from polisyos.runtime.quality.scorecard import _build_quality_scorecard_impl
+
+    store = FileSystemCAS(tmp_path / "run-cost-rebuild-cas")
+    job_id = "job-canary-run-cost-rebuild"
+    run_id = "R_canary_run_cost_rebuild"
+    case: dict[str, object] = {
+        "case_id": f"pdc-{run_id}",
+        "run_id": run_id,
+        "job_id": job_id,
+        "authority_level": "production",
+        "public_impact": "high",
+        "evidence_lines": [
+            {"line_id": f"line-{index}", "source_ref": f"source-{index}"}
+            for index in range(4)
+        ],
+        "scientist_budget_usd": 6,
+        "scientist_actual_cost_usd": 5,
+        "search_budget_records": [{"actual_cost_usd": 2, "budget_usd": 3}],
+        "synthesis_reports": [
+            {
+                "stopping_rule": "stop after saturation and no recent direction changes",
+                "stopping_decision": "stop",
+                "information_saturation": {
+                    "status": "saturated",
+                    "observed_heterogeneity": "moderate",
+                    "recent_direction_changes": 0,
+                },
+            }
+        ],
+    }
+    case_refs: list[ArtifactRef] = []
+    _put_authority_report(
+        store,
+        report_key="policy_design_case",
+        payload=case,
+        kind="runtime.policy_design_case",
+        schema_name="polisyos.runtime.PolicyDesignCase",
+        schema_version="1.0",
+        run_id=run_id,
+        job_id=job_id,
+        profile_producer_version=RUNTIME_QUALITY_OWNER_PRODUCER_VERSION,
+        typed_ref_out=case_refs,
+    )
+    (case_ref,) = case_refs
+    base_job_payload = {
+        "job_id": job_id,
+        "run_id": run_id,
+        "state": "completed",
+        "submitted_at": "2026-12-30T12:00:00+00:00",
+        "started_at": "2026-12-30T12:00:00.200+00:00",
+        "finished_at": "2026-12-30T12:00:01.200+00:00",
+    }
+    performance = canary_evidence_module.build_canary_performance_budget(
+        canary_kind="production",
+        job_payload=base_job_payload,
+        runtime_binding={
+            "job_id": job_id,
+            "run_id": run_id,
+            "core_run_id": run_id,
+            "attempt": 2,
+            "binding_status": "independently_reconciled",
+            "owner_case_ref": case_ref.model_dump(mode="json", exclude_none=True),
+        },
+    )
+    performance_ref = canary_evidence_module.persist_canary_performance_budget(
+        store,
+        performance,
+    )
+    foundry = {"budget_usd": 4, "selected_methods": [{"actual_cost_usd": 3}]}
+    provider = {
+        "budget_usd": 2,
+        "entries": [{"metrics": {"cost_usd_total": 1}}],
+        "summary": {"review_count": 0},
+        "reviewer_burden": {"reviewer_hours": 0, "budget_reviewer_hours": 1},
+    }
+    review = {
+        "summary": {"review_count": 0},
+        "reviewer_burden": {"reviewer_hours": 0, "budget_reviewer_hours": 1},
+    }
+    foundry_refs: list[ArtifactRef] = []
+    provider_refs: list[ArtifactRef] = []
+    review_refs: list[ArtifactRef] = []
+    _put_authority_report(
+        store,
+        report_key="foundry_method_report",
+        payload=foundry,
+        run_id=run_id,
+        job_id=job_id,
+        typed_ref_out=foundry_refs,
+    )
+    _put_authority_report(
+        store,
+        report_key="provider_model_quality_ledger",
+        payload=provider,
+        run_id=run_id,
+        job_id=job_id,
+        typed_ref_out=provider_refs,
+    )
+    _put_authority_report(
+        store,
+        report_key="human_review_calibration",
+        payload=review,
+        run_id=run_id,
+        job_id=job_id,
+        typed_ref_out=review_refs,
+    )
+    (foundry_ref,) = foundry_refs
+    (provider_ref,) = provider_refs
+    (review_ref,) = review_refs
+    selected_sources = {
+        "policy_design_case_ref": case_ref,
+        "performance_budget_ref": performance_ref,
+        "foundry_method_report_ref": foundry_ref,
+        "provider_model_quality_ledger_ref": provider_ref,
+        "human_review_calibration_report_ref": review_ref,
+    }
+    job_payload = {
+        **base_job_payload,
+        "runtime_event_ref": f"event://runtime/{run_id}/closed",
+        "progress": {
+            "details": {
+                "runtime_quality_refs": {
+                    key: str(ref.artifact_id) for key, ref in selected_sources.items()
+                },
+                "runtime_quality_artifact_refs": {
+                    key: ref.model_dump(mode="json", exclude_none=True)
+                    for key, ref in selected_sources.items()
+                },
+                "canary_performance_budget": performance,
+            }
+        },
+    }
+    source_job = deepcopy(job_payload)
+    quality_evidence: dict[str, Any] = {
+        "policy_design_case": case,
+        "foundry_method_report": foundry,
+        "provider_model_quality_ledger": provider,
+        "human_review_calibration": review,
+    }
+    owner_source = _ScorecardControlJobOwnerSource(
+        job_id=job_id,
+        run_id=run_id,
+        tenant_id="tenant-canary-run-cost",
+        cell_id="cell-canary-run-cost",
+        requested_execution_profile="production",
+        effective_execution_profile="production",
+        attempt=2,
+        lease_owner="worker-canary-run-cost",
+        completion_event_id=17,
+        completion_event_payload_sha256="a" * 64,
+        completion_outbox_event_id="outbox-canary-run-cost-17",
+        core_run_id=run_id,
+    )
+
+    first_scorecard = _build_quality_scorecard_impl(
+        canary_kind="production",
+        job_id=job_id,
+        run_id=run_id,
+        execution_status="completed",
+        job_payload=job_payload,
+        run_payload=None,
+        provider_preflight={"status": "passed"},
+        quality_evidence=quality_evidence,
+        artifact_store=store,
+        _verified_owner_source=owner_source,
+    )
+    first_gate = next(
+        gate
+        for gate in first_scorecard["quality_gates"]
+        if gate["code"] == "policy_design_run_cost_ledger_persisted"
+    )
+    assert first_gate["status"] == "warn"
+    first_ref = ArtifactRef.model_validate(
+        first_scorecard["run_cost_proportionality_ledger_artifact_ref"]
+    )
+
+    missing_ref_scorecard = deepcopy(first_scorecard)
+    missing_ref_scorecard.pop("run_cost_proportionality_ledger_artifact_ref")
+    with pytest.raises(
+        ValueError,
+        match="run_cost_proportionality_scorecard_ref_missing",
+    ):
+        canary_evidence_module._scorecard_run_cost_ledger_ref(missing_ref_scorecard)
+
+    unverified_scorecard = deepcopy(first_scorecard)
+    unverified_scorecard["quality_gates"] = [
+        gate
+        for gate in unverified_scorecard["quality_gates"]
+        if gate["code"] != "policy_design_run_cost_ledger_persisted"
+    ]
+    with pytest.raises(
+        ValueError,
+        match="run_cost_proportionality_scorecard_ref_unverified",
+    ):
+        canary_evidence_module._scorecard_run_cost_ledger_ref(unverified_scorecard)
+
+    projected_evidence, projected_job, projected_run = (
+        canary_evidence_module._project_verified_run_cost_ledger_for_scorecard_rebuild(
+            scorecard=first_scorecard,
+            quality_evidence_payload=quality_evidence,
+            job_payload=job_payload,
+            run_payload=None,
+            artifact_store=store,
+        )
+    )
+    assert projected_job is not None
+    assert projected_run is None
+    assert job_payload == source_job
+    assert RuntimeQualityAuthorityRefs.from_runtime_payloads(
+        job_payload=projected_job,
+    ).get_selected_ref(
+        canary_evidence_module.RUN_COST_PROPORTIONALITY_LEDGER_REF_KEY
+    ) == first_ref
+
+    second_scorecard = _build_quality_scorecard_impl(
+        canary_kind="production",
+        job_id=job_id,
+        run_id=run_id,
+        execution_status="completed",
+        job_payload=projected_job,
+        run_payload=projected_run,
+        provider_preflight={"status": "passed"},
+        quality_evidence=projected_evidence,
+        artifact_store=store,
+        _verified_owner_source=owner_source,
+    )
+    reopened_gate = next(
+        gate
+        for gate in second_scorecard["quality_gates"]
+        if gate["code"] == "policy_design_run_cost_ledger_reopened"
+    )
+    assert reopened_gate["selected_artifact_ref"] == first_ref.model_dump(
+        mode="json", exclude_none=True
+    )
+    assert second_scorecard["run_cost_proportionality_ledger_artifact_ref"] == first_ref.model_dump(
+        mode="json", exclude_none=True
+    )
 
 
 def test_missing_runtime_run_scope_does_not_mint_i4_authority(tmp_path: Path) -> None:
@@ -7118,8 +7428,30 @@ def test_dev_security_report_ref_resolution_rejection_blocks_valid_overlay_and_c
         overlay["security_assurance_report"] = build_security_assurance_report(
             payloads={"overlay": {"case": case_name}}
         )
+        bundle_root = tmp_path / f"bundle-{case_name}"
+        if case_name in {"explicit-null-selected-map", "unsupported-selected-map"}:
+            with pytest.raises(
+                ValueError,
+                match="canary_performance_budget_runtime_ref_unresolved",
+            ):
+                assemble_canary_evidence(
+                    output_root=bundle_root,
+                    canary_kind="dev",
+                    command_metadata={"argv": ["policyos-canary", "--dev"]},
+                    request_payload={
+                        "request": "Inspect a candidate with a malformed report reference."
+                    },
+                    job_payload=job_payload,
+                    provider_preflight={"status": "passed"},
+                    quality_evidence=overlay,
+                    artifact_store=store,
+                )
+            assert not list(bundle_root.rglob("bundle.json")), case_name
+            assert not list(bundle_root.rglob("canary_performance_budget.json")), case_name
+            continue
+
         output = assemble_canary_evidence(
-            output_root=tmp_path / f"bundle-{case_name}",
+            output_root=bundle_root,
             canary_kind="dev",
             command_metadata={"argv": ["policyos-canary", "--dev"]},
             request_payload={"request": "Inspect a candidate with a malformed report reference."},

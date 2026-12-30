@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core.artifacts import (
     ArtifactRef,
@@ -14,6 +14,7 @@ from polisyos.core.artifacts import (
 )
 from polisyos.core.contracts import (
     DataSnapshot,
+    FoundryInputBindingRule,
     MethodOutputInputPortSource,
     ModelInputContext,
     ModelInputStepSubject,
@@ -287,6 +288,240 @@ class RegisteredSQLGraphInput(_CompiledGraphInput):
         )
         if not _same_selected_ref(self._current_snapshot(), snapshot_ref):
             raise ValueError("registered_sql_graph_input_source_changed_before_dispatch")
+        self._prepared = True
+        return request.model_copy(
+            update={
+                "input_bindings_ref": bindings.input_bindings_ref,
+                "return_selected_profile": True,
+            }
+        )
+
+
+class RegisteredSQLStateVectorSelection(BaseModel):
+    """Select every model-owned state vector from exact SQL predecessor rules."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    schema_version: Literal["1.0"]
+    ports: dict[str, str] = Field(min_length=1, max_length=32)
+
+    @model_validator(mode="after")
+    def _canonical_port_bindings(self) -> RegisteredSQLStateVectorSelection:
+        if any(
+            not port_id
+            or port_id != port_id.strip()
+            or not binding_id
+            or binding_id != binding_id.strip()
+            for port_id, binding_id in self.ports.items()
+        ) or len(set(self.ports.values())) != len(self.ports):
+            raise ValueError("registered_sql_state_vector_selection_invalid")
+        object.__setattr__(self, "ports", dict(sorted(self.ports.items())))
+        return self
+
+
+class RegisteredSQLStateVectorGraphInput(_CompiledGraphInput):
+    """Bind keyed SQL columns to the selected initial-state vector obligations."""
+
+    def __init__(
+        self,
+        *,
+        selection: RegisteredSQLStateVectorSelection,
+        registered_sql_admission_ref: ArtifactRef,
+        current_snapshot: Callable[[], DataSnapshotRef],
+        tenant_context: ArtifactTenantContextInfo,
+        run_id: str,
+    ) -> None:
+        self._selection = selection
+        self._admission_ref = registered_sql_admission_ref
+        super().__init__(
+            current_snapshot=current_snapshot, tenant_context=tenant_context, run_id=run_id
+        )
+
+    def prepare_execution(
+        self,
+        store: CoreJSONArtifactStore,
+        request: ExecuteRequest,
+        *,
+        derived_tenant_context: ArtifactTenantContextInfo | None,
+    ) -> ExecuteRequest:
+        """Derive the exact keyed state-vector manifest from a live SQL selection."""
+        from polisyos.core.contracts.entity_axis import SelectedEntityAxis
+        from polisyos.core.contracts.model_input_requirements import (
+            load_program_graph_input_interface,
+        )
+        from polisyos.core.contracts.semantic_input_binding import ResolvedSQLStateVectorInput
+        from polisyos.core.registry import load_registry_bundle_content
+        from polisyos.ir.kernel.slots import SlotScope, SlotValueType
+
+        graph_ref, graph, registry_ref = self._open_compiled(
+            store, request, derived_tenant_context=derived_tenant_context
+        )
+        if self._compiled is None or self._compiled[0].schema_version != "1.3":
+            raise ValueError("registered_sql_state_vector_preflight_not_established")
+        method_nodes = tuple(node for node in graph.nodes if node.node_kind == "method")
+        if (
+            graph.schema_version != "0.3"
+            or len(method_nodes) != 1
+            or method_nodes[0].input_ports is None
+            or any(
+                isinstance(source, MethodOutputInputPortSource)
+                for node in graph.nodes
+                for source in (node.input_ports or {}).values()
+            )
+        ):
+            raise ValueError("registered_sql_state_vector_graph_profile_not_supported")
+        model = validate_core_model_json_artifact(TrinityBundle, store, graph.ir_ref).model_spec
+        if model.time_semantics is None or model.time_semantics.step_count != 1:
+            raise ValueError("registered_sql_state_vector_single_step_required")
+
+        predecessor = load_input_bindings(store, request.input_bindings_ref)
+        snapshot_ref = self._current_snapshot()
+        if (
+            predecessor.schema_version != "1.1"
+            or predecessor.resolved_binding_manifest_ref is not None
+            or not _same_selected_ref(predecessor.data_snapshot_ref, snapshot_ref)
+            or not _same_selected_ref(predecessor.registered_sql_admission_ref, self._admission_ref)
+            or not _same_selected_ref(predecessor.registry_bundle_ref, registry_ref)
+        ):
+            raise ValueError("registered_sql_state_vector_predecessor_mismatch")
+
+        interface_ref = derive_program_graph_input_interface(
+            store,
+            program_graph_ref=graph_ref,
+            exec_plan_ref=request.exec_plan_ref,
+            registry_bundle_ref=registry_ref,
+        )
+        if interface_ref is None:
+            raise ValueError("registered_sql_state_vector_interface_missing")
+        interface = load_program_graph_input_interface(store, interface_ref)
+        if interface.schema_version != "1.3":
+            raise ValueError("registered_sql_state_vector_interface_version_mismatch")
+        preflight = preflight_program_graph_inputs(
+            store,
+            interface_ref=interface_ref,
+            program_graph_ref=graph_ref,
+            exec_plan_ref=request.exec_plan_ref,
+            registry_bundle_ref=registry_ref,
+            input_bindings_ref=request.input_bindings_ref,
+            context=self._candidate_context(store, graph.ir_ref),
+            steps=(0,),
+        )
+        selected, obligations = load_model_input_obligation_set(store, preflight.obligation_set_ref)
+        by_port = {
+            obligation.port.port_id: (ref, obligation)
+            for ref, obligation in zip(selected.obligation_refs, obligations, strict=True)
+        }
+        if (
+            selected.schema_version != "1.2"
+            or len(by_port) != len(obligations)
+            or set(self._selection.ports) != set(by_port)
+            or selected.required_step_scopes
+            or any(obligation.schema_version != "1.3" for obligation in obligations)
+        ):
+            raise ValueError("registered_sql_state_vector_port_coverage_mismatch")
+
+        rules_by_id = {rule.binding_id: rule for rule in predecessor.rules}
+        if len(rules_by_id) != len(predecessor.rules):
+            raise ValueError("registered_sql_state_vector_predecessor_rule_duplicate")
+        if set(self._selection.ports.values()).difference(rules_by_id):
+            raise ValueError("registered_sql_state_vector_predecessor_rule_missing")
+        by_slot: dict[str, list[FoundryInputBindingRule]] = {}
+        for rule in predecessor.rules:
+            by_slot.setdefault(rule.target_slot_id, []).append(rule)
+        required_slots = {obligation.port.slot_id for _, obligation in by_port.values()}
+        selected_rule_ids = set(self._selection.ports.values())
+        relevant_rules = tuple(
+            rule for rule in predecessor.rules if rule.target_slot_id in required_slots
+        )
+        if (
+            len(relevant_rules) != len(required_slots)
+            or {rule.binding_id for rule in relevant_rules} != selected_rule_ids
+            or any(len(by_slot.get(slot_id, ())) != 1 for slot_id in required_slots)
+        ):
+            raise ValueError("registered_sql_state_vector_predecessor_denominator_mismatch")
+
+        source_key_paths: set[str] = set()
+        rows: list[ResolvedSQLStateVectorInput] = []
+        slots = load_registry_bundle_content(store, registry_ref).slot_registry.slots
+        for port_id, binding_id in self._selection.ports.items():
+            obligation_ref, obligation = by_port[port_id]
+            port = obligation.port
+            rule = rules_by_id[binding_id]
+            entity_id_source_path = rule.entity_id_source_path
+            encoding = port.physical_encoding
+            slot = slots.get(port.slot_id)
+            if (
+                port.purpose != "initial_state"
+                or port.carrier != "state_path"
+                or port.state_path is None
+                or port.entity_axis_ref is None
+                or encoding is None
+                or len(encoding.shape) != 1
+                or entity_id_source_path is None
+                or not entity_id_source_path
+                or entity_id_source_path != entity_id_source_path.strip()
+                or "." in entity_id_source_path
+                or rule.target_slot_id != port.slot_id
+                or not rule.required
+                or rule.default_value is not None
+                or rule.transforms
+                or slot is None
+                or slot.scope is not SlotScope.PER_AGENT
+                or slot.value_type is not SlotValueType.DECIMAL
+                or slot.shape != ["n_agents"]
+                or slot.state_path != port.state_path
+                or slot.dtype != encoding.dtype
+            ):
+                raise ValueError("registered_sql_state_vector_port_binding_mismatch")
+            axis = validate_core_model_json_artifact(
+                SelectedEntityAxis, store, port.entity_axis_ref
+            )
+            if (
+                axis.identity_basis != "caller_declared_model_axis"
+                or axis.membership_provenance != "consumer_asserted"
+                or axis.model_revision is None
+                or axis.cardinality != encoding.shape[0]
+                or len(axis.members) != encoding.shape[0]
+                or any(
+                    member.kind != "integer" or type(member.value) is not int
+                    for member in axis.members
+                )
+            ):
+                raise ValueError("registered_sql_state_vector_axis_not_established")
+            source_key_paths.add(entity_id_source_path)
+            rows.append(
+                ResolvedSQLStateVectorInput(
+                    binding_id=binding_id,
+                    port_id=port_id,
+                    model_input_obligation_ref=_selected_ref(obligation_ref),
+                    source_path=rule.source_path,
+                    entity_id_source_path=entity_id_source_path,
+                )
+            )
+        if len(source_key_paths) != 1:
+            raise ValueError("registered_sql_state_vector_shared_key_required")
+        rows.sort(key=lambda row: row.binding_id)
+        manifest_ref = persist_resolved_input_binding_manifest(
+            store,
+            ResolvedInputBindingManifest(
+                schema_version="5.0",
+                data_snapshot_ref=_selected_ref(snapshot_ref),
+                model_input_obligation_set_ref=_selected_ref(preflight.obligation_set_ref),
+                sql_state_vectors=tuple(rows),
+            ),
+        )
+        bindings = build_input_bindings(
+            store,
+            data_snapshot_ref=snapshot_ref,
+            registry_bundle_ref=registry_ref,
+            rules=predecessor.rules,
+            quality_report_ref=predecessor.quality_report_ref,
+            registered_sql_admission_ref=self._admission_ref,
+            resolved_binding_manifest_ref=manifest_ref,
+            return_selected_profile=True,
+        )
+        if not _same_selected_ref(self._current_snapshot(), snapshot_ref):
+            raise ValueError("registered_sql_state_vector_source_changed_before_dispatch")
         self._prepared = True
         return request.model_copy(
             update={

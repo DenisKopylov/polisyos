@@ -716,6 +716,8 @@ def _build_control_nl_producer_budget_reconciler(
 
 _SCIENTIST_RUNTIME_ONLY_STATE_KEYS = frozenset({"job_id", "tenant_id", "cell_id"})
 _REGISTERED_SQL_GRAPH_INPUT_STATE_KEY = "_registered_sql_model_input_selection"
+_REGISTERED_SQL_STATE_VECTOR_INPUT = "registered_sql_state_vectors"
+_REGISTERED_SQL_STATE_VECTOR_INPUT_STATE_KEY = "_registered_sql_state_vector_selection"
 _CANDIDATE_VECTOR_INPUT = "candidate_entity_vector_inputs"
 _CANDIDATE_VECTOR_INPUT_STATE_KEY = "_candidate_entity_vector_input_selection"
 _EXECUTION_INTENT_BINDING_SCHEMA = "polisyos.runtime.control_execution_intent.v2"
@@ -724,6 +726,24 @@ _NL_REQUEST_SNAPSHOT_KEY = "nl_request_snapshot"
 _NL_REQUEST_SNAPSHOT_DIGEST_PROFILE = (
     "polisyos.runtime.authorization.nl_request_snapshot.canonical_json.v1"
 )
+
+
+def _request_has_unselected_keyed_sql_state_vector_rules(
+    params: Mapping[str, Any], *, data_source_key: str
+) -> bool:
+    """Detect keyed SQL staging rules before launch without constraining other sources."""
+    if (
+        data_source_key != "registered_sql_admission_ref"
+        or _REGISTERED_SQL_STATE_VECTOR_INPUT in params
+    ):
+        return False
+    raw_rules = params.get("foundry_input_binding_rules")
+    return isinstance(raw_rules, list) and any(
+        isinstance(rule, Mapping) and rule.get("entity_id_source_path") is not None
+        for rule in raw_rules
+    )
+
+
 _OBSERVATIONAL_METHOD_BASE_FQNS = frozenset(
     {
         "causal.hte.causal_forest",
@@ -1611,7 +1631,12 @@ class _RuntimeOriginCapturingFoundryPort:
         run_id: str,
         attempt: int,
         lease_owner: str,
-        selected_graph_input: RegisteredSQLGraphInput | CandidateVectorGraphInput | None = None,
+        selected_graph_input: (
+            RegisteredSQLGraphInput
+            | CandidateVectorGraphInput
+            | RegisteredSQLStateVectorGraphInput
+            | None
+        ) = None,
     ) -> None:
         if not job_id or not run_id or type(attempt) is not int or attempt < 1 or not lease_owner:
             raise ValueError("runtime_graph_producer_scope_not_established")
@@ -2493,7 +2518,11 @@ if TYPE_CHECKING:
     from ..framing_proposal_store import FramingProposalStore
     from ..scenario_heads import ScenarioHeadStore
     from .capability_discovery import CapabilityDiscoveryService
-    from .registered_sql_graph_input import CandidateVectorGraphInput, RegisteredSQLGraphInput
+    from .registered_sql_graph_input import (
+        CandidateVectorGraphInput,
+        RegisteredSQLGraphInput,
+        RegisteredSQLStateVectorGraphInput,
+    )
 
     class _HumanDecisionSignedArtifactStore(Protocol):
         def get_manifest_bytes(
@@ -21362,11 +21391,21 @@ class ControlPlaneService(
         ds_key, ds_ref, data_view_request_intent = _resolve_workflow_data_source(
             workflow_data_source
         )
+        if _request_has_unselected_keyed_sql_state_vector_rules(
+            request.params, data_source_key=ds_key
+        ):
+            raise unprocessable_entity(
+                "Keyed SQL input rules require an explicit state-vector selection.",
+                code="registered_sql_state_vector_selection_required",
+            )
         selected_sql_input = request.registered_sql_model_input
         selected_vectors = None
-        if {_CANDIDATE_VECTOR_INPUT_STATE_KEY, _REGISTERED_SQL_GRAPH_INPUT_STATE_KEY}.intersection(
-            request.params
-        ):
+        selected_sql_state_vectors = None
+        if {
+            _CANDIDATE_VECTOR_INPUT_STATE_KEY,
+            _REGISTERED_SQL_GRAPH_INPUT_STATE_KEY,
+            _REGISTERED_SQL_STATE_VECTOR_INPUT_STATE_KEY,
+        }.intersection(request.params):
             raise unprocessable_entity(
                 "Internal graph selection fields are not workflow parameters.",
                 code="workflow_internal_graph_input_parameter",
@@ -21407,6 +21446,38 @@ class ControlPlaneService(
                 raise unprocessable_entity(
                     "The candidate vector declarations are invalid.",
                     code="candidate_vector_selection_invalid",
+                ) from exc
+        if _REGISTERED_SQL_STATE_VECTOR_INPUT in request.params:
+            from .registered_sql_graph_input import RegisteredSQLStateVectorSelection
+
+            if (
+                ds_key != "registered_sql_admission_ref"
+                or _CANDIDATE_VECTOR_INPUT in request.params
+                or selected_sql_input is not None
+                or request.mode != "workflow"
+                or policy.effective_profile not in {"dev", "research"}
+                or request.params.get("control_plane_transition") != "legacy_shadow"
+                or request.params.get("backtest_native_forecast_request_ref") is not None
+                or request.production_case_intake_ref is not None
+                or request.params.get("production_case_intake_ref") is not None
+                or stress_selection is not None
+                or not isinstance(request.trinity_bundle_ref, ArtifactRef)
+                or request.trinity_bundle_ref.manifest_profile_sha256 is None
+                or request.registry_bundle_ref is None
+                or request.registry_bundle_ref.manifest_profile_sha256 is None
+            ):
+                raise unprocessable_entity(
+                    "SQL state vectors require an explicitly selected SQL candidate workflow.",
+                    code="registered_sql_state_vector_workflow_profile_not_supported",
+                )
+            try:
+                selected_sql_state_vectors = RegisteredSQLStateVectorSelection.model_validate_json(
+                    json.dumps(request.params[_REGISTERED_SQL_STATE_VECTOR_INPUT], allow_nan=False)
+                )
+            except (TypeError, ValueError) as exc:
+                raise unprocessable_entity(
+                    "The registered SQL state-vector declarations are invalid.",
+                    code="registered_sql_state_vector_selection_invalid",
                 ) from exc
         if selected_sql_input is not None and (
             ds_key != "registered_sql_admission_ref"
@@ -21461,6 +21532,11 @@ class ControlPlaneService(
         if selected_sql_input is not None:
             state_payload[_REGISTERED_SQL_GRAPH_INPUT_STATE_KEY] = selected_sql_input.model_dump(
                 mode="json"
+            )
+        if selected_sql_state_vectors is not None:
+            state_payload["params"].pop(_REGISTERED_SQL_STATE_VECTOR_INPUT)
+            state_payload[_REGISTERED_SQL_STATE_VECTOR_INPUT_STATE_KEY] = (
+                selected_sql_state_vectors.model_dump(mode="json")
             )
         payload = {
             "run_id": run_id,
@@ -22190,12 +22266,15 @@ class ControlPlaneService(
         inputs: Mapping[str, Any],
         raw_selection: object,
         vector: bool = False,
-    ) -> RegisteredSQLGraphInput | CandidateVectorGraphInput:
+        sql_state_vectors: bool = False,
+    ) -> RegisteredSQLGraphInput | CandidateVectorGraphInput | RegisteredSQLStateVectorGraphInput:
         """Bind the candidate input to the authenticated creation scope and live lease."""
         from .registered_sql_graph_input import (
             CandidateVectorGraphInput,
             CandidateVectorSelection,
             RegisteredSQLGraphInput,
+            RegisteredSQLStateVectorGraphInput,
+            RegisteredSQLStateVectorSelection,
         )
 
         original = self._control_store.current_execution_job_admission()
@@ -22212,6 +22291,8 @@ class ControlPlaneService(
         ):
             raise ValueError("registered_sql_graph_input_worker_scope_not_established")
         if vector:
+            if sql_state_vectors:
+                raise ValueError("workflow_graph_input_selection_ambiguous")
             selected = DataSnapshotRef.model_validate(inputs["data_snapshot_ref"])
             if (
                 selected.manifest_profile_sha256 is None
@@ -22236,6 +22317,28 @@ class ControlPlaneService(
                 run_id=str(job.run_id),
             )
         admission_ref = ArtifactRef.model_validate(inputs["registered_sql_admission_ref"])
+
+        if sql_state_vectors:
+
+            def current_sql_vector_snapshot() -> DataSnapshotRef:
+                active = self._control_store.current_execution_job_admission()
+                if not original.same_execution_identity(active):
+                    raise ControlJobLeaseLostError(
+                        "registered_sql_state_vector_worker_scope_changed"
+                    )
+                return self._resolve_registered_sql_workflow_source_for_scope(
+                    admission_ref, tenant_id=tenant_id, cell_id=cell_id
+                )
+
+            return RegisteredSQLStateVectorGraphInput(
+                selection=RegisteredSQLStateVectorSelection.model_validate_json(
+                    json.dumps(raw_selection, allow_nan=False)
+                ),
+                registered_sql_admission_ref=admission_ref,
+                current_snapshot=current_sql_vector_snapshot,
+                tenant_context=ArtifactTenantContextInfo(tenant_id=tenant_id, cell_id=cell_id),
+                run_id=str(job.run_id),
+            )
 
         def current_snapshot() -> DataSnapshotRef:
             active = self._control_store.current_execution_job_admission()
@@ -22278,19 +22381,28 @@ class ControlPlaneService(
             execution_payload.pop(key, None)
         selected_graph_input = None
         vector = _CANDIDATE_VECTOR_INPUT_STATE_KEY in execution_payload
-        if vector or _REGISTERED_SQL_GRAPH_INPUT_STATE_KEY in execution_payload:
-            if vector and _REGISTERED_SQL_GRAPH_INPUT_STATE_KEY in execution_payload:
+        sql_state_vectors = _REGISTERED_SQL_STATE_VECTOR_INPUT_STATE_KEY in execution_payload
+        registered_sql_scalar = _REGISTERED_SQL_GRAPH_INPUT_STATE_KEY in execution_payload
+        if vector or registered_sql_scalar or sql_state_vectors:
+            if sum((vector, registered_sql_scalar, sql_state_vectors)) != 1:
                 raise ValueError("workflow_graph_input_selection_ambiguous")
-            raw_selection = execution_payload.pop(
+            selection_key = (
                 _CANDIDATE_VECTOR_INPUT_STATE_KEY
                 if vector
+                else _REGISTERED_SQL_STATE_VECTOR_INPUT_STATE_KEY
+                if sql_state_vectors
                 else _REGISTERED_SQL_GRAPH_INPUT_STATE_KEY
             )
+            raw_selection = execution_payload.pop(selection_key)
             raw_inputs = execution_payload.get("inputs")
             if job is None or not isinstance(raw_inputs, Mapping):
                 raise ValueError("registered_sql_graph_input_worker_scope_not_established")
             selected_graph_input = self._bind_selected_graph_input(
-                job=job, inputs=raw_inputs, raw_selection=raw_selection, vector=vector
+                job=job,
+                inputs=raw_inputs,
+                raw_selection=raw_selection,
+                vector=vector,
+                sql_state_vectors=sql_state_vectors,
             )
         raw_context = execution_payload.pop(
             _EVALUATION_SAFETY_EXECUTION_CONTEXT_KEY,
@@ -22384,6 +22496,8 @@ class ControlPlaneService(
                 raise ValueError(
                     "candidate_vector_numerical_result_not_established"
                     if vector
+                    else "registered_sql_state_vector_numerical_result_not_established"
+                    if sql_state_vectors
                     else "registered_sql_graph_input_numerical_result_not_established"
                 )
         except Exception as exc:

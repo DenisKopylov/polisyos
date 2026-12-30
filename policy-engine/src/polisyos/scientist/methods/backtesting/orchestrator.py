@@ -47,6 +47,7 @@ from polisyos.core.contracts import (
     FoundryExecConfig,
     FoundryInputBindingRule,
     FoundryInputBindings,
+    Metrics,
     MetricsRef,
     SimulationResult,
     SimulationResultRef,
@@ -1240,8 +1241,9 @@ class BacktestOrchestrator:
                 if simulation_result_ref is None:
                     raise ValueError("foundry_simulation_result_ref_missing")
 
-                simulation_payload = load_core_json_artifact(self._store, simulation_result_ref)
-                simulation_result = SimulationResult.model_validate(simulation_payload)
+                simulation_result = validate_core_model_json_artifact(
+                    SimulationResult, self._store, simulation_result_ref
+                )
                 if artifact_ref_identity_key(simulation_result.exec_plan_ref) != (
                     artifact_ref_identity_key(replica_foundry.request.exec_plan_ref)
                 ):
@@ -1265,9 +1267,7 @@ class BacktestOrchestrator:
                     simulation_result.metrics_ref
                 ):
                     raise ValueError("scientist_metrics_simulation_result_mismatch")
-                metrics_payload = load_core_json_artifact(self._store, metrics_ref)
-                if not isinstance(metrics_payload, Mapping):
-                    raise ValueError("scientist_metrics_payload_not_object")
+                self._read_replica_metrics(metrics_ref)
 
                 final_sim_ref = final_artifacts.get("simulation_result_ref")
                 if not isinstance(final_sim_ref, Mapping):
@@ -1582,12 +1582,7 @@ class BacktestOrchestrator:
         reason = "scientist_predictions_missing"
         if isinstance(metrics_ref, MetricsRef):
             try:
-                selector = (
-                    metrics_ref
-                    if metrics_ref.manifest_profile_sha256 is not None
-                    else metrics_ref.artifact_id
-                )
-                metrics_payload = load_core_json_artifact(self._store, selector)
+                metrics_payload = self._read_replica_metrics(metrics_ref)
                 values = metrics_payload.get("values", metrics_payload)
                 if isinstance(values, dict):
                     for metric in plan.target_metrics:
@@ -1601,7 +1596,9 @@ class BacktestOrchestrator:
                                 )
                                 continue
                         elif isinstance(raw, (int, float)) and not isinstance(raw, bool):
-                            if not self._is_constant_forecast(metrics_payload, selector, horizon):
+                            if not self._is_constant_forecast(
+                                metrics_payload, metrics_ref, horizon
+                            ):
                                 warnings.append(
                                     f"scientist scalar for '{metric}' lacks constant_forecast profile"
                                 )
@@ -1619,6 +1616,25 @@ class BacktestOrchestrator:
 
         warnings.append("scientist predictions unavailable; using naive fallback")
         return _naive_with_cohort(reason)
+
+    def _read_replica_metrics(self, ref: MetricsRef) -> dict[str, Any]:
+        """Validate one replica's metrics without certifying a forecast."""
+        if ref.kind == Metrics.ARTIFACT_KIND:
+            metrics = validate_core_model_json_artifact(Metrics, self._store, ref)
+            return metrics.model_dump(mode="python")
+        if ref.kind != "scientist.backtest.metrics":
+            raise ValueError("scientist_metrics_kind_not_supported")
+
+        # Historical trajectories can explain a fallback, never authorize a forecast.
+        from polisyos.core.artifacts import artifact_ref_for_manifest, load_core_json_artifact
+
+        manifest, _ = read_core_manifest_profile(self._store, ref)
+        if manifest.kind != ref.kind or manifest.media_type != ref.media_type:
+            raise ValueError("legacy_scientist_metrics_manifest_mismatch")
+        payload = load_core_json_artifact(self._store, artifact_ref_for_manifest(manifest))
+        if not isinstance(payload, Mapping):
+            raise ValueError("legacy_scientist_metrics_payload_not_object")
+        return dict(payload)
 
     def _scientist_execution_store(self) -> Any:
         """Return the underlying CAS so Foundry and backtest read the same bytes."""

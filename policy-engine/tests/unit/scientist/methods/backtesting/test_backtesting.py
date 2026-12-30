@@ -749,6 +749,29 @@ def _put_backtest_artifact(
     return normalize_artifact_ref(ref)
 
 
+def _put_metrics_artifact(
+    orchestrator: BacktestOrchestrator,
+    payload: Any,
+    *,
+    include_producer: bool = True,
+    producer_override: dict[str, str] | None = None,
+    return_selected_profile: bool = False,
+) -> dict[str, str]:
+    """Persist a Foundry metric under its canonical kind and schema."""
+    from polisyos.core.contracts.foundry import Metrics
+
+    return _put_backtest_artifact(
+        orchestrator,
+        payload,
+        Metrics.ARTIFACT_KIND,
+        include_producer=include_producer,
+        producer_override=producer_override,
+        schema_name=Metrics.ARTIFACT_SCHEMA_NAME,
+        schema_version=Metrics.ARTIFACT_SCHEMA_VERSION,
+        return_selected_profile=return_selected_profile,
+    )
+
+
 def _scientist_result_with_artifacts(
     monkeypatch,
     orchestrator: BacktestOrchestrator,
@@ -757,6 +780,7 @@ def _scientist_result_with_artifacts(
     metrics_ref_payload: dict[str, Any] | None = None,
     envelope_payload: dict[str, Any] | None = None,
     include_producer: bool = True,
+    simulation_schema: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     from polisyos.core.artifacts.manifest import ArtifactRef
     from polisyos.core.contracts.fabric import DataSnapshotRef
@@ -775,10 +799,9 @@ def _scientist_result_with_artifacts(
         UncertaintyEnvelopeRef,
     )
 
-    metrics_ref = metrics_ref_payload or _put_backtest_artifact(
+    metrics_ref = metrics_ref_payload or _put_metrics_artifact(
         orchestrator,
         metrics_payload,
-        "scientist.backtest.metrics",
         include_producer=include_producer,
     )
     artifacts: dict[str, Any] = {"metrics_ref": metrics_ref}
@@ -812,7 +835,7 @@ def _scientist_result_with_artifacts(
                 orchestrator,
                 simulation.to_artifact_payload(),
                 SimulationResult.ARTIFACT_KIND,
-                schema_name=SimulationResult.ARTIFACT_SCHEMA_NAME,
+                schema_name=simulation_schema or SimulationResult.ARTIFACT_SCHEMA_NAME,
                 schema_version=simulation.schema_version,
                 return_selected_profile=True,
             )
@@ -840,7 +863,9 @@ def _scientist_result_with_artifacts(
         bindings_ref = _put_backtest_artifact(
             orchestrator,
             bindings.model_dump(mode="json"),
-            "foundry.input_bindings",
+            FoundryInputBindings.ARTIFACT_KIND,
+            schema_name=FoundryInputBindings.ARTIFACT_SCHEMA_NAME,
+            schema_version=bindings.schema_version,
         )
         program_graph_ref = _put_backtest_artifact(
             orchestrator,
@@ -941,6 +966,56 @@ def test_scientist_scalar_without_constant_profile_is_not_a_trajectory(
 
     assert result["prediction_mode_effective"] == PredictionSource.NAIVE.value
     assert "scientist_predictions_missing" in result["degraded_reasons"]
+    assert any("lacks constant_forecast profile" in warning for warning in result["warnings"])
+
+
+@pytest.mark.parametrize("invalid_artifact", ["metrics", "simulation"])
+def test_backtest_refuses_wrong_schema_before_forecast_projection(
+    monkeypatch,
+    tmp_path,
+    invalid_artifact: str,
+) -> None:
+    orchestrator = BacktestOrchestrator(cas_root=str(tmp_path / ".polisyos"))
+    plan = _scientist_plan(tmp_path)
+    payload = {"values": {"metric": 7.0}}
+    default_ref = _put_metrics_artifact(orchestrator, payload)
+    metrics_ref = default_ref
+    if invalid_artifact == "metrics":
+        metrics_ref = _put_backtest_artifact(
+            orchestrator,
+            payload,
+            "foundry.metrics",
+            schema_name="test.backtesting.WrongMetrics",
+            schema_version="0.1.0",
+            return_selected_profile=True,
+        )
+        assert metrics_ref["artifact_id"] == default_ref["artifact_id"]
+        assert metrics_ref["manifest_profile_sha256"] is not None
+    _scientist_result_with_artifacts(
+        monkeypatch,
+        orchestrator,
+        metrics_payload=payload,
+        metrics_ref_payload=metrics_ref,
+        simulation_schema="test.WrongSimulation" if invalid_artifact == "simulation" else None,
+    )
+
+    result = orchestrator._predict_with_scientist(plan, {"metric": [1.0, 2.0]})
+
+    assert result["prediction_mode_effective"] == PredictionSource.NAIVE.value
+    assert result["degraded_reasons"] == ["scientist_replica_cohort_incomplete"]
+    assert any(
+        "Scientist replica 1 failed" in warning
+        and "canon_profile_typed_artifact_schema_name_mismatch" in warning
+        for warning in result["warnings"]
+    )
+    cohort = get_json_artifact(orchestrator._store, result["replica_cohort_ref"]["artifact_id"])
+    assert cohort["completed_count"] == 0
+    assert cohort["failed_count"] == 1
+    assert cohort["replicas"][0]["simulation_result_ref"] is not None
+    if invalid_artifact == "metrics":
+        assert cohort["replicas"][0]["metrics_ref"] == metrics_ref
+    else:
+        assert cohort["replicas"][0].get("metrics_ref") is None
 
 
 def test_completed_replica_cohort_survives_prediction_fallback_fresh_report(
@@ -1002,7 +1077,7 @@ def test_completed_replica_cohort_survives_prediction_fallback_fresh_report(
     assert "bkt01-r02-cohort-fallback: scientist_predictions_missing" in loaded.degraded_reasons
 
 
-def test_scientist_trajectory_length_mismatch_is_not_silently_truncated(
+def test_non_scalar_metrics_are_not_reinterpreted_as_forecast_trajectories(
     monkeypatch,
     tmp_path,
 ) -> None:
@@ -1017,10 +1092,43 @@ def test_scientist_trajectory_length_mismatch_is_not_silently_truncated(
     result = orchestrator._predict_with_scientist(plan, {"metric": [1.0, 2.0]})
 
     assert result["prediction_mode_effective"] == PredictionSource.NAIVE.value
-    assert "scientist_predictions_missing" in result["degraded_reasons"]
+    assert result["degraded_reasons"] == ["scientist_replica_cohort_incomplete"]
+    assert any(
+        "Scientist replica 1 failed" in warning and "ValidationError" in warning
+        for warning in result["warnings"]
+    )
+    cohort = get_json_artifact(orchestrator._store, result["replica_cohort_ref"]["artifact_id"])
+    assert cohort["completed_count"] == 0
+    assert cohort["failed_count"] == 1
+    assert cohort["replicas"][0]["simulation_result_ref"] is not None
 
 
-def test_same_length_effect_retains_result_without_becoming_a_forecast(
+def test_scientist_trajectory_length_mismatch_is_not_silently_truncated(
+    monkeypatch, tmp_path
+) -> None:
+    """A readable historical series must cover exactly the declared horizon."""
+    orchestrator = BacktestOrchestrator(cas_root=str(tmp_path / ".polisyos"))
+    plan = _scientist_plan(tmp_path)
+    payload = {"values": {"metric": [20.0, 21.0, 22.0, 23.0]}}
+    selected = _put_backtest_artifact(
+        orchestrator, payload, "scientist.backtest.metrics", return_selected_profile=True
+    )
+    assert selected["manifest_profile_sha256"] is not None
+    _scientist_result_with_artifacts(
+        monkeypatch, orchestrator, metrics_payload=payload, metrics_ref_payload=selected
+    )
+
+    result = orchestrator._predict_with_scientist(plan, {"metric": [1.0, 2.0]})
+    cohort = get_json_artifact(orchestrator._store, result["replica_cohort_ref"]["artifact_id"])
+    assert cohort["completed_count"] == 1
+    assert cohort["replicas"][0]["metrics_ref"] == selected
+    assert result["prediction_mode_effective"] == PredictionSource.NAIVE.value
+    assert result["predictions"] == {"metric": [1.5, 1.5, 1.5]}
+    assert result["degraded_reasons"] == ["scientist_predictions_missing"]
+    assert "scientist trajectory for 'metric' has length 4; expected 3" in result["warnings"]
+
+
+def test_typed_scalar_metric_stays_candidate_only_without_forecast_owner(
     monkeypatch, tmp_path
 ) -> None:
     from polisyos.core.artifacts import ArtifactRef, load_core_json_artifact
@@ -1035,12 +1143,11 @@ def test_same_length_effect_retains_result_without_becoming_a_forecast(
     )
     store = FileSystemCAS(tmp_path / "cas")
     orchestrator = BacktestOrchestrator(cas=store)
-    effect = {"estimand": "mean_ate", "values": {"metric": [7.0, 8.0, 9.0]}}
+    effect = {"values": {"metric": 7.0}}
     metrics_ref = MetricsRef.model_validate(
-        _put_backtest_artifact(
+        _put_metrics_artifact(
             orchestrator,
             effect,
-            "scientist.backtest.metrics",
             return_selected_profile=True,
         )
     )
@@ -1057,7 +1164,7 @@ def test_same_length_effect_retains_result_without_becoming_a_forecast(
     fresh = load_backtest_report(_ensure_ir_artifact_store(reader), report_ref)
     assert fresh.prediction_mode_effective == PredictionSource.NAIVE.value
     assert fresh.degraded and not fresh.trust_eligible
-    assert f"{plan.plan_id}: scientist_forecast_scope_not_established" in fresh.degraded_reasons
+    assert f"{plan.plan_id}: scientist_predictions_missing" in fresh.degraded_reasons
     scenario = fresh.scenarios[0]
     assert [row.y_pred for row in scenario.outcome_comparisons] == [1.5, 1.5, 1.5]
     cohort_ref = ArtifactRef.model_validate(scenario.metadata["replica_cohort_ref"])
@@ -1073,13 +1180,67 @@ def test_same_length_effect_retains_result_without_becoming_a_forecast(
     assert load_core_json_artifact(reader, metrics_ref) == effect
 
 
+def test_historical_metrics_trajectory_remains_candidate_but_never_projects(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    from polisyos.core.artifacts import ArtifactRef, load_core_json_artifact
+    from polisyos.core.contracts.foundry import MetricsRef
+    from polisyos.ir.analytics.backtest import load_backtest_report
+
+    plan = _scientist_plan(tmp_path)
+    (tmp_path / "scientist-history.json").write_text(
+        json.dumps({"metric": [1.0, 2.0, 10.0, 11.0, 12.0]}),
+        encoding="utf-8",
+    )
+    store = FileSystemCAS(tmp_path / "cas")
+    orchestrator = BacktestOrchestrator(cas=store)
+    legacy_payload = {"estimand": "mean_ate", "values": {"metric": [7.0, 8.0, 9.0]}}
+    legacy_ref = MetricsRef.model_validate(
+        _put_backtest_artifact(
+            orchestrator,
+            legacy_payload,
+            "scientist.backtest.metrics",
+            return_selected_profile=True,
+        )
+    )
+    _artifacts, captured = _scientist_result_with_artifacts(
+        monkeypatch,
+        orchestrator,
+        metrics_payload=legacy_payload,
+        metrics_ref_payload=legacy_ref.model_dump(mode="json"),
+    )
+
+    _report, report_ref = orchestrator.run_with_ref([plan])
+
+    reader = FileSystemCAS(tmp_path / "cas")
+    fresh = load_backtest_report(_ensure_ir_artifact_store(reader), report_ref)
+    assert fresh.prediction_mode_effective == PredictionSource.NAIVE.value
+    assert fresh.degraded and not fresh.trust_eligible
+    assert f"{plan.plan_id}: scientist_forecast_scope_not_established" in fresh.degraded_reasons
+    assert [row.y_pred for row in fresh.scenarios[0].outcome_comparisons] == [1.5, 1.5, 1.5]
+    cohort_ref = ArtifactRef.model_validate(fresh.scenarios[0].metadata["replica_cohort_ref"])
+    cohort = load_core_json_artifact(reader, cohort_ref)
+    assert cohort["completed_count"] == 1
+    assert len(captured["states"]) == 1
+    assert MetricsRef.model_validate(cohort["replicas"][0]["metrics_ref"]) == legacy_ref
+    assert load_core_json_artifact(reader, legacy_ref) == legacy_payload
+
+
 def test_singleton_interval_without_constant_profile_is_not_repeated(monkeypatch, tmp_path) -> None:
     orchestrator = BacktestOrchestrator(cas_root=str(tmp_path / ".polisyos"))
     plan = _scientist_plan(tmp_path)
+    legacy_ref = _put_backtest_artifact(
+        orchestrator,
+        {"values": {"metric": [20.0, 21.0, 22.0]}},
+        "scientist.backtest.metrics",
+        return_selected_profile=True,
+    )
     _artifacts, _captured = _scientist_result_with_artifacts(
         monkeypatch,
         orchestrator,
         metrics_payload={"values": {"metric": [20.0, 21.0, 22.0]}},
+        metrics_ref_payload=legacy_ref,
         envelope_payload={"confidence_interval": [19.0, 21.0]},
     )
 
@@ -1091,26 +1252,34 @@ def test_singleton_interval_without_constant_profile_is_not_repeated(monkeypatch
     assert result["intervals"] == {}
 
 
-def test_legacy_constant_profile_stays_unprojected_and_interval_is_unadmitted(
+def test_inline_constant_profile_stays_unprojected_and_interval_is_unadmitted(
     monkeypatch,
     tmp_path,
 ) -> None:
     orchestrator = BacktestOrchestrator(cas_root=str(tmp_path / ".polisyos"))
     plan = _scientist_plan(tmp_path)
+    legacy_payload = {
+        "values": {"metric": 7.0},
+        "forecast_profile": "constant_forecast",
+        "forecast_contract": {
+            "profile": "constant_forecast",
+            "producer": {"component": "test.bkt01", "version": "1.0"},
+            "estimand": "outcome_trajectory",
+            "horizon": 3,
+            "time_index": ["ancient-a", "ancient-b", "ancient-c"],
+        },
+    }
+    legacy_ref = _put_backtest_artifact(
+        orchestrator,
+        legacy_payload,
+        "scientist.backtest.metrics",
+        return_selected_profile=True,
+    )
     _artifacts, _captured = _scientist_result_with_artifacts(
         monkeypatch,
         orchestrator,
-        metrics_payload={
-            "values": {"metric": 7.0},
-            "forecast_profile": "constant_forecast",
-            "forecast_contract": {
-                "profile": "constant_forecast",
-                "producer": {"component": "test.bkt01", "version": "1.0"},
-                "estimand": "outcome_trajectory",
-                "horizon": 3,
-                "time_index": ["ancient-a", "ancient-b", "ancient-c"],
-            },
-        },
+        metrics_payload=legacy_payload,
+        metrics_ref_payload=legacy_ref,
         envelope_payload={
             "confidence_interval": [6.0, 8.0],
             "forecast_profile": "constant_forecast",
@@ -1131,6 +1300,7 @@ def test_legacy_constant_profile_stays_unprojected_and_interval_is_unadmitted(
     assert result["intervals"] == {}
     assert result["degraded"] is True
     assert "scientist_forecast_scope_not_established" in result["degraded_reasons"]
+    assert any("no verified outcome scope" in warning for warning in result["warnings"])
     cohort = get_json_artifact(orchestrator._store, result["replica_cohort_ref"]["artifact_id"])
     intervals, _, limitations = orchestrator._extract_intervals_from_simulation_result(
         {"simulation_result_ref": cohort["replicas"][0]["simulation_result_ref"]}, plan
@@ -1145,6 +1315,12 @@ def test_legacy_constant_profile_stays_unprojected_and_interval_is_unadmitted(
         monkeypatch,
         orchestrator,
         metrics_payload={"values": {"metric": 7.0}},
+        metrics_ref_payload=_put_backtest_artifact(
+            orchestrator,
+            {"values": {"metric": 7.0}},
+            "scientist.backtest.metrics",
+            return_selected_profile=True,
+        ),
         envelope_payload={"confidence_interval": [6.0, 8.0]},
     )
     without_profile = orchestrator._predict_with_scientist(plan, {"metric": [1.0, 2.0]})
@@ -1153,36 +1329,24 @@ def test_legacy_constant_profile_stays_unprojected_and_interval_is_unadmitted(
 
 
 @pytest.mark.parametrize(
-    ("default_component", "selected_component", "selected_producer_matches"),
+    ("default_component", "selected_component"),
     [
-        ("test.foreign_metrics", "test.bkt01", True),
-        ("test.bkt01", "test.foreign_metrics", False),
+        ("test.foreign_metrics", "test.bkt01"),
+        ("test.bkt01", "test.foreign_metrics"),
     ],
 )
-def test_scientist_constant_forecast_uses_selected_metrics_manifest_profile(
+def test_metrics_manifest_producer_alone_cannot_make_a_scalar_a_forecast(
     monkeypatch,
     tmp_path,
     default_component: str,
     selected_component: str,
-    selected_producer_matches: bool,
 ) -> None:
     from polisyos.core.artifacts.manifest import ArtifactID
 
     store = FileSystemCAS(tmp_path / "cas")
     orchestrator = BacktestOrchestrator(cas=store)
     plan = _scientist_plan(tmp_path)
-    profile = {
-        "profile": "constant_forecast",
-        "producer": {"component": "test.bkt01", "version": "1.0"},
-        "estimand": "outcome_trajectory",
-        "horizon": 3,
-        "time_index": ["t0", "t1", "t2"],
-    }
-    metrics_payload = {
-        "values": {"metric": 7.0},
-        "forecast_profile": "constant_forecast",
-        "forecast_contract": profile,
-    }
+    metrics_payload = {"values": {"metric": 7.0}}
 
     def producer(component: str) -> dict[str, str]:
         return {
@@ -1190,16 +1354,14 @@ def test_scientist_constant_forecast_uses_selected_metrics_manifest_profile(
             "version": "1.0" if component == "test.bkt01" else "9.0",
         }
 
-    default_ref = _put_backtest_artifact(
+    default_ref = _put_metrics_artifact(
         orchestrator,
         metrics_payload,
-        "scientist.backtest.metrics",
         producer_override=producer(default_component),
     )
-    selected_ref = _put_backtest_artifact(
+    selected_ref = _put_metrics_artifact(
         orchestrator,
         metrics_payload,
-        "scientist.backtest.metrics",
         producer_override=producer(selected_component),
         return_selected_profile=True,
     )
@@ -1227,12 +1389,8 @@ def test_scientist_constant_forecast_uses_selected_metrics_manifest_profile(
 
     assert result["prediction_mode_effective"] == PredictionSource.NAIVE.value
     assert result["predictions"] == {"metric": [1.5, 1.5, 1.5]}
-    reason = (
-        "scientist_forecast_scope_not_established"
-        if selected_producer_matches
-        else "scientist_predictions_missing"
-    )
-    assert result["degraded_reasons"] == [reason]
+    assert result["degraded_reasons"] == ["scientist_predictions_missing"]
+    assert any("lacks constant_forecast profile" in warning for warning in result["warnings"])
     cohort = get_json_artifact(orchestrator._store, result["replica_cohort_ref"]["artifact_id"])
     assert cohort["completed_count"] == 1
     assert cohort["replicas"][0]["metrics_ref"] == selected_ref
@@ -1248,14 +1406,22 @@ def test_forged_constant_profile_without_producer_is_degraded(monkeypatch, tmp_p
         "horizon": 3,
         "time_index": ["t0", "t1", "t2"],
     }
+    legacy_payload = {
+        "values": {"metric": 7.0},
+        "forecast_profile": "constant_forecast",
+        "forecast_contract": profile,
+    }
     _artifacts, _captured = _scientist_result_with_artifacts(
         monkeypatch,
         orchestrator,
-        metrics_payload={
-            "values": {"metric": 7.0},
-            "forecast_profile": "constant_forecast",
-            "forecast_contract": profile,
-        },
+        metrics_payload=legacy_payload,
+        metrics_ref_payload=_put_backtest_artifact(
+            orchestrator,
+            legacy_payload,
+            "scientist.backtest.metrics",
+            include_producer=False,
+            return_selected_profile=True,
+        ),
         envelope_payload={
             "confidence_interval": [6.0, 8.0],
             "forecast_profile": "constant_forecast",
@@ -1371,10 +1537,9 @@ def test_backtest_refuses_legacy_simulation_result_without_propagation_report(tm
         {"steps": []},
         "foundry.exec_plan",
     )
-    metrics_ref = _put_backtest_artifact(
+    metrics_ref = _put_metrics_artifact(
         orchestrator,
         {"values": {"metric": 7.0}},
-        "foundry.metrics",
     )
     simulation_result = SimulationResult(
         schema_version=SimulationResult.LEGACY_ARTIFACT_SCHEMA_VERSION,
@@ -1628,7 +1793,11 @@ def test_simulation_result_interval_reader_preserves_selected_manifest_profile(
     )
     metrics_ref = store.put_json(
         {"values": {"metric": 10.0}},
-        PutOptions(kind="foundry.metrics", media_type="application/json"),
+        PutOptions(
+            kind="foundry.metrics",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.core.Metrics", version="0.1.0"),
+        ),
         canon_spec=CanonSpec(forbid_floats=False),
     )
     initial_simulation_ref = store.put_json(
@@ -1858,10 +2027,9 @@ def test_scientist_backtest_runs_and_reads_back_each_requested_replica(
         def execute(self, _store: Any, request: ExecuteRequest) -> ExecuteResult:
             executed_requests.append(request)
             index = len(executed_requests)
-            metrics_ref = _put_backtest_artifact(
+            metrics_ref = _put_metrics_artifact(
                 orchestrator,
-                {"values": {"metric": [10.0 + index, 11.0 + index, 12.0 + index]}},
-                "foundry.metrics",
+                {"values": {"metric": 10.0 + index}},
             )
             typed_metrics_ref = MetricsRef.model_validate(metrics_ref)
             simulation_payload = SimulationResult(
@@ -1871,8 +2039,10 @@ def test_scientist_backtest_runs_and_reads_back_each_requested_replica(
             )
             simulation_ref = _put_backtest_artifact(
                 orchestrator,
-                simulation_payload.model_dump(mode="json"),
-                "foundry.simulation_result",
+                simulation_payload.to_artifact_payload(),
+                SimulationResult.ARTIFACT_KIND,
+                schema_name=SimulationResult.ARTIFACT_SCHEMA_NAME,
+                schema_version=simulation_payload.schema_version,
             )
             return ExecuteResult(
                 ok=True,
@@ -1899,7 +2069,9 @@ def test_scientist_backtest_runs_and_reads_back_each_requested_replica(
         bindings_ref = _put_backtest_artifact(
             orchestrator,
             bindings.model_dump(mode="json"),
-            "foundry.input_bindings",
+            FoundryInputBindings.ARTIFACT_KIND,
+            schema_name=FoundryInputBindings.ARTIFACT_SCHEMA_NAME,
+            schema_version=bindings.schema_version,
         )
         caller_request = ExecuteRequest(
             exec_plan_ref=ExecPlanRef(artifact_id="sha256:" + "c" * 64),
@@ -1956,7 +2128,8 @@ def test_scientist_backtest_runs_and_reads_back_each_requested_replica(
         )
         metrics = get_json_artifact(orchestrator._store, replica["metrics_ref"]["artifact_id"])
         assert "seed_source:exec_config.seed" in simulation["notes"]
-        assert isinstance(metrics["values"]["metric"], list)
+        assert metrics["values"]["metric"] == 10.0 + replica["index"]
+        assert simulation["metrics_ref"]["artifact_id"] == replica["metrics_ref"]["artifact_id"]
 
     assert result["prediction_mode_effective"] == PredictionSource.NAIVE.value
     assert result["degraded"] is True
@@ -2030,10 +2203,9 @@ def test_scientist_backtest_retains_failed_replica_in_requested_denominator(
             index = len(executed_requests)
             if index == 2:
                 raise RuntimeError("replica-two-native-failure")
-            metrics_ref = _put_backtest_artifact(
+            metrics_ref = _put_metrics_artifact(
                 orchestrator,
-                {"values": {"metric": [10.0 + index, 11.0 + index, 12.0 + index]}},
-                "foundry.metrics",
+                {"values": {"metric": 10.0 + index}},
             )
             simulation_payload = SimulationResult(
                 exec_plan_ref=request.exec_plan_ref,
@@ -2042,8 +2214,10 @@ def test_scientist_backtest_retains_failed_replica_in_requested_denominator(
             )
             simulation_ref = _put_backtest_artifact(
                 orchestrator,
-                simulation_payload.model_dump(mode="json"),
-                "foundry.simulation_result",
+                simulation_payload.to_artifact_payload(),
+                SimulationResult.ARTIFACT_KIND,
+                schema_name=SimulationResult.ARTIFACT_SCHEMA_NAME,
+                schema_version=simulation_payload.schema_version,
             )
             return ExecuteResult(
                 ok=True,
@@ -2070,7 +2244,9 @@ def test_scientist_backtest_retains_failed_replica_in_requested_denominator(
         bindings_ref = _put_backtest_artifact(
             orchestrator,
             bindings.model_dump(mode="json"),
-            "foundry.input_bindings",
+            FoundryInputBindings.ARTIFACT_KIND,
+            schema_name=FoundryInputBindings.ARTIFACT_SCHEMA_NAME,
+            schema_version=bindings.schema_version,
         )
         request = ExecuteRequest(
             exec_plan_ref=ExecPlanRef(artifact_id="sha256:" + "c" * 64),

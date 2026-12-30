@@ -1,0 +1,44 @@
+id = "2026-12-30-s2-causal-report-evidence"
+title = "Carry observed support and interval evidence into causal reports"
+type = "changed"
+component = "ir-analytics"
+owner = "team-ir"
+summary = "Causal and HTE outputs now distinguish observed treatment support from propensity diagnostics and require provenance for reported ATE intervals."
+evidence = [
+  "src/polisyos/ir/analytics/causal.py",
+  "src/polisyos/ir/analytics/hte.py",
+  "src/polisyos/ir/analytics/observed_treatment_support.py",
+  "schemas/snapshots/ir/causal_effect_report.schema.json",
+  "schemas/snapshots/ir/hte_result.schema.json",
+  "tests/unit/foundry/methods/catalog/causal/test_hte_methods.py",
+  "tests/unit/foundry/methods/catalog/causal/test_observed_treatment_support.py",
+  "tests/unit/runtime/http/test_artifact_inspector_hte_point_only.py",
+  "apps/runtime-dashboard/src/features/artifacts/components/HTEOutcomeView.test.tsx",
+]
+surface_classification = "public_stable: polisyos.ir and causal IR snapshots"
+public_surface_inventory_reviewed = true
+compatibility = "CausalEffectReport@2.0 and HTEResult@2.0 bind ATE intervals to typed evidence; the v2 forms are reserved for that evidence and are readable only by consumers that support schema 2.0. Existing 1.x forms remain supported. Observed treatment support is carried separately in existing method-result/report metadata, and PositivityDiagnosticReport adds optional observed-support fields plus the missing_observed_contrast status. Consumers that enumerate support_status must handle that status as an absent observed contrast, with no point estimate permitted. Fitted CATE quantiles carry no confidence-interval or significance claim."
+migration = "Keep artifact readers version-aware and add schema 2.0 before enabling v2 producers. Do not infer an ATE interval from legacy HTE bounds without matching interval evidence; treat missing_observed_contrast as a blocked point-estimate condition."
+limitations = "A reported interval is not publication or claim authority. Observed support describes the supplied sample and declared strata; it does not establish population positivity."
+generated_client_compatibility = "not_applicable"
+
+[[compatibility_change]]
+id = "s2-causal-interval-evidence-v2"
+change_class = "persisted-artifact-format"
+impact = "additive"
+surface = "persisted IR artifacts: CausalEffectReport@2.0 and HTEResult@2.0"
+owner = "team-ir"
+version_owner = "team-ir"
+deprecation_window = "not_applicable"
+release_note = "Schema 2.0 carries typed ATE interval evidence; readers limited to 1.x must be upgraded before consuming v2 artifacts."
+
+[[compatibility_change]]
+id = "s2-observed-treatment-support-api"
+change_class = "python-public-api"
+impact = "additive"
+surface = "public_stable: polisyos.ir observed-treatment support and ATE interval evidence models"
+owner = "team-ir"
+version_owner = "team-architecture"
+deprecation_window = "2 minor releases"
+release_note = "The public IR surface adds observed treatment support, fitted CATE quantile, and ATE interval evidence types; support consumers must recognize missing_observed_contrast."
+public_surface_inventory_reviewed = true

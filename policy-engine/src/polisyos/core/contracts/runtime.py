@@ -8023,10 +8023,11 @@ class MethodExecutionCandidateOutcome(BaseModel):
 
     @model_validator(mode="after")
     def _require_candidate_report_shape(self) -> MethodExecutionCandidateOutcome:
-        if self.status == "success" and (
-            self.point_estimate is None or self.confidence_interval is None
-        ):
-            raise ValueError("method_execution_candidate_success_summary_incomplete")
+        if self.status == "success":
+            if self.point_estimate is None:
+                raise ValueError("method_execution_candidate_success_summary_incomplete")
+            if self.confidence_interval is None and self.confidence_level is not None:
+                raise ValueError("method_execution_candidate_point_only_has_confidence")
         if self.confidence_interval is not None:
             low, high = self.confidence_interval
             if not math.isfinite(low) or not math.isfinite(high) or low > high:

@@ -23,6 +23,10 @@ from polisyos.foundry.methods.base import (
     Unit,
     foundry_method,
 )
+from polisyos.foundry.methods.catalog.causal._observed_overlap import (
+    SUPPORT_STRATA_PARAMETER,
+    measure_observed_treatment_support,
+)
 from polisyos.foundry.methods.catalog.causal.nuisance_layer import (
     classify_propensity_support,
 )
@@ -38,6 +42,7 @@ from polisyos.ir.analytics import (
     CausalMethod,
     EstimationStatus,
 )
+from polisyos.ir.analytics.observed_treatment_support import ObservedTreatmentSupport
 
 
 def _result_slot() -> frozenset[SlotSpec]:
@@ -105,6 +110,25 @@ def _weighted_gram(design: np.ndarray, weights: np.ndarray) -> np.ndarray:
     return design.T @ (weights[:, None] * design)
 
 
+def _aipw_sample(
+    state: HTEObservationalData | Mapping[str, Any],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Materialize the same arrays for fitting and report replay."""
+    if isinstance(state, HTEObservationalData):
+        x = np.asarray(state.covariates, dtype=float)
+        if state.confounders is not None:
+            x = np.column_stack((x, np.asarray(state.confounders, dtype=float)))
+        treatment = np.asarray(state.treatment, dtype=float)
+        outcome = np.asarray(state.outcome, dtype=float)
+    else:
+        x = np.asarray(state["X"], dtype=float)
+        treatment = np.asarray(state["treatment"], dtype=float)
+        outcome = np.asarray(state["outcome"], dtype=float)
+    if outcome.ndim != 1 or treatment.shape != outcome.shape:
+        raise ValueError("AIPW requires aligned outcome and treatment vectors")
+    return x, treatment, outcome
+
+
 def _logistic_propensity(X: np.ndarray, t: np.ndarray, max_iter: int = 50) -> np.ndarray:
     """Fit logistic regression for propensity scores."""
     n, k = X.shape
@@ -158,6 +182,7 @@ class AIPWEstimator:
         input_slots=_treatment_slots(),
         output_slots=_result_slot() | frozenset({_causal_report_slot()}),
         parameters=(
+            SUPPORT_STRATA_PARAMETER,
             ParameterSpec(
                 name="estimation_backend",
                 default="custom",
@@ -214,27 +239,28 @@ class AIPWEstimator:
     def pure_step(
         state: HTEObservationalData | Mapping[str, Any], params: Mapping[str, Any]
     ) -> dict[str, Any]:
-        if isinstance(state, HTEObservationalData):
-            X = np.asarray(state.covariates, dtype=float)
-            if state.confounders is not None:
-                X = np.column_stack((X, np.asarray(state.confounders, dtype=float)))
-            T = np.asarray(state.treatment, dtype=float)
-            Y = np.asarray(state.outcome, dtype=float)
-        else:
-            X = np.asarray(state["X"], dtype=float)
-            T = np.asarray(state["treatment"], dtype=float)
-            Y = np.asarray(state["outcome"], dtype=float)
+        X, T, Y = _aipw_sample(state)
+        if X.ndim == 1:
+            X = X[:, None]
+        observed = measure_observed_treatment_support(X, T, params.get("support_strata_columns"))
         fit_result, nuisance = fit_aipw_ate(X, T, Y, params)
         payload = result_payload(fit_result, nuisance)
         inference_limitations = list(fit_result.inference_limitations)
-        nuisance_diagnostics = nuisance.diagnostics()
-        support_status = nuisance_diagnostics.get("support_status", "unknown")
-        point_estimate_allowed = bool(nuisance_diagnostics.get("point_estimate_allowed", False))
-        if support_status == "estimated_zero":
+        nuisance_diagnostics = payload["nuisance_diagnostics"]
+        raw_support_status = nuisance_diagnostics.get("support_status", "unknown")
+        support_status = (
+            "missing_observed_contrast" if observed.missing_contrast else raw_support_status
+        )
+        point_estimate_allowed = (
+            not observed.missing_contrast and nuisance_diagnostics["point_estimate_allowed"]
+        )
+        if observed.missing_contrast:
+            inference_limitations.append("missing_observed_treatment_contrast")
+        if raw_support_status == "estimated_zero":
             inference_limitations.append("estimated_zero_propensity_support")
-        elif support_status == "weak_positive":
+        elif raw_support_status == "weak_positive":
             inference_limitations.append("weak_positive_overlap")
-        elif support_status == "unknown":
+        elif raw_support_status == "unknown":
             inference_limitations.append("raw_propensity_support_not_established")
         if not _is_supported_aipw_confidence_level(
             params.get("confidence_level", _AIPW_FIXED_CONFIDENCE_LEVEL)
@@ -250,13 +276,13 @@ class AIPWEstimator:
             "interval_method": fit_result.interval_method,
             "eif_mean": fit_result.eif_mean,
             "eif_standard_deviation": fit_result.eif_standard_deviation,
-            "n_treated": int(np.sum(T > 0.5)),
-            "n_control": int(np.sum(T <= 0.5)),
+            "n_treated": observed.n_treated,
+            "n_control": observed.n_control,
             "n_obs": len(Y),
             "n_trimmed": int(np.sum(~nuisance.trim_mask)),
             **payload,
             "status": "blocked"
-            if support_status in {"estimated_zero", "unknown"}
+            if not point_estimate_allowed
             else "limited"
             if inference_limitations
             else "candidate",
@@ -264,6 +290,8 @@ class AIPWEstimator:
             "inference_profile": nuisance.contract.inference_profile,
             "inference_limitations": inference_limitations,
             "support_status": support_status,
+            "point_estimate_allowed": point_estimate_allowed,
+            "observed_treatment_support": observed.model_dump(mode="json"),
             "gate_eligible": False,
             "assumption_basis": "consumer_asserted",
         }
@@ -277,7 +305,7 @@ class AIPWEstimator:
                     "ci_upper": None,
                 }
             )
-        report = AIPWEstimator.report_from_result(data=state, params=params, result=result)
+        report = AIPWEstimator._project_report(observed=observed, params=params, result=result)
         return {"result": result, "report": report}
 
     @staticmethod
@@ -293,16 +321,37 @@ class AIPWEstimator:
         descriptive candidate projection; its regular-iid declaration and
         assumption text do not verify sampling, assignment, or identification.
         """
-        treatment = np.asarray(
-            data.treatment if isinstance(data, HTEObservationalData) else data["treatment"],
-            dtype=float,
-        ).reshape(-1)
-        outcome = np.asarray(
-            data.outcome if isinstance(data, HTEObservationalData) else data["outcome"],
-            dtype=float,
-        ).reshape(-1)
+        x, treatment, _ = _aipw_sample(data)
+        observed = measure_observed_treatment_support(
+            x, treatment, params.get("support_strata_columns")
+        )
+        return AIPWEstimator._project_report(observed=observed, params=params, result=result)
+
+    @staticmethod
+    def _project_report(
+        *,
+        observed: ObservedTreatmentSupport,
+        params: Mapping[str, Any],
+        result: Mapping[str, Any],
+    ) -> CausalEffectReport:
+        """Project against the comparison counts determined from the supplied input rows."""
         contract = ATENuisanceContract.from_params(params)
         limitations = list(result.get("inference_limitations", ()))
+        observed_payload = observed.model_dump(mode="json")
+        if observed.missing_contrast and "missing_observed_treatment_contrast" not in limitations:
+            limitations.append("missing_observed_treatment_contrast")
+        if (
+            "observed_treatment_support" in result
+            and result["observed_treatment_support"] != observed_payload
+        ):
+            limitations.append("observed_treatment_support_replay_mismatch")
+        nuisance_diagnostics = result.get("nuisance_diagnostics")
+        raw_support = (
+            nuisance_diagnostics.get("support_status")
+            if isinstance(nuisance_diagnostics, Mapping)
+            else result.get("support_status")
+        )
+        support_status = "missing_observed_contrast" if observed.missing_contrast else raw_support
         try:
             numerical = tuple(
                 float(result[name]) for name in ("ate", "standard_error", "ci_lower", "ci_upper")
@@ -368,6 +417,9 @@ class AIPWEstimator:
             else "none"
         )
         confidence_level = float(confidence_value) if confidence_level_matches else None
+        method_params = contract.as_contract_payload()
+        if observed.resolution == "declared_joint":
+            method_params[SUPPORT_STRATA_PARAMETER.name] = list(observed.strata[0].columns)
         return CausalEffectReport(
             method=CausalMethod.AIPW,
             status=status,
@@ -380,12 +432,12 @@ class AIPWEstimator:
             else None,
             confidence_level=confidence_level if supported else None,
             inference_method=inference_method if supported else "none",
-            sample_size=len(outcome),
-            n_treated=int(np.count_nonzero(treatment > 0.5)),
-            n_control=int(np.count_nonzero(treatment <= 0.5)),
+            sample_size=observed.n_treated + observed.n_control,
+            n_treated=observed.n_treated,
+            n_control=observed.n_control,
             pre_periods=0,
             post_periods=0,
-            method_params=contract.as_contract_payload(),
+            method_params=method_params,
             assumptions={
                 "exchangeability": "Consumer must establish exchangeability conditional on the supplied adjustment basis.",
                 "positivity": "Consumer must establish population positivity; diagnostics cover this sample only.",
@@ -396,6 +448,9 @@ class AIPWEstimator:
                 "producer_fqn": AIPWEstimator.signature.fqn,
                 "inference_profile": inference_profile,
                 "inference_limitations": limitations,
+                "observed_treatment_support": observed_payload,
+                "support_status": support_status,
+                "raw_propensity_support_status": raw_support,
                 "assumption_basis": "consumer_asserted",
                 "gate_eligible": False,
                 "interval_method": interval_method,

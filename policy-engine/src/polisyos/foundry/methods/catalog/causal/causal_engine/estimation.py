@@ -49,9 +49,11 @@ globals().update({name: getattr(_artifacts, name) for name in _artifacts.__all__
 
 
 _NATIVE_DML_METHOD = "causal.hte.double_ml"
+_NATIVE_AIPW_METHOD = "causal.treatment_effects.aipw"
+_SUPPORT_STRATA_PARAMETER = "support_strata_columns"
 _POSITIVITY_METHODS = {"causal.diagnostics.positivity_check", "causal.diagnostics.positivity"}
 _NATIVE_SCALAR_ESTIMANDS = {
-    "causal.treatment_effects.aipw": ("aipw", "ATE"),
+    _NATIVE_AIPW_METHOD: ("aipw", "ATE"),
     _NATIVE_DML_METHOD: ("double_ml", "ATE_from_CATE"),
 }
 
@@ -401,7 +403,31 @@ class CausalEngineEstimationMixin:
                     method_state = dml_input
                 else:
                     method_state = _prepare_executor_state(node, state)
-                output = method_cls.pure_step(method_state, node.params)
+                method_params = node.params
+                if (
+                    native_estimator is not None
+                    and native_estimator.method_fqn == _NATIVE_AIPW_METHOD
+                    and node.method_fqn in _POSITIVITY_METHODS
+                    and node_id in native_estimator.depends_on
+                ):
+                    from polisyos.foundry.methods.catalog.causal._observed_overlap import (
+                        normalize_support_strata_columns,
+                    )
+
+                    declared = normalize_support_strata_columns(
+                        native_estimator.params.get(_SUPPORT_STRATA_PARAMETER)
+                    )
+                    if (
+                        _SUPPORT_STRATA_PARAMETER in method_params
+                        and normalize_support_strata_columns(
+                            method_params[_SUPPORT_STRATA_PARAMETER]
+                        )
+                        != declared
+                    ):
+                        raise ValueError("positivity_comparison_resolution_conflicts_with_aipw")
+                    if declared is not None:
+                        method_params = {**method_params, _SUPPORT_STRATA_PARAMETER: declared}
+                output = method_cls.pure_step(method_state, method_params)
                 node_outputs[node_id] = output
                 if "report" in output:
                     report = output["report"]

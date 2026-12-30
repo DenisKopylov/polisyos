@@ -21,6 +21,10 @@ from polisyos.foundry.methods.base import (
     foundry_method,
 )
 from polisyos.foundry.methods.catalog._payloads import extract_model_payload
+from polisyos.foundry.methods.catalog.causal._observed_overlap import (
+    SUPPORT_STRATA_PARAMETER,
+    measure_observed_treatment_support,
+)
 from polisyos.foundry.methods.catalog.causal.nuisance_layer import (
     classify_propensity_support,
 )
@@ -160,7 +164,7 @@ class PositivityDiagnostic:
     the positivity assumption holds: 0 < P(T=1|X=x) < 1 for all x in the support.
 
     Reports:
-    - passes_positivity: True when all propensity scores are within [min_threshold, 1-min_threshold]
+    - passes_positivity: True when raw scores are in range and all checked groups have both arms
     - ESS (Kish effective sample size) and ESS fraction
     - overlap score (fraction of obs with propensity in [0.1, 0.9])
     - n_trimmed: observations outside [trim_threshold, 1-trim_threshold]
@@ -189,6 +193,7 @@ class PositivityDiagnostic:
         ),
         output_slots=frozenset({SlotSpec("result", SlotType.SCALAR, Unit("diagnostic", "json"))}),
         parameters=(
+            SUPPORT_STRATA_PARAMETER,
             ParameterSpec(
                 name="min_threshold",
                 default=0.01,
@@ -237,7 +242,7 @@ class PositivityDiagnostic:
         diagnostic_checks=(),
         typical_min_obs=50,
         output_interpretation=(
-            "passes_positivity=True: safe to proceed with IPW-based estimation. "
+            "passes_positivity=True: sample overlap screen passed at the reported resolution. "
             "ESS fraction < 0.3: consider trimming or a different estimand. "
             "overlap_score < 0.5: severe positivity violation — estimation unreliable."
         ),
@@ -256,14 +261,19 @@ class PositivityDiagnostic:
         if X.ndim == 1:
             X = X[:, None]
 
+        observed = measure_observed_treatment_support(X, T, params.get("support_strata_columns"))
+
         # Fit propensity model
         e = _logistic_propensity(X, T, max_iter=propensity_max_iter)
 
         # Diagnose the raw estimate first; clipping belongs only in the weight
         # calculation below and cannot establish common support.
-        support_status = classify_propensity_support(e, trim_threshold=min_threshold)
+        raw_support_status = classify_propensity_support(e, trim_threshold=min_threshold)
+        support_status = (
+            "missing_observed_contrast" if observed.missing_contrast else raw_support_status
+        )
         in_support = (e >= min_threshold) & (e <= 1.0 - min_threshold)
-        passes_positivity = bool(np.all(in_support))
+        passes_positivity = support_status == "supported"
 
         min_e = float(np.min(e))
         max_e = float(np.max(e))
@@ -292,38 +302,31 @@ class PositivityDiagnostic:
         recommendations: list[str] = []
         side_conditions_violated: list[str] = []
 
-        if support_status == "estimated_zero":
+        if observed.missing_contrast:
+            recommendations.append(
+                "A checked comparison lacks treated or control observations. Obtain that arm "
+                "or explicitly redefine the target population before estimating its effect."
+            )
+        if raw_support_status == "estimated_zero":
             recommendations.append(
                 "Estimated propensity contains exact zero or one values; do not publish a point estimate."
             )
-            side_conditions_violated.append(SideConditionKind.POSITIVITY.value)
-        elif support_status == "weak_positive":
+        elif raw_support_status == "weak_positive":
             recommendations.append(
                 "Positive estimated support is weak; retain the result as limited and show the excluded groups."
             )
-            side_conditions_violated.append(SideConditionKind.POSITIVITY.value)
-        elif support_status == "unknown":
+        elif raw_support_status == "unknown":
             recommendations.append(
                 "Raw propensity support could not be established; do not admit a point estimate."
             )
-            side_conditions_violated.append(SideConditionKind.POSITIVITY.value)
 
-        if not passes_positivity and support_status not in {
-            "estimated_zero",
-            "weak_positive",
-            "unknown",
-        }:
-            recommendations.append(
-                f"Positivity violated: {n_trimmed} obs have propensity outside "
-                f"[{min_threshold:.3f}, {1 - min_threshold:.3f}]. "
-                "Consider trimming, matching, or restricting the covariate space."
-            )
+        if not passes_positivity:
             side_conditions_violated.append(SideConditionKind.POSITIVITY.value)
 
         if ess_fraction < 0.3:
             recommendations.append(
                 f"ESS fraction is low ({ess_fraction:.2f}): effective sample size = {ess:.1f} / {n}. "
-                "IPW estimators will be highly variable. Use TMLE or cross-fitting."
+                "IPW estimates may have high variance. Check precision for the requested contrast."
             )
 
         if overlap_score < 0.5:
@@ -356,8 +359,16 @@ class PositivityDiagnostic:
                 "n_obs": n,
                 "n_trimmed": n_trimmed,
                 "support_status": support_status,
-                "support_status_basis": "raw_unclipped_propensity",
-                "point_estimate_allowed": support_status not in {"estimated_zero", "unknown"},
+                "support_status_basis": (
+                    "observed_treatment_counts"
+                    if observed.missing_contrast
+                    else "not_established"
+                    if raw_support_status == "unknown"
+                    else "raw_unclipped_propensity"
+                ),
+                "raw_propensity_support_status": raw_support_status,
+                "observed_treatment_support": observed.model_dump(mode="json"),
+                "point_estimate_allowed": support_status in {"supported", "weak_positive"},
                 "n_estimated_zero_propensities": n_estimated_zero,
                 "n_weak_positive_propensities": n_weak_positive,
                 "n_excluded_treated": n_excluded_treated,

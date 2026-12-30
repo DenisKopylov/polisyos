@@ -37,6 +37,7 @@ from polisyos.ir.analytics.dynamic_causal_semantics import (
 )
 from polisyos.ir.analytics.estimand import EstimandAST, SideConditionKind
 from polisyos.ir.analytics.negative_certificate import NegativeCertificate
+from polisyos.ir.analytics.observed_treatment_support import ObservedTreatmentSupport
 from polisyos.ir.analytics.proximal import (
     ProximalIdentificationCertificate,  # noqa: TC001
     ProximalMediationCertificate,  # noqa: TC001
@@ -1128,7 +1129,7 @@ class PositivityDiagnosticReport(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     passes_positivity: bool
-    """True when propensity scores are within (min_threshold, max_threshold) for all obs."""
+    """Whether raw propensities and the observed arm comparisons pass the screen."""
 
     min_propensity_observed: float = Field(ge=0.0, le=1.0)
     max_propensity_observed: float = Field(ge=0.0, le=1.0)
@@ -1146,13 +1147,24 @@ class PositivityDiagnosticReport(BaseModel):
     n_trimmed: int = Field(ge=0, default=0)
     """Number of observations trimmed due to extreme propensity."""
 
-    support_status: Literal["supported", "weak_positive", "estimated_zero", "unknown"] | None = None
-    support_status_basis: Literal["raw_unclipped_propensity", "not_established"] | None = None
+    support_status: (
+        Literal[
+            "supported", "weak_positive", "estimated_zero", "unknown", "missing_observed_contrast"
+        ]
+        | None
+    ) = None
+    support_status_basis: (
+        Literal["raw_unclipped_propensity", "not_established", "observed_treatment_counts"] | None
+    ) = None
     point_estimate_allowed: bool | None = Field(default=None, strict=True)
     n_estimated_zero_propensities: int | None = Field(default=None, ge=0, strict=True)
     n_weak_positive_propensities: int | None = Field(default=None, ge=0, strict=True)
     n_excluded_treated: int | None = Field(default=None, ge=0, strict=True)
     n_excluded_control: int | None = Field(default=None, ge=0, strict=True)
+    raw_propensity_support_status: (
+        Literal["supported", "weak_positive", "estimated_zero", "unknown"] | None
+    ) = None
+    observed_treatment_support: ObservedTreatmentSupport | None = None
 
     recommendations: list[str] = Field(default_factory=list)
     side_conditions_violated: list[SideConditionKind] = Field(default_factory=list)
@@ -1173,6 +1185,8 @@ class PositivityDiagnosticReport(BaseModel):
                     self.n_weak_positive_propensities,
                     self.n_excluded_treated,
                     self.n_excluded_control,
+                    self.raw_propensity_support_status,
+                    self.observed_treatment_support,
                 )
             ):
                 raise ValueError("positivity_support_counts_require_status")
@@ -1180,9 +1194,32 @@ class PositivityDiagnosticReport(BaseModel):
         if any(value is None for value in status_fields):
             raise ValueError("positivity_support_status_fields_must_be_complete")
 
-        expected_basis = (
-            "not_established" if self.support_status == "unknown" else "raw_unclipped_propensity"
-        )
+        observed = self.observed_treatment_support
+        if observed is None:
+            if (
+                self.support_status == "missing_observed_contrast"
+                or self.raw_propensity_support_status is not None
+            ):
+                raise ValueError("positivity_observed_counts_required")
+            raw_status = self.support_status
+        else:
+            raw_status = self.raw_propensity_support_status
+            if raw_status is None or observed.n_treated + observed.n_control != self.n_obs:
+                raise ValueError("positivity_observed_counts_mismatch")
+            expected_status = (
+                "missing_observed_contrast" if observed.missing_contrast else raw_status
+            )
+            if self.support_status != expected_status or self.passes_positivity != (
+                expected_status == "supported"
+            ):
+                raise ValueError("positivity_observed_contrast_status_mismatch")
+
+        if self.support_status == "missing_observed_contrast":
+            expected_basis = "observed_treatment_counts"
+        elif self.support_status == "unknown":
+            expected_basis = "not_established"
+        else:
+            expected_basis = "raw_unclipped_propensity"
         if self.support_status_basis != expected_basis:
             raise ValueError("positivity_support_status_basis_mismatch")
         expected_point_estimate = self.support_status in {"supported", "weak_positive"}
@@ -1204,11 +1241,13 @@ class PositivityDiagnosticReport(BaseModel):
                 raise ValueError("positivity_support_counts_exceed_sample")
             if (self.n_excluded_treated or 0) + (self.n_excluded_control or 0) != self.n_trimmed:
                 raise ValueError("positivity_excluded_group_counts_mismatch")
-            if self.support_status == "supported" and (zero_count or weak_count):
+            if raw_status == "supported" and (zero_count or weak_count):
                 raise ValueError("supported_positivity_has_extreme_propensities")
-            if self.support_status == "weak_positive" and weak_count == 0:
+            if raw_status == "weak_positive" and (
+                weak_count == 0 or (observed is not None and zero_count)
+            ):
                 raise ValueError("weak_positive_status_requires_extreme_positive_scores")
-            if self.support_status == "estimated_zero" and zero_count == 0:
+            if raw_status == "estimated_zero" and zero_count == 0:
                 raise ValueError("estimated_zero_status_requires_exact_extreme_score")
         return self
 
@@ -1992,6 +2031,13 @@ def build_forecast_intervention_proof_bundle(
     )
 
 
+_BLOCKING_POSITIVITY_STATUS_REASONS = {
+    "estimated_zero": "estimated_zero_propensity_support",
+    "unknown": "raw_propensity_support_not_established",
+    "missing_observed_contrast": "missing_observed_treatment_contrast",
+}
+
+
 def build_data_readiness_report(
     *,
     positivity: PositivityDiagnosticReport | dict[str, Any] | None = None,
@@ -2030,13 +2076,12 @@ def build_data_readiness_report(
             "effective_sample_size",
             float(positivity_report.effective_sample_size),
         )
-        if positivity_report.support_status in {"estimated_zero", "unknown"}:
+        support_reason = _BLOCKING_POSITIVITY_STATUS_REASONS.get(
+            positivity_report.support_status or ""
+        )
+        if support_reason is not None:
             blocking_reasons.append("positivity_failed")
-            blocking_reasons.append(
-                "estimated_zero_propensity_support"
-                if positivity_report.support_status == "estimated_zero"
-                else "raw_propensity_support_not_established"
-            )
+            blocking_reasons.append(support_reason)
         elif positivity_report.support_status == "weak_positive":
             warnings.append("weak_positive_overlap")
             if not positivity_report.passes_positivity:
@@ -2054,17 +2099,21 @@ def build_data_readiness_report(
     elif isinstance(positivity, dict):
         # Explicit negative support claims remain blocking if another field fails parsing.
         support_status = positivity.get("support_status")
-        if positivity.get("passes_positivity") is False or support_status in {
-            "estimated_zero",
-            "unknown",
-        }:
+        support_reason = (
+            _BLOCKING_POSITIVITY_STATUS_REASONS.get(support_status)
+            if isinstance(support_status, str)
+            else None
+        )
+        has_observed_fields = any(
+            positivity.get(key) is not None
+            for key in ("observed_treatment_support", "raw_propensity_support_status")
+        )
+        if positivity.get("passes_positivity") is False or support_reason or has_observed_fields:
             blocking_reasons.append("positivity_failed")
-            if support_status in {"estimated_zero", "unknown"}:
-                blocking_reasons.append(
-                    "estimated_zero_propensity_support"
-                    if support_status == "estimated_zero"
-                    else "raw_propensity_support_not_established"
-                )
+            if support_reason:
+                blocking_reasons.append(support_reason)
+            if has_observed_fields:
+                blocking_reasons.append("positivity_observed_counts_invalid")
 
     if support_mismatch is not None:
         passes_support = bool(support_mismatch.get("passes_support_check", True))
@@ -2392,6 +2441,14 @@ def _normalize_positivity(
         report = PositivityDiagnosticReport.model_validate(payload)
         if has_producer_extras:
             _validate_positivity_percentiles(producer_percentiles, report)
+            observed = report.observed_treatment_support
+            if observed is not None and (n_treated, n_control) != (
+                observed.n_treated,
+                observed.n_control,
+            ):
+                raise ValueError(
+                    "positivity producer counts do not match observed treatment support"
+                )
         return report, None
     except (TypeError, ValueError) as exc:
         logger.warning("Failed to parse positivity payload for readiness report: %s", exc)

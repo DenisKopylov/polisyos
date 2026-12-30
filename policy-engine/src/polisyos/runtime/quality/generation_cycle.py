@@ -31072,7 +31072,7 @@ def _value_method_precondition_spec_supported(
 def _value_method_precondition_checker_parameters(
     *, method_fqn: str, method_parameters: Mapping[str, Any]
 ) -> dict[str, Any]:
-    """Bind positivity support to the selected method's executed trim policy."""
+    """Bind the screen to the selected method's trim policy and comparison resolution."""
     from polisyos.foundry.methods.causal import (
         AIPWEstimator,
         TMLEEstimator,
@@ -31088,11 +31088,14 @@ def _value_method_precondition_checker_parameters(
     threshold = max(thresholds)
     if not math.isfinite(threshold) or not 0.0 <= threshold < 0.5:
         raise ValueError("value_method_precondition_support_policy_invalid")
-    return {
+    checker_parameters: dict[str, Any] = {
         "min_threshold": threshold,
         "overlap_band": 0.1,
         "propensity_max_iter": 100,
     }
+    if method_fqn == AIPWEstimator.signature.fqn and "support_strata_columns" in method_parameters:
+        checker_parameters["support_strata_columns"] = method_parameters["support_strata_columns"]
+    return checker_parameters
 
 
 def _value_method_precondition_status(report: Mapping[str, Any]) -> str:

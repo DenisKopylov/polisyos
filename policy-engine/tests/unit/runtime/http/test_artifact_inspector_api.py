@@ -911,25 +911,51 @@ def test_saved_decision_card_preview_preserves_the_exact_owner_label(runtime_api
     assert len({body["artifact"]["artifact_id"] for body in responses.values()}) == len(labels)
 
 
+@pytest.mark.parametrize("method", [CausalMethod.DIFFERENCE_IN_DIFFERENCES, CausalMethod.AIPW])
 def test_decision_packet_causal_content_rechecks_linked_report_before_cache(
-    runtime_api_env, monkeypatch: pytest.MonkeyPatch
+    runtime_api_env, monkeypatch: pytest.MonkeyPatch, method: CausalMethod
 ) -> None:
     ctx = runtime_api_env["app"].state.runtime_api_ctx
     client = runtime_api_env["client"]
     tenant, cell = runtime_api_env["tenant_a"], runtime_api_env["cell_a"]
-    report = CausalEffectReport(
-        method=CausalMethod.DIFFERENCE_IN_DIFFERENCES,
-        status=EstimationStatus.INPUT_INVALID,
-        status_reason="no control group",
-        estimand="ATT",
-        confidence_level=None,
-        inference_method="none",
-        sample_size=16,
-        n_treated=4,
-        n_control=0,
-        pre_periods=2,
-        post_periods=2,
-    )
+    if method is CausalMethod.AIPW:
+        from polisyos.foundry.methods.causal import AIPWEstimator
+
+        treatment = [0.0, 1.0] * 60 + [1.0] * 12
+        group = [0.0] * 120 + [1.0] * 12
+        report = AIPWEstimator.pure_step(
+            {
+                "X": [[value] for value in group],
+                "treatment": treatment,
+                "outcome": [g + t for g, t in zip(group, treatment, strict=True)],
+            },
+            {
+                "support_strata_columns": [0],
+                "n_repeats": 1,
+                "crossfit_folds": 3,
+                "parallel_folds": False,
+                "propensity_backend": "logistic",
+                "outcome_backend": "compat_linear",
+                "calibration_mode": "none",
+                "ci_mode": "wald",
+            },
+        )["report"]
+        assert report.status is EstimationStatus.ASSUMPTION_FAILED
+        assert "missing_observed_treatment_contrast" in report.status_reason
+    else:
+        report = CausalEffectReport(
+            method=method,
+            status=EstimationStatus.INPUT_INVALID,
+            status_reason="no control group",
+            estimand="ATT",
+            confidence_level=None,
+            inference_method="none",
+            sample_size=16,
+            n_treated=4,
+            n_control=0,
+            pre_periods=2,
+            post_periods=2,
+        )
     with tenant_scope(None, tenant_id=tenant, cell_id=cell):
         ref = persist_causal_effect_report(
             ensure_ir_artifact_store(ctx.store), report, return_selected_profile=True
@@ -987,6 +1013,7 @@ def test_decision_packet_causal_content_rechecks_linked_report_before_cache(
     actual = first.json()["artifact"]["decision_packet_preview"]
     assert actual["causal_projection_status"] == "reconciled"
     assert actual["causal"]["point_estimate"] is None
+    assert actual["causal"]["status_reason"] == report.status_reason
 
     mutated = _runtime_api_request(runtime_api_env, client.get, url(changed))
     assert mutated.status_code == 200, mutated.text

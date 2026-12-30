@@ -859,6 +859,15 @@ def test_budget_and_capacity_move_the_frontier_for_executed_ordered_programs(
 
     full, full_gap = compare(run(programs, 7, len(programs)), 7)
     assert full == {"GTS", "GT", "GTT", "GTSS", "GTTS"} and not full_gap
+    # These five distinct points preserve opposing protected-population,
+    # broader-population, and cost outcomes instead of reducing selection to one score.
+    full_points = {exact(program) for program in full}
+    assert len(full_points) == 5
+    assert exact("GTTS")[0] == max(exact(program)[0] for program in full)
+    assert exact("GTSS")[1] == max(exact(program)[1] for program in full)
+    assert min(full, key=lambda program: exact(program)[2]) == "GT"
+
+    # Equal-work baseline and coverage reservation expose frontier misses explicitly.
     baseline = run(programs, 7, 2, "approximation_first")
     reserved = run(programs, 7, 2)
     assert baseline.native_stage_b == reserved.native_stage_b == 2
@@ -867,7 +876,14 @@ def test_budget_and_capacity_move_the_frontier_for_executed_ordered_programs(
     observed_reserved, reserve_gap = compare(reserved, 7)
     assert not observed_base and observed_reserved == {"GTTS"}
     assert len(base_gap) == 5 and len(reserve_gap) == 4
-    assert reserved.scheduled[0] == "GTTS"
+    assert reserved.scheduled[0] == "GTTS"  # the single rare-exposure candidate
+
+    expanded = run(programs, 7, 4)
+    observed_expanded, expanded_gap = compare(expanded, 7)
+    assert expanded.native_stage_b == expanded.budget.work_units == 4
+    assert observed_expanded == {"GT", "GTSS", "GTTS"}
+    assert len(expanded_gap) == 2 < len(reserve_gap)
+    assert len(expanded_gap) < len(base_gap)
 
     low_capacity, low_capacity_gap = compare(run(programs, 5, len(programs)), 5)
     assert low_capacity == {"GT", "GTT", "GTS"} and not low_capacity_gap

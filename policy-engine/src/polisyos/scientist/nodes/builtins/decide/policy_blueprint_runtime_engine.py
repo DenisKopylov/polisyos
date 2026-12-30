@@ -495,9 +495,7 @@ def prepare_runtime_session(
         governance_report=runtime_request.governance_report,
         ambiguity_certificate=runtime_request.ambiguity_certificate,
     )
-    selected_period_deficit_projection_ref = (
-        runtime_request.selected_period_deficit_projection_ref
-    )
+    selected_period_deficit_projection_ref = runtime_request.selected_period_deficit_projection_ref
     if selected_period_deficit_projection_ref is not None:
         selection_artifact = _bind_selected_period_deficit_projection(
             selection_artifact,
@@ -678,9 +676,7 @@ def _bind_selected_period_deficit_projection(
         "authority_purpose": "candidate_search_scoring_only",
         "status": candidate_score.score_status.value,
         "value": (
-            candidate_score.raw_value
-            if candidate_score.score_status.value == "available"
-            else None
+            candidate_score.raw_value if candidate_score.score_status.value == "available" else None
         ),
         "rule_spec": None if assessment is None else assessment.rule_spec,
         "source_sha256": None if assessment is None else assessment.source_sha256,
@@ -704,9 +700,7 @@ def _bind_selected_period_deficit_projection(
     metadata["policy_runtime_fiscal_measurement"] = fiscal_measurement
     metadata["policy_runtime_selected_period_deficit_projection_ref"] = reference
     metadata["policy_runtime_selected_period_deficit_score"] = projection_score
-    evaluation_vector = runtime_artifact.evaluation_vector.model_copy(
-        update={"metadata": metadata}
-    )
+    evaluation_vector = runtime_artifact.evaluation_vector.model_copy(update={"metadata": metadata})
     return replace(
         runtime_artifact,
         evaluation_vector=evaluation_vector,

@@ -386,7 +386,9 @@ def test_default_scalar_keeps_selected_period_projection_as_separate_candidate_m
         selected_period_deficit_projection_ref=first_ref,
     )
     assert missing_owner.selected_period_deficit_assessment is not None
-    assert missing_owner.selected_period_deficit_assessment.status is ObjectiveScoreStatus.UNAVAILABLE
+    assert (
+        missing_owner.selected_period_deficit_assessment.status is ObjectiveScoreStatus.UNAVAILABLE
+    )
     conflicting = _assess_default_search_objective(
         {
             **same_runtime_metrics,
@@ -396,10 +398,7 @@ def test_default_scalar_keeps_selected_period_projection_as_separate_candidate_m
         owner_context=store,
     )
     assert conflicting.selected_period_deficit_assessment is not None
-    assert (
-        conflicting.selected_period_deficit_assessment.status
-        is ObjectiveScoreStatus.INVALID
-    )
+    assert conflicting.selected_period_deficit_assessment.status is ObjectiveScoreStatus.INVALID
     mismatched_rule = _evaluate_configured_objective_source(
         {
             "kind": "selected_period_deficit_projection",

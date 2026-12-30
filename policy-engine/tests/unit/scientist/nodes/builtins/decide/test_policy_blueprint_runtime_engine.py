@@ -291,9 +291,7 @@ def test_runtime_initial_projection_is_replayed_and_bound_into_cold_work_packet(
     assert runtime_artifact.simulation_results["selected_period_deficit_projection_ref"] == (
         projection_ref.model_dump(mode="json")
     )
-    period_score = runtime_artifact.simulation_results[
-        "selected_period_deficit_projection_score"
-    ]
+    period_score = runtime_artifact.simulation_results["selected_period_deficit_projection_score"]
     assert period_score["authority_purpose"] == "candidate_search_scoring_only"
     assert period_score["status"] == "available"
     assert period_score["value"] == 42.0
@@ -302,23 +300,23 @@ def test_runtime_initial_projection_is_replayed_and_bound_into_cold_work_packet(
         mode="json"
     )
     assert isinstance(period_score["source_sha256"], str)
-    measurement = runtime_artifact.evaluation_vector.metadata[
-        "policy_runtime_fiscal_measurement"
-    ]
+    measurement = runtime_artifact.evaluation_vector.metadata["policy_runtime_fiscal_measurement"]
     assert "selected_period_deficit_projection_ref" not in measurement
     assert runtime_artifact.evaluation_vector.metadata[
         "policy_runtime_selected_period_deficit_projection_ref"
     ] == projection_ref.model_dump(mode="json")
-    assert runtime_artifact.evaluation_vector.metadata[
-        "policy_runtime_selected_period_deficit_score"
-    ] == period_score
+    assert (
+        runtime_artifact.evaluation_vector.metadata["policy_runtime_selected_period_deficit_score"]
+        == period_score
+    )
     packet = FunnelExecutedWorkPacket.model_validate(
         from_canonical_bytes(store.get_bytes(packet_ref))
     )
     persisted = from_canonical_bytes(store.get_bytes(packet.source_result_ref))
-    assert "selected_period_deficit_projection_ref" not in persisted["metadata"][
-        "policy_runtime_fiscal_measurement"
-    ]
+    assert (
+        "selected_period_deficit_projection_ref"
+        not in persisted["metadata"]["policy_runtime_fiscal_measurement"]
+    )
     assert persisted["metadata"]["policy_runtime_selected_period_deficit_projection_ref"] == (
         projection_ref.model_dump(mode="json")
     )
@@ -366,7 +364,9 @@ def test_work_packet_refuses_projection_ref_when_candidate_score_was_removed(
     )
 
     packet_ref, reason = _persist_policy_runtime_work_packet(
-        initial_state=_initial_state(store, candidate_ref, run_id="run_period_projection_scoreless"),
+        initial_state=_initial_state(
+            store, candidate_ref, run_id="run_period_projection_scoreless"
+        ),
         fidelity="medium",
         evaluation_attempt_id="attempt:medium",
         runtime_artifact=scoreless,

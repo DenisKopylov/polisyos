@@ -320,7 +320,15 @@ def test_forty_one_native_participants_roundtrip_and_reject_removal(
         store, mask_ref, composition_limit=selected, direct_read_limits=direct_limits
     )
     assert altered.participants[0].selected_rows == (1,)
-    assert owner.composition_evidence_reading(altered, direct_read_limits=direct_limits) == evidence
+    assert (
+        owner.composition_evidence_reading(
+            altered, direct_read_limits=direct_limits, include_obligation_codes=True
+        )
+        == evidence
+    )
+    assert "unresolved_obligation_codes" not in owner.composition_evidence_reading(
+        altered, direct_read_limits=direct_limits
+    ).model_dump(mode="json")
 
     changed = load_core_json_artifact(store, ref)
     changed["participants"].pop(20)

@@ -496,6 +496,32 @@ def _open_basis(
     request: CandidateMechanismRegistryRequest,
     trust: CurrentPolicyTrust,
 ) -> tuple[DesignProblem, WorldModelRecord, dict[str, JsonValue], _ProgramSelections]:
+    problem, world, context, selections, _ = _open_basis_with_world_ref(store, request, trust)
+    return problem, world, context, selections
+
+
+def _open_basis_with_world_ref(
+    store: artifacts.FileSystemCAS,
+    request: CandidateMechanismRegistryRequest,
+    trust: CurrentPolicyTrust,
+) -> tuple[
+    DesignProblem,
+    WorldModelRecord,
+    dict[str, JsonValue],
+    _ProgramSelections,
+    artifacts.ArtifactRef,
+]:
+    """Open the registry basis and retain the verified baseline's exact world view.
+
+    Args:
+        store: Artifact store that owns the registry inputs.
+        request: Selected registry request.
+        trust: Current-policy trust required to reopen its temporal baseline.
+
+    Returns:
+        tuple: Selected problem, verified world, admitted context, program selections, and the
+            exact world reference carried by the verified baseline.
+    """
     problem = ProblemFramingRepository(store).read_selected_problem(
         request.selection_ref,
         tenant_id=request.tenant_id,
@@ -535,7 +561,7 @@ def _open_basis(
         context["selected_program_members"] = list(next(iter(selections)))
     if request.program_selection_refs:
         context["selected_program_options"] = [list(members) for members in selections]
-    return problem, world, context, selections
+    return problem, world, context, selections, baseline.request.world_ref
 
 
 def _provider_observation(
@@ -1463,6 +1489,27 @@ def read_candidate_mechanism_registry(
     store: artifacts.FileSystemCAS, ref: artifacts.ArtifactRef, *, trust: CurrentPolicyTrust
 ) -> CandidateMechanismRegistryRead:
     """Reopen the exact N4 sources and derive the bounded N6 candidate set again."""
+    registry, _ = _read_candidate_mechanism_registry_owner(store, ref, trust=trust)
+    return registry
+
+
+def _read_candidate_mechanism_registry_owner(
+    store: artifacts.FileSystemCAS,
+    ref: artifacts.ArtifactRef,
+    *,
+    trust: CurrentPolicyTrust,
+) -> tuple[CandidateMechanismRegistryRead, artifacts.ArtifactRef]:
+    """Replay one registry and retain its verified baseline world reference.
+
+    Args:
+        store: Artifact store that owns the registry and its selected inputs.
+        ref: Exact persisted registry view to replay.
+        trust: Current-policy trust required to reopen the registry basis.
+
+    Returns:
+        tuple: Replayed public registry read and the typed world reference from its verified
+            temporal baseline.
+    """
     if ref.manifest_profile_sha256 is None:
         raise ValueError("candidate_registry_exact_view_required")
     receipt = artifacts.validate_core_model_json_artifact(_CandidateMechanismReceipt, store, ref)
@@ -1476,7 +1523,9 @@ def read_candidate_mechanism_registry(
         or list(manifest.inputs) != _input_refs(receipt.request, model_ref)
     ):
         raise ValueError("candidate_registry_owner_or_lineage_mismatch")
-    problem, world, context, selections = _open_basis(store, receipt.request, trust)
+    problem, world, context, selections, baseline_world_ref = _open_basis_with_world_ref(
+        store, receipt.request, trust
+    )
     replay, projection = _assemble(
         store,
         receipt.request,
@@ -1489,8 +1538,11 @@ def read_candidate_mechanism_registry(
     )
     if replay != receipt:
         raise ValueError("candidate_registry_semantic_replay_mismatch")
-    return CandidateMechanismRegistryRead(
-        **replay.model_dump(), registry_ref=ref, model_projection=projection
+    return (
+        CandidateMechanismRegistryRead(
+            **replay.model_dump(), registry_ref=ref, model_projection=projection
+        ),
+        baseline_world_ref,
     )
 
 

@@ -60,6 +60,7 @@ from polisyos.runtime.quality.design_axes.coupling_composition import (
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts import FileSystemCAS, InputRef
+    from polisyos.foundry.execute import ExecutionSourceAdmission
 
 _RULE = "policyos.layer2.s5.native_step_composition.v1"
 _PRODUCER = ProducerInfo(component=__name__, version="1.0")
@@ -145,16 +146,26 @@ class CompositionEvidenceReading(BaseModel):
     certificate_verdict: Literal[
         "not_applicable", "composable", "composable_with_limits", "not_composable"
     ]
+    unresolved_obligation_codes: tuple[str, ...] = Field(
+        default=(),
+        exclude_if=lambda value: not value,
+        description="Reason codes from the revalidated composition certificate.",
+    )
 
 
 def composition_evidence_reading(
-    record: ExecutedComposition, *, direct_read_limits: CoreJsonReadLimits | None = None
+    record: ExecutedComposition,
+    *,
+    direct_read_limits: CoreJsonReadLimits | None = None,
+    include_obligation_codes: bool = False,
 ) -> CompositionEvidenceReading:
     """Project the full certificate without treating the observed mask as proof.
 
     A single execution records the observer's mask, but the retained native
     occurrence bundle does not independently bind it. Consecutive invocation
     edges also do not enumerate the causal interactions of the participants.
+    The search review may expose obligation codes while retained package
+    metrics continue to use their existing projection.
     """
     if direct_read_limits is not None and type(direct_read_limits) is not CoreJsonReadLimits:
         raise TypeError("composition_direct_read_limits_required")
@@ -172,6 +183,11 @@ def composition_evidence_reading(
             "not_applicable" if certificate is None else certificate.coupling_gate.verdict
         ),
         certificate_verdict="not_applicable" if certificate is None else certificate.verdict,
+        unresolved_obligation_codes=(
+            tuple(sorted({row.obligation_type for row in certificate.unresolved_obligations}))
+            if certificate is not None and include_obligation_codes
+            else ()
+        ),
     )
 
 
@@ -275,7 +291,7 @@ def _describe(
     *,
     composition_limit: ResolvedLimit | None = None,
     direct_read_limits: CoreJsonReadLimits | None = None,
-) -> ExecutedComposition:
+) -> tuple[ExecutedComposition, ExecutionSourceAdmission]:
     composition_limit = require_composition_capacity(composition_limit, len(participants))
     admitted = admit_execution_source(store, result_ref)
     basis = admitted.basis
@@ -299,7 +315,7 @@ def _describe(
     observed = tuple((row.plan_index, row.node_id) for row in participants)
     if len(required) != len(apply_nodes) or observed != required:
         raise ValueError("composition_active_native_participant_denominator_mismatch")
-    return ExecutedComposition(
+    record = ExecutedComposition(
         result_ref=result_ref,
         program_ref=basis.program_graph_ref,
         candidate_ref=candidate_ref,
@@ -317,6 +333,7 @@ def _describe(
         ),
         composition_limit=composition_limit,
     )
+    return record, admitted
 
 
 def _selected_apply_nodes(
@@ -504,7 +521,7 @@ def execute_composed_program(
     if not execution.ok or execution.simulation_result_ref is None or not observer.complete:
         return execution, None
     try:
-        record = _describe(
+        record, _ = _describe(
             store,
             execution.simulation_result_ref,
             candidate_ref,
@@ -541,6 +558,23 @@ def read_executed_composition(
     direct_read_limits: CoreJsonReadLimits | None = None,
 ) -> ExecutedComposition:
     """Recompute a composition; direct JSON limits exclude dependent source reads."""
+    record, _ = _read_executed_composition_with_source(
+        store,
+        ref,
+        composition_limit=composition_limit,
+        direct_read_limits=direct_read_limits,
+    )
+    return record
+
+
+def _read_executed_composition_with_source(
+    store: FileSystemCAS,
+    ref: ArtifactRef,
+    *,
+    composition_limit: ResolvedLimit | None = None,
+    direct_read_limits: CoreJsonReadLimits | None = None,
+) -> tuple[ExecutedComposition, ExecutionSourceAdmission]:
+    """Return the source admission actually used for this composition replay."""
     if direct_read_limits is None:
         record = validate_core_model_json_artifact(ExecutedComposition, store, ref)
         manifest = store.get_manifest(ref)
@@ -559,15 +593,16 @@ def read_executed_composition(
         or manifest.artifact_schema
         != SchemaInfo(name=record.ARTIFACT_SCHEMA_NAME, version="2.0" if profiled else "1.0")
         or list(manifest.inputs) != _inputs(record)
-        or _describe(
-            store,
-            record.result_ref,
-            record.candidate_ref,
-            record.participants,
-            composition_limit=record.composition_limit,
-            direct_read_limits=direct_read_limits,
-        )
-        != record
     ):
         raise ValueError("composition_native_trial_replay_mismatch")
-    return record
+    actual, admitted = _describe(
+        store,
+        record.result_ref,
+        record.candidate_ref,
+        record.participants,
+        composition_limit=record.composition_limit,
+        direct_read_limits=direct_read_limits,
+    )
+    if actual != record:
+        raise ValueError("composition_native_trial_replay_mismatch")
+    return record, admitted

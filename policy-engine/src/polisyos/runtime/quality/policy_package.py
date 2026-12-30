@@ -42,17 +42,16 @@ from polisyos.ir.trinity import load_trinity_bundle_artifact
 from polisyos.runtime.quality.design_axes.executed_composition import (
     CompositionEvidenceReading,
     ExecutedComposition,
+    _read_executed_composition_with_source,
     composition_evidence_reading,
     execute_composed_program,
-    read_executed_composition,
 )
 from polisyos.runtime.quality.design_search_portfolio import (
     DesignSearchMetric,
     JointPortfolioComparisonRead,
     _checks,
     _measure_program,
-    _prepare,
-    read_design_search_portfolio,
+    _read_design_search_portfolio_prepared,
     read_joint_portfolio_comparison,
 )
 from polisyos.runtime.quality.legal_action_applicability import (
@@ -78,9 +77,12 @@ from polisyos.scientist.policy_design import (
 )
 
 if TYPE_CHECKING:
+    from decimal import Decimal
+
     from polisyos.core.artifacts import FileSystemCAS, InputRef
     from polisyos.core.contracts import FoundryExecutionInputBasis, StateSnapshotRef
     from polisyos.runtime.quality.design_search_portfolio import (
+        DesignSearchRead,
         _PortfolioVersion,
         _PreparedPortfolio,
     )
@@ -639,6 +641,18 @@ class _MandateProfileReceipt(_Record):
     profile: PackageMandateProfile
 
 
+@dataclass(frozen=True, slots=True)
+class _SearchWork:
+    attempts: int
+    work_units: int
+    work_limit: int
+    charge: Decimal | None
+
+
+type _VerifiedSearch = tuple[DesignSearchRead, _PreparedPortfolio]
+type _ArmObservation = tuple[ExecutedComposition, StateSnapshotRef]
+
+
 @dataclass(frozen=True)
 class _Basis:
     search_rule: _PortfolioVersion
@@ -656,6 +670,7 @@ class _Basis:
     legal: tuple[PackageLegalReading, ...]
     composition_limit: ResolvedLimit | None
     composition_direct_read_limits: CoreJsonReadLimits | None
+    search_work: _SearchWork
 
 
 def _exact(left: ArtifactRef, right: ArtifactRef) -> bool:
@@ -947,14 +962,19 @@ def _basis(
     *,
     historical_read: bool = False,
     package_rule: _PackageRule = _RULE,
+    verified_search: _VerifiedSearch | None = None,
 ) -> _Basis:
-    search = read_design_search_portfolio(
-        store,
-        request.search_ref,
-        trust=trust.search_trust,
-        composition_limit=trust.composition_limit,
-        direct_read_limits=trust.composition_direct_read_limits,
-    )
+    if verified_search is None:
+        verified_search = _read_design_search_portfolio_prepared(
+            store,
+            request.search_ref,
+            trust=trust.search_trust,
+            composition_limit=trust.composition_limit,
+            direct_read_limits=trust.composition_direct_read_limits,
+        )
+    search, prepared = verified_search
+    if not _exact(search.search_ref, request.search_ref):
+        raise ValueError("package_choice_search_ref_mismatch")
     if not historical_read:
         search.require_current_comparison()
     ref = search.native_result_refs.get(request.candidate_id, {}).get(request.model_id)
@@ -968,7 +988,6 @@ def _basis(
         or source.actuation_selection_ref is not None
     ):
         raise ValueError("package_requires_unselected_native_single_step_basis")
-    prepared = _prepare(store, search.request, trust.search_trust)
     world = prepared.worlds[request.model_id]
     metric = next(
         (row for row in search.request.metrics if row.metric_id == request.resource_metric_id),
@@ -1038,6 +1057,12 @@ def _basis(
         legal=_legal(store, request, graph.ir_ref, requirements, trust.legal_trust),
         composition_limit=trust.composition_limit,
         composition_direct_read_limits=trust.composition_direct_read_limits,
+        search_work=_SearchWork(
+            attempts=search.attempts,
+            work_units=search.actual_work_units,
+            work_limit=search.request.budget.work_units,
+            charge=search.local_compute_charge,
+        ),
     )
 
 
@@ -1094,16 +1119,15 @@ def _compare_source(
 
 def _observation(
     store: FileSystemCAS, request: PolicyPackageRequest, basis: _Basis, arm: _NativeArm
-) -> tuple[ExecutedComposition, StateSnapshotRef] | None:
+) -> _ArmObservation | None:
     if arm.composition_ref is None:
         return None
-    composition = read_executed_composition(
+    composition, admitted = _read_executed_composition_with_source(
         store,
         arm.composition_ref,
         composition_limit=basis.composition_limit,
         direct_read_limits=basis.composition_direct_read_limits,
     )
-    admitted = admit_execution_source(store, composition.result_ref)
     actual = admitted.basis
     snapshot = admitted.simulation_result.state_snapshot_ref
     if (
@@ -1174,12 +1198,11 @@ def _status(
 
 def _arm_reading(
     store: FileSystemCAS,
-    request: PolicyPackageRequest,
     basis: _Basis,
     arm: _NativeArm,
+    actual: _ArmObservation | None,
     baseline: tuple[int, frozenset[int]] | None,
 ) -> tuple[PackageArmReading, frozenset[int] | None]:
-    actual = _observation(store, request, basis, arm)
     missing = _unclosed(basis.needs, arm.measures)
     obligations = tuple(row for row in basis.legal if row.measure_id in arm.measures)
     checks = ()
@@ -1222,7 +1245,7 @@ def _arm_reading(
         checks = _checks(basis.prepared, measured, counts)
         objective_ids = {item.metric_id for item in basis.prepared.decision.objectives}
         objective_values = {name: measured[name] for name in sorted(objective_ids)}
-        size, reached = _completions(store, basis, snapshot)
+        size, reached = _completions(store, basis, snapshot) if arm.measures else baseline
         if size != baseline[0]:
             raise ValueError("package_completion_roster_changed")
         completed = reached.difference(baseline[1])
@@ -1346,6 +1369,18 @@ def read_policy_package(
     store: FileSystemCAS, ref: ArtifactRef, *, trust: PolicyPackageTrust
 ) -> PolicyPackageRead:
     """Reopen exact legal and native sources and recompute package, interactions, and residue."""
+    package, _ = _read_policy_package_with_search_work(store, ref, trust=trust)
+    return package
+
+
+def _read_policy_package_with_search_work(
+    store: FileSystemCAS,
+    ref: ArtifactRef,
+    *,
+    trust: PolicyPackageTrust,
+    verified_search: _VerifiedSearch | None = None,
+) -> tuple[PolicyPackageRead, _SearchWork]:
+    """Reopen a package and account for the search verified in this operation."""
     trust = PolicyPackageTrust.model_validate(trust)
     receipt = _read_package_receipt(store, ref)
     if receipt.rule_version == _EXTENDED_RULE and (
@@ -1353,7 +1388,14 @@ def read_policy_package(
     ):
         raise ValueError("package_extended_work_profile_mismatch")
     request = receipt.request
-    basis = _basis(store, request, trust, historical_read=True, package_rule=receipt.rule_version)
+    basis = _basis(
+        store,
+        request,
+        trust,
+        historical_read=True,
+        package_rule=receipt.rule_version,
+        verified_search=verified_search,
+    )
     arms = {row.measures: row for row in receipt.arms}
     fixed = _denominator(basis, request)
     if (
@@ -1375,7 +1417,8 @@ def read_policy_package(
     selected_residual = _residual(basis, request)
     arms.setdefault(selected_residual, _NativeArm(measures=selected_residual, composition_ref=None))
     for key, arm in arms.items():
-        readings[key], completions[key] = _arm_reading(store, request, basis, arm, baseline)
+        actual = _observation(store, request, basis, arm) if key else baseline_result
+        readings[key], completions[key] = _arm_reading(store, basis, arm, actual, baseline)
     full, residual = readings[basis.measure_ids], readings[selected_residual]
     full_completed, residual_completed = completions[full.measures], completions[residual.measures]
     pairs = tuple(_interaction(readings, pair) for pair in combinations(full.measures, 2))
@@ -1389,7 +1432,7 @@ def read_policy_package(
     if full_completed is not None and residual_completed is not None:
         lost_slots = len(full_completed - residual_completed)
         gained_slots = len(residual_completed - full_completed)
-    return PolicyPackageRead(
+    package = PolicyPackageRead(
         result_ref=ref,
         rule_version=receipt.rule_version,
         capacity_evaluation=(
@@ -1428,6 +1471,7 @@ def read_policy_package(
         ),
         composition_read_limit=trust.composition_limit,
     )
+    return package, basis.search_work
 
 
 def read_policy_package_with_portfolio(
@@ -1566,15 +1610,15 @@ def read_restricted_policy_package_choice(
     """
     request = PolicyPackageChoiceRequest.model_validate(request)
     trust = PolicyPackageTrust.model_validate(trust)
-    search = read_design_search_portfolio(
+    verified_search = _read_design_search_portfolio_prepared(
         store,
         request.search_ref,
         trust=trust.search_trust,
         composition_limit=trust.composition_limit,
         direct_read_limits=trust.composition_direct_read_limits,
     )
+    search, prepared = verified_search
     search.require_current_comparison()
-    prepared = _prepare(store, search.request, trust.search_trust)
     declared_weights = {item.metric_id: str(item.weight) for item in prepared.decision.objectives}
     if len(declared_weights) != len(prepared.decision.objectives) or set(declared_weights) != {
         axis.metric_id for axis in search.axes
@@ -1595,11 +1639,11 @@ def read_restricted_policy_package_choice(
     for package_ref in sorted(
         request.package_refs, key=lambda ref: str(artifact_ref_identity_key(ref))
     ):
-        package = read_policy_package(store, package_ref, trust=trust)
+        package, _ = _read_policy_package_with_search_work(
+            store, package_ref, trust=trust, verified_search=verified_search
+        )
         if package.rule_version not in {_RULE, _EXTENDED_RULE}:
             raise ValueError("package_historical_capacity_requires_reissue")
-        if not _exact(package.request.search_ref, request.search_ref):
-            raise ValueError("package_choice_search_ref_mismatch")
         pair = (package.request.candidate_id, package.request.model_id)
         if pair not in expected_pairs:
             raise ValueError("package_choice_unexpected_candidate_model_pair")
@@ -2120,13 +2164,12 @@ def _mandate_measure_orders(
         if arm.composition_ref is None:
             orders[measures] = None
             continue
-        composition = read_executed_composition(
+        composition, admitted = _read_executed_composition_with_source(
             store,
             arm.composition_ref,
             composition_limit=trust.composition_limit,
             direct_read_limits=trust.composition_direct_read_limits,
         )
-        admitted = admit_execution_source(store, composition.result_ref)
         basis = admitted.basis
         if basis is None or basis.actuation_selection_ref is None:
             orders[measures] = None

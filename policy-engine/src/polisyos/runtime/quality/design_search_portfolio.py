@@ -62,7 +62,7 @@ from polisyos.runtime.quality.candidate_mechanism_registry import (
     CandidateMechanismExclusion,
     ExploratoryProgramProjection,
     _compose_policy_sequence,
-    read_candidate_mechanism_registry,
+    _read_candidate_mechanism_registry_owner,
 )
 from polisyos.runtime.quality.design_axes.executed_composition import (
     CompositionEvidenceReading,
@@ -997,7 +997,11 @@ def _prepare(
     selected_profile = current_candidate_mechanism_expansion_profile()
     if selected_profile is not None and len(request.programs) > selected_profile.max_n6_programs:
         raise ValueError("design_search_selected_program_capacity_exceeded")
-    if request.registry_ref.kind == "runtime.quality.candidate_mechanism_expansion_page":
+    baseline_world_ref: ArtifactRef | None = None
+    expanded_page = (
+        request.registry_ref.kind == "runtime.quality.candidate_mechanism_expansion_page"
+    )
+    if expanded_page:
         from polisyos.runtime.quality.candidate_mechanism_growth import (
             read_expanded_candidate_mechanism_registry_for_search,
         )
@@ -1005,14 +1009,22 @@ def _prepare(
         registry = read_expanded_candidate_mechanism_registry_for_search(
             store, request.registry_ref, trust=trust
         )
-    else:
-        registry = read_candidate_mechanism_registry(store, request.registry_ref, trust=trust)
     decision = read_measured_decision(
         store, request.decision_ref, verify_framing=partial(verify_measured_decision_framing, store)
     )
+    if not expanded_page:
+        # Keep the ordinary baseline's last live observation after measured-decision validation.
+        registry, baseline_world_ref = _read_candidate_mechanism_registry_owner(
+            store, request.registry_ref, trust=trust
+        )
     frame = decision.selection.selected_framing
     registry_scope = registry.request
-    observed = read_temporal_policy_baseline(store, registry_scope.baseline_ref, trust=trust)
+    if baseline_world_ref is None:
+        observed_world_ref = read_temporal_policy_baseline(
+            store, registry_scope.baseline_ref, trust=trust
+        ).request.world_ref
+    else:
+        observed_world_ref = baseline_world_ref
     if (
         frame is None
         or artifact_ref_identity_key(frame.selection_ref)
@@ -1024,7 +1036,7 @@ def _prepare(
             registry_scope.job_id,
             registry_scope.run_id,
         )
-        or artifact_ref_identity_key(observed.request.world_ref)
+        or artifact_ref_identity_key(observed_world_ref)
         != artifact_ref_identity_key(request.world_ref)
     ):
         raise ValueError("design_search_closed_predecessor_scope_mismatch")
@@ -1339,7 +1351,9 @@ def _read_trial(
         ):
             raise ValueError("design_search_native_composition_scope_mismatch")
         composition_evidence[model] = composition_evidence_reading(
-            composition, direct_read_limits=direct_read_limits
+            composition,
+            direct_read_limits=direct_read_limits,
+            include_obligation_codes=True,
         )
         certificate = composition.certificate
         if certificate is not None and certificate.coupling_gate.verdict != "valid":

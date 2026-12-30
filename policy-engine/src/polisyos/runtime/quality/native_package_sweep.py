@@ -45,6 +45,7 @@ from polisyos.runtime.quality.design_axes.executed_composition import read_execu
 from polisyos.runtime.quality.design_search_portfolio import read_design_search_portfolio
 from polisyos.runtime.quality.policy_package import (
     PolicyPackageRequest,
+    _read_policy_package_with_search_work,
     execute_policy_package,
     read_policy_package,
 )
@@ -434,16 +435,11 @@ def _prepare(
     selection = NativePackageSweepSelection.model_validate(selection.model_dump(mode="python"))
     if len(selection.selected_measures) > MAX_PORTFOLIO_POLICIES:
         raise ValueError("native_package_sweep_inline_roster_exceeds_portfolio_capacity")
-    package = read_policy_package(store, selection.package_ref, trust=trust)
+    package, search_work = _read_policy_package_with_search_work(
+        store, selection.package_ref, trust=trust
+    )
     if package.capacity_limit is None or selection.scenario_capacity > package.capacity_limit:
         raise ValueError("native_package_sweep_capacity_not_established")
-    search = read_design_search_portfolio(
-        store,
-        package.request.search_ref,
-        trust=trust.search_trust,
-        composition_limit=trust.composition_limit,
-        direct_read_limits=trust.composition_direct_read_limits,
-    )
     # Package admission verified this exact bundle against the native program.
     policy = load_trinity_bundle_artifact(
         ensure_ir_artifact_store(store), package.policy_ref
@@ -537,10 +533,10 @@ def _prepare(
         district=package.district,
         capacity_limit=package.capacity_limit,
         scenario_capacity=selection.scenario_capacity,
-        attempts=search.attempts,
-        work_units=search.actual_work_units,
-        work_limit=search.request.budget.work_units,
-        charge=search.local_compute_charge,
+        attempts=search_work.attempts,
+        work_units=search_work.work_units,
+        work_limit=search_work.work_limit,
+        charge=search_work.charge,
     )
 
 

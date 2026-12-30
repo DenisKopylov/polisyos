@@ -9,14 +9,17 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from collections import Counter
 from dataclasses import asdict, replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 import pytest
 
 import polisyos.runtime.quality.native_package_partial as native_partial
 import polisyos.runtime.quality.native_package_sweep as native_sweep
+import polisyos.runtime.quality.policy_package as package_owner
 import tests._helpers.policy_package as package_fixture
 from polisyos.core.artifacts import (
     ArtifactRef,
@@ -32,6 +35,7 @@ from polisyos.core.contracts import SimulationResultRef, resolve_limit
 from polisyos.foundry.execute import admit_execution_source
 from polisyos.ir.governance import PolicySpec
 from polisyos.ir.loading import MAX_PORTFOLIO_POLICIES, PolicyPortfolio
+from polisyos.runtime.quality import design_search_portfolio as search_owner
 from polisyos.runtime.quality.design_axes.composition_capacity import (
     NATIVE_COMPOSITION_OPERATION,
     NATIVE_COMPOSITION_UNIT,
@@ -51,8 +55,10 @@ from polisyos.runtime.quality.native_package_sweep import (
 from polisyos.runtime.quality.policy_package import (
     PackageArmReading,
     PackageLegalReading,
+    PolicyPackageChoiceRequest,
     execute_policy_package,
     read_policy_package,
+    read_restricted_policy_package_choice,
 )
 from polisyos.scientist import (
     PortfolioCombination,
@@ -235,7 +241,7 @@ def test_partial_paging_keeps_unresolved_values_and_owner_budget(
     with monkeypatch.context() as before_source:
         before_source.setattr(
             native_sweep,
-            "read_policy_package",
+            "_read_policy_package_with_search_work",
             lambda *args, **kwargs: pytest.fail("oversized inline roster opened package"),
         )
         with pytest.raises(
@@ -476,6 +482,134 @@ def _notice_for_b(
         ):
             return ref
     raise AssertionError("fixture lacks source notice for measure b")
+
+
+def test_native_page_and_choice_reopen_capacity_after_scoped_reuse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Share a verified search within one choice and reopen sources on new reads."""
+    full = next(item for item in package_fixture._policies() if item.policy_id == "capacity_clash")
+    pair = package_fixture._policy(full.policy_id, *full.interventions[:2])
+    with monkeypatch.context() as grammar:
+        grammar.setattr(package_fixture, "_policies", lambda: (pair,))
+        grammar.setattr(package_fixture, "MAJORITY", ("a", "b"))
+        fixture = package_fixture.build_policy_package_case(tmp_path)
+    store, trust = fixture.store, fixture.trust
+    request = fixture.requests[pair.policy_id].model_copy(update={"removed_measures": ("a", "b")})
+    package_ref = execute_policy_package(store, request, trust=trust)
+    selection = NativePackageSweepSelection(
+        package_ref=package_ref, selected_measures=("a",), scenario_capacity=100
+    )
+    prepare = Mock(wraps=search_owner._prepare)
+    observe = Mock(wraps=package_owner._observation)
+    monkeypatch.setattr(search_owner, "_prepare", prepare)
+    monkeypatch.setattr(package_owner, "_observation", observe)
+
+    choice_request = PolicyPackageChoiceRequest(
+        search_ref=request.search_ref, package_refs=(package_ref,)
+    )
+    available = read_restricted_policy_package_choice(store, choice_request, trust=trust)
+    assert available.status == "pareto_frontier"
+    assert available.frontier_option_ids == ("baseline", f"candidate:{request.candidate_id}")
+    assert len(available.candidates) == 1
+    assert available.candidates[0].status == "admissible"
+    assert available.candidates[0].residual_measures == ()
+    assert all(row.status == "admissible" for row in available.baseline_by_model.values())
+    assert prepare.call_count == 1
+    assert Counter(call.args[3].measures for call in observe.call_args_list) == {
+        (): 1,
+        ("a",): 1,
+        ("b",): 1,
+        ("a", "b"): 1,
+    }
+
+    # A validly persisted receipt for a different selected input must not
+    # pass by reusing the verified portfolio of this choice.
+    receipt = package_owner._read_package_receipt(store, package_ref)
+    mismatched = receipt.model_copy(
+        update={
+            "request": request.model_copy(update={"search_ref": request.capacity_ref}),
+        }
+    )
+    manifest = store.get_manifest(package_ref)
+    substituted = store.put_json(
+        mismatched.model_dump(mode="json"),
+        PutOptions(
+            kind=manifest.kind,
+            media_type=manifest.media_type,
+            schema=manifest.artifact_schema,
+            producer=manifest.producer,
+            inputs=package_owner._inputs(mismatched),
+        ),
+        return_selected_profile=True,
+    )
+    with pytest.raises(ValueError, match="package_choice_search_ref_mismatch"):
+        read_restricted_policy_package_choice(
+            store, choice_request.model_copy(update={"package_refs": (substituted,)}), trust=trust
+        )
+
+    prepare.reset_mock()
+    observe.reset_mock()
+    page_ref, page = _page(store, selection, trust, size=2)
+    assert prepare.call_count == 2  # initial package read and independent currentness read
+    assert Counter(call.args[3].measures for call in observe.call_args_list) == {
+        (): 2,
+        ("a",): 2,
+        ("b",): 2,
+        ("a", "b"): 2,
+    }
+    assert page.next_cursor is None
+    assert {row.combination.active_policy_ids for row in page.all_results} == {
+        frozenset(),
+        frozenset({"a"}),
+    }
+    assert page.verified_evaluation_count == 0
+    assert page.total_subsets == 2
+
+    prepare.reset_mock()
+    # Change capacity during reconciliation after it reads the search and
+    # package. The second package read must block publication of the receipt.
+    capacity_path, _ = store._paths(request.capacity_ref.artifact_id)
+    parked = capacity_path.with_name(capacity_path.name + ".parked")
+    read_page = native_sweep.read_portfolio_sweep_page
+
+    def remove_after_open(*args: object, **kwargs: object) -> PortfolioSweepReport:
+        page = read_page(*args, **kwargs)
+        if capacity_path.is_file():
+            capacity_path.rename(parked)
+        return page
+
+    try:
+        with monkeypatch.context() as mutation:
+            mutation.setattr(native_sweep, "read_portfolio_sweep_page", remove_after_open)
+            with pytest.raises(
+                ValueError, match="native_package_sweep_basis_changed_during_replay"
+            ):
+                persist_native_package_sweep(
+                    FileSystemCAS(store.root),
+                    selection,
+                    (page_ref,),
+                    trust=trust,
+                    limits=_READ_LIMITS,
+                )
+        assert parked.is_file()
+        assert prepare.call_count == 2
+        prepare.reset_mock()
+        without_capacity = read_restricted_policy_package_choice(
+            FileSystemCAS(store.root), choice_request, trust=trust
+        )
+        assert prepare.call_count == 1
+        assert without_capacity.status == "abstain_research"
+        assert without_capacity.selected_candidate_id is None
+        assert not without_capacity.frontier_option_ids
+        assert "candidate_residual_evidence_is_limited_or_contested" in without_capacity.reasons
+        assert (
+            without_capacity.candidates[0].model_readings[0].capacity_limitation
+            == "selected_capacity_unavailable"
+        )
+    finally:
+        if parked.exists():
+            parked.rename(capacity_path)
 
 
 def test_native_package_pages_reopen_and_reject_changed_facts(
@@ -800,7 +934,12 @@ def test_native_package_pages_reopen_and_reject_changed_facts(
     # A matching legal status does not excuse a substituted source identity.
     # This adversarial owner-return control complements the real notice removal below.
     original_package_reader = native_sweep.read_policy_package
+    original_package_reader_with_work = native_sweep._read_policy_package_with_search_work
     package_reads = []
+
+    def record_initial_read(*args: object, **kwargs: object):
+        package_reads.append(True)
+        return original_package_reader_with_work(*args, **kwargs)
 
     def replace_legal_source(*args: object, **kwargs: object) -> PolicyPackageRead:
         value = original_package_reader(*args, **kwargs)
@@ -818,6 +957,9 @@ def test_native_package_pages_reopen_and_reject_changed_facts(
         return value
 
     with monkeypatch.context() as substituted_source:
+        substituted_source.setattr(
+            native_sweep, "_read_policy_package_with_search_work", record_initial_read
+        )
         substituted_source.setattr(native_sweep, "read_policy_package", replace_legal_source)
         with pytest.raises(ValueError, match="native_package_sweep_basis_changed_during_replay"):
             _page(store, single, trust, size=8)
@@ -995,7 +1137,7 @@ def test_native_package_pages_reopen_and_reject_changed_facts(
     with monkeypatch.context() as before_open:
         before_open.setattr(
             native_sweep,
-            "read_policy_package",
+            "_read_policy_package_with_search_work",
             lambda *args, **kwargs: pytest.fail("over-budget work opened package"),
         )
         with pytest.raises(ValueError, match="native_package_partial_executor_work_limit_exceeded"):

@@ -32,7 +32,10 @@ from polisyos.pdc import gy_content_hash
 from polisyos.runtime.quality.candidate_mechanism_registry import (
     read_candidate_mechanism_registry,
 )
-from polisyos.runtime.quality.design_axes.executed_composition import read_executed_composition
+from polisyos.runtime.quality.design_axes.executed_composition import (
+    composition_evidence_reading,
+    read_executed_composition,
+)
 from polisyos.runtime.quality.design_problem import DesignProblemAuthorityError
 from polisyos.runtime.quality.design_search_portfolio import (
     DesignSearchRead,
@@ -332,6 +335,56 @@ def test_native_portfolio_replays_exact_frontier_budget_and_joint_removal(tmp_pa
             execute_design_search_portfolio(case.store, invalid, trust=case.trust)
     with pytest.raises(ValidationError, match="extra_forbidden"):
         DesignSearchRequest.model_validate({**case.request.model_dump(), "weights": {ACCESS: 1}})
+
+
+def test_feasible_native_pair_stays_candidate_on_cold_portfolio_export(tmp_path: Path) -> None:
+    """Keep the native numerical result visible while composition authority is withheld."""
+    case = build_design_search_case(tmp_path)
+    pair_id = case.ids["rare_joint"]
+    request = case.request.model_copy(
+        update={
+            "budget": FiniteProgramBudget(joint_trials=1, work_units=1, protected_trials=1),
+            "strategy": "coverage_reserved",
+        }
+    )
+    search_ref = execute_design_search_portfolio(case.store, request, trust=case.trust)
+    direct = read_design_search_portfolio(case.store, search_ref, trust=case.trust)
+    assert direct.run.scheduled == (pair_id,)
+    assert direct.actual_work_units == 1
+
+    locator = tmp_path / "native-pair-ref.json"
+    locator.write_text(search_ref.model_dump_json(), encoding="utf-8")
+    fresh = _cli(case, tmp_path, "--read", locator)
+    assert fresh == direct
+    trial = next(row for row in fresh.trials if row.candidate_id == pair_id)
+    _, expected_points = _independent_frontier(minimize_burden=True)
+    assert trial.status == "feasible"
+    assert trial.model_values == {"controlled": expected_points["rare_joint"]}
+    assert fresh.frontier_ids == (pair_id,)
+    assert fresh.authority_purpose == "candidate_portfolio_comparison"
+    assert "publication_authority" in fresh.may_not_use_for
+
+    evidence = fresh.composition_evidence[pair_id]["controlled"]
+    assert evidence.structural_gate == "valid"
+    assert evidence.interaction_coverage == "not_established"
+    assert evidence.certificate_verdict == "not_composable"
+    assert evidence.unresolved_obligation_codes == (
+        "emergent_grounding_missing",
+        "provided_authority_missing",
+    )
+    composition = read_executed_composition(
+        case.store, fresh.composition_refs[pair_id]["controlled"]
+    )
+    assert tuple(row.selected_rows for row in composition.participants) == ((0,), (0,))
+    assert composition.certificate is not None
+    assert composition.certificate.verdict == evidence.certificate_verdict
+    assert not composition.certificate.authority_flow
+    assert {row.obligation_type for row in composition.certificate.unresolved_obligations} == set(
+        evidence.unresolved_obligation_codes
+    )
+    assert composition_evidence_reading(composition).model_dump(mode="json") == evidence.model_dump(
+        mode="json", exclude={"unresolved_obligation_codes"}
+    )
 
 
 def test_small_cas_marks_limited_frontier_and_names_unassessed_programs(

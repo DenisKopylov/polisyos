@@ -339,9 +339,7 @@ def test_partial_regional_samples_preserve_unknown_counts_through_result_readbac
 
     monkeypatch.setattr(multi_region_owner, "_trusts_for", lambda _declaration, trusts: trusts)
     monkeypatch.setattr(multi_region_owner, "_read_local", read_local)
-    trusts = {
-        region: cast("PolicyPackageTrust", object()) for region in ("north", "south", "east")
-    }
+    trusts = {region: cast("PolicyPackageTrust", object()) for region in ("north", "south", "east")}
     result_ref = execute_multi_region_program(store, program_ref, trusts=trusts)
     reading = read_multi_region_program(store, result_ref, trusts=trusts)
 

@@ -6,6 +6,7 @@ import json
 import sys
 from importlib import import_module
 from pathlib import Path
+from types import FunctionType, ModuleType
 from typing import Any
 
 import pytest
@@ -151,3 +152,59 @@ def test_depth_n_imports_first(pytestconfig: pytest.Config) -> None:
     from polisyos.runtime.quality import confidence_ledger as ledger
 
     _assert_observation_and_verification_identity(ledger, pytestconfig, restart=True)
+
+
+@pytest.mark.parametrize("replacement", ["serializer", "package"])
+def test_retained_serializer_replacement_is_refused(
+    monkeypatch: pytest.MonkeyPatch, replacement: str
+) -> None:
+    """Run one replacement per host because a detected change can poison the capture."""
+    _assert_locked_local_host()
+    from polisyos.common import canonical_profile, serialization
+    from polisyos.runtime.quality import confidence_ledger as ledger
+
+    sys.modules["_polisyos_early_host"].handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    closure = []
+    for module in (canonical_profile, serialization):
+        assert module.__file__ is not None
+        closure.append((module.__name__, Path(module.__file__).relative_to(root).as_posix()))
+
+    def project() -> str:
+        projection, _ = ledger._source_facade_runtime_projection(
+            root, tuple(closure), n5_recorded_optional_imports=observed
+        )
+        return projection
+
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        assert any(
+            row["facade"] == row["provider"] == serialization.__name__
+            and row["attribute"] == "fast_json_dumps_bytes"
+            and row["selected"] == "true"
+            for row in json.loads(project())["bindings"]
+        )
+        with monkeypatch.context() as mutation:
+            if replacement == "serializer":
+                actual = serialization.fast_json_dumps_bytes
+                other = FunctionType(
+                    actual.__code__, actual.__globals__, argdefs=actual.__defaults__
+                )
+                other.__kwdefaults__ = actual.__kwdefaults__
+                assert other({"value": 11}) == actual({"value": 11})
+                mutation.setattr(serialization, "fast_json_dumps_bytes", other)
+            else:
+                other_module = ModuleType(serialization.__name__)
+                vars(other_module).update(vars(serialization))
+                mutation.setitem(sys.modules, serialization.__name__, other_module)
+            with pytest.raises(
+                ledger.ConfidenceLedgerError, match="canonical_loaded_runtime_mismatch"
+            ):
+                project()
+        if replacement == "serializer":
+            assert observed.capture.failure_reason == "retained_export_changed"
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)

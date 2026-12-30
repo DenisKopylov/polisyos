@@ -1064,7 +1064,7 @@ def test_engine_owned_positive_report_is_blocked_and_clean_hypothesis_remains_cu
                 "fairness_intersection_requirements": [],
                 "phase5_judge_input_bundle": _phase5_judge_inputs(
                     store, run_id, tmp_path / run_id, monkeypatch
-                )
+                ),
             },
             policy_request_ref=frame_ref,
             policy_option_set_ref=option_ref,

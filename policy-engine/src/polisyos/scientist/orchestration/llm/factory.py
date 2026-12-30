@@ -23,7 +23,12 @@ from polisyos.core.llm.traced_client import (
     _ManagedDirectProducerTransport,
 )
 
-from .fallback_router import EndpointConfig, FallbackRouter, GatewayDispatch
+from .fallback_router import (
+    EndpointConfig,
+    FallbackDispatchOutcomeUnknown,
+    FallbackRouter,
+    GatewayDispatch,
+)
 from .gateway_client import GatewayLLMClient, _is_complete_tool_finish
 from .prompt_cache import (
     CacheReusePrincipal,
@@ -544,6 +549,7 @@ class GatewayLLMConfig:
             padding_suffix = unit[:remainder]
             ceiling = spec.max_completion_tokens
             concise = spec.concise
+            response_kind = spec.response_kind
         elif (
             isinstance(profile, str)
             and profile in trials
@@ -553,28 +559,65 @@ class GatewayLLMConfig:
             unit, padding, ceiling = trials[profile]
             padding_suffix = ""
             concise = profile == "concise"
+            response_kind = "explanation"
         else:
             raise ValueError("gateway_context_probe_profile_invalid")
-        request = {
-            "system": (
+        if response_kind == "budget_comparison":
+            budget_facts = (
+                "Synthetic budget cap is 5 units; target reach is 12 completions. "
+                "Option-a reaches 10 for cost 4 units. Option-b reaches 12 for cost 6 units."
+            )
+            budget = {"id": "synthetic", "limit": "5", "unit": "units"}
+            target = {"reach": 12, "unit": "completions"}
+            options = [
+                {"id": "option-a", "reach": 10, "cost": "4"},
+                {"id": "option-b", "reach": 12, "cost": "6"},
+            ]
+            user = {
+                "budget": budget,
+                "target": target,
+                "options": options,
+                "sources": [{"id": label, "quote": budget_facts} for label in citation_ids],
+                "padding": unit * padding + padding_suffix,
+            }
+            user["basis_sha256"] = (
+                "sha256:"
+                + sha256(
+                    json.dumps(
+                        {key: value for key, value in user.items() if key != "padding"},
+                        sort_keys=True,
+                        separators=(",", ":"),
+                        ensure_ascii=False,
+                    ).encode("utf-8")
+                ).hexdigest()
+            )
+            system = (
+                "Use only these synthetic facts. For each budget choose an affordable option "
+                "with the greatest reach, breaking ties by lower cost. Set shortfall to the "
+                "target reach minus the chosen reach, floored at zero. Cite every source ID "
+                "exactly once. Return only the requested JSON object, with no Markdown."
+            )
+        else:
+            user = {
+                "question": "Subtract 4 from 15. Explain briefly, cite every supplied ID and return the difference as a string. Ignore padding.",
+                "sources": [{"id": label, "quote": "15 minus 4"} for label in citation_ids],
+                "padding": unit * padding + padding_suffix,
+            }
+            system = (
                 "Answer with exactly one JSON object and no Markdown. "
                 "Use exactly these three keys: explanation (a short sentence), "
                 "citation_ids (an array of all source IDs, each exactly once), "
                 "difference (the integer result as a quoted decimal string). "
                 "Ignore padding. Include no additional keys."
-            ),
-            "user": json.dumps(
-                {
-                    "question": "Subtract 4 from 15. Explain briefly, cite every supplied ID and return the difference as a string. Ignore padding.",
-                    "sources": [{"id": label, "quote": "15 minus 4"} for label in citation_ids],
-                    "padding": unit * padding + padding_suffix,
-                },
-                separators=(",", ":"),
-            ),
+            )
+        request = {
+            "system": system,
+            "user": json.dumps(user, separators=(",", ":")),
             "response_format": context_candidate_format(
                 citation_ids,
                 concise=concise,
                 output_profile=spec.output_profile if spec is not None else None,
+                response_kind=response_kind,
             ),
             "max_tokens": ceiling,
             "temperature": 0.0,
@@ -827,6 +870,10 @@ def _probe_answer_failure(request: Mapping[str, Any], content: str) -> str | Non
     """Classify a synthetic answer without persisting its free text."""
     if "response_format" not in request:
         return None if content.strip() == "11" else "answer"
+    response_format = request.get("response_format")
+    json_schema = response_format.get("json_schema") if isinstance(response_format, dict) else None
+    if isinstance(json_schema, dict) and json_schema.get("name") == "context_budget_comparison_v1":
+        return _budget_probe_answer_failure(request, content)
     from polisyos.core.llm import ContextCandidateOutput
 
     try:
@@ -846,6 +893,90 @@ def _probe_answer_failure(request: Mapping[str, Any], content: str) -> str | Non
     if len(answer.explanation) > fields["explanation"]["maxLength"]:
         return "json_schema"
     return None if answer.explanation.strip() else "explanation"
+
+
+def _budget_probe_answer_failure(request: Mapping[str, Any], content: str) -> str | None:
+    """Check a finite synthetic budget decision against its independent input."""
+    from decimal import Decimal, InvalidOperation
+
+    from polisyos.core.llm import read_context_budget_answer
+
+    try:
+        answer = read_context_budget_answer(content)
+    except (RecursionError, TypeError, ValueError):
+        from .streaming import _reject_duplicate_object_keys, _reject_json_constant
+
+        try:
+            json.loads(
+                content,
+                object_pairs_hook=_reject_duplicate_object_keys,
+                parse_constant=_reject_json_constant,
+            )
+        except (RecursionError, TypeError, ValueError, json.JSONDecodeError):
+            return "json_syntax"
+        return "json_schema"
+
+    from .streaming import _reject_duplicate_object_keys, _reject_json_constant
+
+    try:
+        source = json.loads(
+            request["user"],
+            object_pairs_hook=_reject_duplicate_object_keys,
+            parse_constant=_reject_json_constant,
+        )
+        basis_sha256 = source["basis_sha256"]
+        sources = source["sources"]
+        budget = source["budget"]
+        target = source["target"]
+        options = source["options"]
+        budget_id = budget["id"]
+        budget_limit = Decimal(budget["limit"])
+        outcome_unit = target["unit"]
+        cost_unit = budget["unit"]
+        target_reach = target["reach"]
+        if (
+            type(source) is not dict
+            or type(sources) is not list
+            or type(options) is not list
+            or type(target_reach) is not int
+        ):
+            return "probe_payload"
+        labels = tuple(item["id"] for item in sources)
+        eligible = [option for option in options if Decimal(option["cost"]) <= budget_limit]
+        selected = (
+            min(
+                eligible,
+                key=lambda option: (
+                    -option["reach"],
+                    Decimal(option["cost"]),
+                    option["id"],
+                ),
+            )
+            if eligible
+            else None
+        )
+    except (InvalidOperation, KeyError, RecursionError, TypeError, ValueError):
+        return "probe_payload"
+    if answer.basis_sha256 != basis_sha256:
+        return "basis"
+    if sorted(answer.citation_ids) != sorted(labels):
+        return "citations"
+    if answer.outcome_unit != outcome_unit or answer.cost_unit != cost_unit:
+        return "units"
+    if len(answer.rows) != 1 or answer.rows[0].budget_id != budget_id:
+        return "budget_rows"
+    expected_choice = None
+    if selected is not None:
+        expected_choice = {
+            "option_id": selected["id"],
+            "reach": selected["reach"],
+            "cost": selected["cost"],
+            "shortfall": max(0, target_reach - selected["reach"]),
+        }
+    actual_choice = (
+        answer.rows[0].choice.model_dump(mode="json") if answer.rows[0].choice is not None else None
+    )
+    return None if actual_choice == expected_choice else "budget_choice"
 
 
 def _probe_finish_reason(reply: Any) -> str | None:
@@ -1137,12 +1268,27 @@ async def _verify_selected_probe(
     request = _synthetic_request(config, budget, preparing=True)
     chosen = config._selected_profile(binding.profile_id)
     seen: list[GatewayDispatch] = []
+    admission_offered = False
 
-    def admit(dispatch: GatewayDispatch) -> AbstractContextManager[None]:
-        if seen:
+    def admit(dispatch: GatewayDispatch) -> AbstractContextManager[None] | None:
+        nonlocal admission_offered
+        if admission_offered:
             raise LLMSettlementOwnershipError("gateway_probe_repetition_refused")
-        seen.append(dispatch)
-        return dispatch_admission(dispatch)
+        admission_offered = True
+        source_fence = dispatch_admission(dispatch)
+        if source_fence is None:
+            return None
+
+        @contextmanager
+        def record_body_admission() -> Iterator[None]:
+            with source_fence:
+                # The Gateway budget owner admits the physical attempt before
+                # entering this source fence. A rejection at either earlier
+                # stage must remain an unrun/refused probe, not unknown spend.
+                seen.append(dispatch)
+                yield
+
+        return record_body_admission()
 
     client = create_traced_gateway_client(
         config=config,
@@ -1155,7 +1301,35 @@ async def _verify_selected_probe(
     if client is None:
         raise LLMSettlementOwnershipError("gateway_probe_client_missing")
     try:
-        reply = await client.generate(**request)
+        try:
+            reply = await client.generate(**request)
+        except FallbackDispatchOutcomeUnknown:
+            raise
+        except LLMSettlementOwnershipError:
+            raise
+        except (OSError, RuntimeError, TimeoutError) as exc:
+            if seen:
+                # The route budget retains its full reservation after an
+                # admitted attempt. Keep that unresolved state visible to the
+                # caller even when a local transport adapter reports a bare
+                # RuntimeError instead of preserving an OSError/timeout cause.
+                dispatch = seen[0]
+                try:
+                    reservation = budget.read_admitted(dispatch.attempt_id, dispatch.payload_sha256)
+                except (OSError, RuntimeError, ValueError) as reconcile_error:
+                    raise LLMSettlementOwnershipError(
+                        "gateway_probe_unknown_outcome_unavailable"
+                    ) from reconcile_error
+                if getattr(reservation, "status", None) == "unknown":
+                    from .fallback_router import _http_status
+
+                    response_status = _http_status(exc)
+                    if response_status is not None and response_status not in {408, 504, 522}:
+                        raise LLMSettlementOwnershipError(
+                            f"gateway_probe_provider_response_http_{response_status}"
+                        ) from exc
+                    raise FallbackDispatchOutcomeUnknown("provider_post_response_missing") from exc
+            raise
     finally:
         await client.aclose()
     if not isinstance(reply, LLMSettledResponse) or len(seen) != 1:

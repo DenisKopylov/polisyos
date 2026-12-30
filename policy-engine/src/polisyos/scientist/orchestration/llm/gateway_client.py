@@ -1003,6 +1003,10 @@ class GatewayLLMClient:
                         decoded["_gateway_response_headers"] = response_headers
                         return decoded
                     return {}
+            except LLMSettlementOwnershipError:
+                # A bound request may refuse before the body is constructed.
+                # Keep that typed admission decision out of transport retries.
+                raise
             except _HTTPError as exc:
                 last_error = exc
                 if not _is_retryable_status(exc.status, exc.error_code):

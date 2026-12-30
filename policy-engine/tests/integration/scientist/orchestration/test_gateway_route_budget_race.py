@@ -31,6 +31,8 @@ if TYPE_CHECKING:
 
 _ACCOUNT = "shared-training-account"
 _TOOL_ACCOUNT = "isolated-tool-probe-account"
+_LOST_TOOL_ACCOUNT = "isolated-tool-lost-response-account"
+_RATE_LIMIT_TOOL_ACCOUNT = "isolated-tool-rate-limit-account"
 _MODEL = "local-contract-meter-v32"
 _SOURCE = "Controlled payload for the primary recipient only."
 _SCALE = Decimal(1_000_000)
@@ -95,6 +97,13 @@ def _serve_metered_model(root: Path) -> None:
             )
             assert request["model"] == _MODEL
             tool_probe = request.get("tools") is not None
+            response_format = request.get("response_format")
+            schema = (
+                response_format.get("json_schema") if isinstance(response_format, dict) else None
+            )
+            budget_probe = (
+                isinstance(schema, dict) and schema.get("name") == "context_budget_comparison_v1"
+            )
             if tool_probe:
                 assert request["tools"] == _tool_probe_tools()
                 assert request["tool_choice"] == {
@@ -108,6 +117,10 @@ def _serve_metered_model(root: Path) -> None:
                 assert request["messages"][-1]["content"] == "Call the synthetic probe tool now."
                 left, right, result = 3, 4, 7
                 _source = ""
+            elif budget_probe:
+                case = json.loads(request["messages"][-1]["content"])
+                left, right, result = 10, 4, 6
+                _source = case["padding"]
             else:
                 formula, _source = request["messages"][-1]["content"].splitlines()
                 left, right = map(int, formula.split(" minus "))
@@ -119,7 +132,14 @@ def _serve_metered_model(root: Path) -> None:
                 time.sleep(0.02)
 
             units = len(str(left)) + len(str(right))
-            prompt_units = units + _source.split().count("pad")
+            if tool_probe:
+                from polisyos.scientist.orchestration.llm.token_estimator import (
+                    estimate_scoped_prompt_tokens,
+                )
+
+                prompt_units = estimate_scoped_prompt_tokens(request)
+            else:
+                prompt_units = units + _source.split().count("pad")
             rate_micros = 2_500
             charged_micros = units * rate_micros
             provider_id = f"local-physical-{attempt}"
@@ -164,7 +184,7 @@ def _serve_metered_model(root: Path) -> None:
                     tool_arguments = {"value": "7"}
                 if mode == "bad-finish":
                     finish_reason = "stop"
-                message["tool_calls"] = [
+                tool_calls = [
                     {
                         "id": "call_probe_01",
                         "type": "function",
@@ -174,6 +194,52 @@ def _serve_metered_model(root: Path) -> None:
                         },
                     }
                 ]
+                if mode == "duplicate-tool":
+                    tool_calls.append(dict(tool_calls[0]))
+                message["tool_calls"] = tool_calls
+            elif budget_probe:
+                case = json.loads(request["messages"][-1]["content"])
+                cap = Decimal(case["budget"]["limit"])
+                eligible = [option for option in case["options"] if Decimal(option["cost"]) <= cap]
+                choice = (
+                    min(
+                        eligible,
+                        key=lambda option: (
+                            -option["reach"],
+                            Decimal(option["cost"]),
+                            option["id"],
+                        ),
+                    )
+                    if eligible
+                    else None
+                )
+                message["content"] = json.dumps(
+                    {
+                        "basis_sha256": case["basis_sha256"],
+                        "citation_ids": [source["id"] for source in case["sources"]],
+                        "outcome_unit": case["target"]["unit"],
+                        "cost_unit": case["budget"]["unit"],
+                        "rows": [
+                            {
+                                "budget_id": case["budget"]["id"],
+                                "choice": (
+                                    {
+                                        "option_id": choice["id"],
+                                        "reach": choice["reach"],
+                                        "cost": choice["cost"],
+                                        "shortfall": max(
+                                            0,
+                                            case["target"]["reach"] - choice["reach"],
+                                        ),
+                                    }
+                                    if choice is not None
+                                    else None
+                                ),
+                            }
+                        ],
+                    },
+                    separators=(",", ":"),
+                )
             if mode == "empty":
                 message["content"] = "   "
             if mode == "truncated":
@@ -1135,9 +1201,14 @@ async def test_selected_tool_probe_uses_independent_bounded_budget(
         ledger.load_or_bootstrap(
             BudgetState(
                 limits={
-                    _TOOL_ACCOUNT: BudgetLimit(
-                        key=_TOOL_ACCOUNT,
-                        max_usd=Decimal("0.020"),
+                    key: BudgetLimit(
+                        key=key,
+                        max_usd=(Decimal("0.030") if key == _TOOL_ACCOUNT else Decimal("0.020")),
+                    )
+                    for key in (
+                        _TOOL_ACCOUNT,
+                        _LOST_TOOL_ACCOUNT,
+                        _RATE_LIMIT_TOOL_ACCOUNT,
                     )
                 }
             )
@@ -1191,6 +1262,128 @@ async def test_selected_tool_probe_uses_independent_bounded_budget(
             approved.append(dispatch)
             return nullcontext()
 
+        lost_binding = binding.model_copy(
+            update={
+                "operation_id": "tool-probe-lost-response",
+                "spend_identity": _LOST_TOOL_ACCOUNT,
+            }
+        )
+        lost_budget = replace(
+            budget,
+            budget_key=_LOST_TOOL_ACCOUNT,
+            operation_binding=lost_binding,
+        )
+        rate_limit_binding = binding.model_copy(
+            update={
+                "operation_id": "tool-probe-rate-limit",
+                "spend_identity": _RATE_LIMIT_TOOL_ACCOUNT,
+            }
+        )
+        rate_limit_budget = replace(
+            budget,
+            budget_key=_RATE_LIMIT_TOOL_ACCOUNT,
+            operation_binding=rate_limit_binding,
+        )
+
+        from polisyos.scientist.orchestration.llm.fallback_router import (
+            FallbackDispatchOutcomeUnknown,
+        )
+        from polisyos.scientist.orchestration.llm.gateway_client import GatewayLLMClient
+
+        original_post_json = GatewayLLMClient._post_json
+
+        async def lose_local_response(_client, **kwargs):
+            before_dispatch = kwargs.get("_before_dispatch")
+            assert before_dispatch is not None
+            fence = before_dispatch()
+            if fence is not None:
+                with fence:
+                    pass
+            raise RuntimeError("local_fixture_response_lost")
+
+        original_budget_admit = GatewayRouteBudget.admit
+
+        def refuse_budget_admission(_budget, _dispatch):
+            raise RuntimeError("local_fixture_budget_admission_refused")
+
+        reservation_ids_before_refusal = set(ledger.snapshot().compute_reservations)
+        monkeypatch.setattr(GatewayRouteBudget, "admit", refuse_budget_admission)
+        with pytest.raises(RuntimeError) as refused:
+            await verify_selected_tool(
+                config=config,
+                budget=budget,
+                dispatch_admission=admit_tool_probe,
+            )
+        assert not isinstance(refused.value, FallbackDispatchOutcomeUnknown)
+        assert set(ledger.snapshot().compute_reservations) == reservation_ids_before_refusal
+        monkeypatch.setattr(GatewayRouteBudget, "admit", original_budget_admit)
+        approved.clear()
+
+        lost_attempts: list[GatewayDispatch] = []
+
+        def admit_lost_probe(dispatch: GatewayDispatch) -> AbstractContextManager[None]:
+            assert dispatch.operation_binding == lost_binding
+            lost_attempts.append(dispatch)
+            return nullcontext()
+
+        monkeypatch.setattr(GatewayLLMClient, "_post_json", lose_local_response)
+        with pytest.raises(FallbackDispatchOutcomeUnknown) as unknown:
+            await verify_selected_tool(
+                config=config,
+                budget=lost_budget,
+                dispatch_admission=admit_lost_probe,
+            )
+        assert unknown.value.status == "unknown"
+        [lost_dispatch] = lost_attempts
+        unresolved = lost_budget.read_admitted(
+            lost_dispatch.attempt_id,
+            lost_dispatch.payload_sha256,
+        )
+        assert unresolved.status == "unknown"
+        assert unresolved.reserved_amount == tariff.max_charge_usd
+        assert ledger.snapshot().state.reserved[_LOST_TOOL_ACCOUNT] == tariff.max_charge_usd
+
+        from polisyos.scientist.orchestration.llm.gateway_client import _HTTPError
+
+        async def known_429_response(_client, **kwargs):
+            before_dispatch = kwargs.get("_before_dispatch")
+            assert before_dispatch is not None
+            fence = before_dispatch()
+            if fence is not None:
+                with fence:
+                    pass
+            raise RuntimeError("local_fixture_http_response") from _HTTPError(
+                "local fixture rate limit", 429, retry_after_s=0
+            )
+
+        rate_limit_attempts: list[GatewayDispatch] = []
+
+        def admit_rate_limited_probe(dispatch: GatewayDispatch) -> AbstractContextManager[None]:
+            assert dispatch.operation_binding == rate_limit_binding
+            rate_limit_attempts.append(dispatch)
+            return nullcontext()
+
+        monkeypatch.setattr(GatewayLLMClient, "_post_json", known_429_response)
+        with pytest.raises(
+            LLMSettlementOwnershipError,
+            match="gateway_probe_provider_response_http_429",
+        ) as rate_limited:
+            await verify_selected_tool(
+                config=config,
+                budget=rate_limit_budget,
+                dispatch_admission=admit_rate_limited_probe,
+            )
+        assert not isinstance(rate_limited.value, FallbackDispatchOutcomeUnknown)
+        [rate_limit_dispatch] = rate_limit_attempts
+        rate_limit_record = rate_limit_budget.read_admitted(
+            rate_limit_dispatch.attempt_id,
+            rate_limit_dispatch.payload_sha256,
+        )
+        assert rate_limit_record.status == "unknown"
+        assert rate_limit_record.reserved_amount == tariff.max_charge_usd
+        assert ledger.snapshot().state.reserved[_RATE_LIMIT_TOOL_ACCOUNT] == tariff.max_charge_usd
+        monkeypatch.setattr(GatewayLLMClient, "_post_json", original_post_json)
+
         measured = await verify_selected_tool(
             config=config,
             budget=budget,
@@ -1219,6 +1412,247 @@ async def test_selected_tool_probe_uses_independent_bounded_budget(
         assert proof is not None and proof.verified_capabilities == ["chat", "tool_calling"]
         assert proof.successful_probe_observations[1].tools_sha256 == dispatch.tools_sha256
         assert budget.reconcile_capability_observation(proof)
+
+        from polisyos.scientist.orchestration.llm.factory import _require_operation_dispatch
+        from polisyos.scientist.orchestration.llm.prepared_request import freeze_wire_object
+
+        consumer_request = {**synthetic, "max_tokens": 1}
+
+        def consumer_dispatch(
+            request: dict[str, object],
+        ) -> tuple[LLMProducerOperationBinding, GatewayDispatch]:
+            wire = config._completion_bytes(_MODEL, request)
+            request_json = json.dumps(request, ensure_ascii=False, sort_keys=True)
+            binding_for_request = binding.model_copy(
+                update={
+                    "operation_ref": _operation_ref(
+                        cas,
+                        "test.policy_operation",
+                        "selected-tool-consumer",
+                    ),
+                    "input_refs": (_operation_ref(cas, "test.consumer_input", request_json),),
+                    "input_sha256": "sha256:" + sha256(wire).hexdigest(),
+                    "result_schema_ref": _operation_ref(
+                        cas,
+                        "test.consumer_schema",
+                        json.dumps(
+                            {
+                                "tools": request["tools"],
+                                "tool_choice": request.get("tool_choice"),
+                            },
+                            ensure_ascii=False,
+                            sort_keys=True,
+                        ),
+                    ),
+                    "consumer_ref": _operation_ref(cas, "test.consumer", "selected-tool-consumer"),
+                    "permission_ref": _operation_ref(
+                        cas, "test.permission", "selected-tool-consumer-local"
+                    ),
+                    "operation_id": "selected-tool-consumer",
+                    "spend_identity": "policy-case-budget",
+                }
+            )
+            tools_sha256 = sha256(
+                freeze_wire_object(
+                    {"tools": request["tools"], "tool_choice": request.get("tool_choice")}
+                )
+            ).hexdigest()
+            return binding_for_request, GatewayDispatch(
+                url=url,
+                provider="primary",
+                model=_MODEL,
+                primary=True,
+                timeout_s=4,
+                requires_tools=True,
+                requires_response_format=False,
+                attempt_id="f" * 32,
+                payload_sha256=sha256(wire).hexdigest(),
+                request_size_bytes=len(wire),
+                max_completion_tokens=request["max_tokens"],
+                operation_binding=binding_for_request,
+                estimated_prompt_tokens=proof.largest_successful_context_tokens - 1,
+                tools_sha256=tools_sha256,
+            )
+
+        consumer_binding, selected_dispatch = consumer_dispatch(consumer_request)
+        consumer_budget = replace(
+            budget,
+            operation_binding=consumer_binding,
+        )
+        _require_operation_dispatch(config, consumer_binding, selected_dispatch, consumer_budget)
+        for changed_request in (
+            {
+                **consumer_request,
+                "tool_choice": "auto",
+            },
+            {
+                **consumer_request,
+                "tools": [
+                    {
+                        **consumer_request["tools"][0],
+                        "function": {
+                            **consumer_request["tools"][0]["function"],
+                            "name": "different_tool",
+                        },
+                    }
+                ],
+            },
+        ):
+            changed_binding, changed_dispatch = consumer_dispatch(changed_request)
+            with pytest.raises(
+                LLMSettlementOwnershipError,
+                match="gateway_operation_capability_unverified",
+            ):
+                _require_operation_dispatch(
+                    config,
+                    changed_binding,
+                    changed_dispatch,
+                    replace(consumer_budget, operation_binding=changed_binding),
+                )
+        wrong_request = {**consumer_request, "user": "a different bound request"}
+        _wrong_binding, wrong_dispatch = consumer_dispatch(wrong_request)
+        with pytest.raises(
+            LLMSettlementOwnershipError, match="gateway_operation_dispatch_mismatch"
+        ):
+            _require_operation_dispatch(config, consumer_binding, wrong_dispatch, consumer_budget)
+        other_operation_binding = consumer_binding.model_copy(
+            update={"operation_id": "another-operation"}
+        )
+        with pytest.raises(
+            LLMSettlementOwnershipError, match="gateway_operation_dispatch_mismatch"
+        ):
+            _require_operation_dispatch(
+                config,
+                consumer_binding,
+                replace(selected_dispatch, operation_binding=other_operation_binding),
+                consumer_budget,
+            )
+
+        from polisyos.scientist.orchestration.llm.factory import create_traced_gateway_client
+
+        actual_consumer_budget = replace(
+            consumer_budget,
+            operation_binding=consumer_binding.model_copy(update={"spend_identity": _TOOL_ACCOUNT}),
+        )
+        actual_consumer_binding = actual_consumer_budget.operation_binding
+        assert actual_consumer_binding is not None
+        actual_consumer_dispatches: list[GatewayDispatch] = []
+
+        def admit_actual_consumer(dispatch: GatewayDispatch) -> AbstractContextManager[None]:
+            assert dispatch.operation_binding == actual_consumer_binding
+            actual_consumer_dispatches.append(dispatch)
+            return nullcontext()
+
+        actual_consumer = create_traced_gateway_client(
+            model_name=_MODEL,
+            config=config,
+            dispatch_admission=admit_actual_consumer,
+            allow_simulation=False,
+            route_budgets={url: actual_consumer_budget},
+            producer_operation_binding=actual_consumer_binding,
+        )
+        assert actual_consumer is not None
+        received_before_consumer = len(list((root / "received").glob("*.json")))
+        try:
+            consumer_reply = await actual_consumer.generate(**consumer_request)
+        finally:
+            await actual_consumer.aclose()
+        [actual_dispatch] = actual_consumer_dispatches
+        assert consumer_reply.tool_calls is not None
+        assert consumer_reply.tool_calls[0].name == _TOOL_PROBE_NAME
+        assert consumer_reply.tool_calls[0].arguments == _TOOL_PROBE_ARGUMENTS
+        received_after_consumer = len(list((root / "received").glob("*.json")))
+        assert received_after_consumer == received_before_consumer + 1
+        actual_record = actual_consumer_budget.read_admitted(
+            actual_dispatch.attempt_id,
+            actual_dispatch.payload_sha256,
+        )
+        assert actual_record.status == "reserved"
+        assert actual_record.reserved_amount == tariff.max_charge_usd
+        actual_consumer_budget.settle(
+            SignedGatewayProviderReceipt.model_validate_json(
+                (root / "receipts" / f"{actual_dispatch.attempt_id}.json").read_bytes()
+            )
+        )
+        assert ledger.snapshot().state.reserved[_TOOL_ACCOUNT] == tariff.max_charge_usd
+
+        async def refuse_unqualified_consumer(
+            request: dict[str, object], operation_id: str
+        ) -> None:
+            wire = config._completion_bytes(_MODEL, request)
+            unqualified_binding = actual_consumer_binding.model_copy(
+                update={
+                    "operation_ref": _operation_ref(cas, "test.policy_operation", operation_id),
+                    "input_refs": (
+                        _operation_ref(
+                            cas,
+                            "test.consumer_input",
+                            json.dumps(request, ensure_ascii=False, sort_keys=True),
+                        ),
+                    ),
+                    "input_sha256": "sha256:" + sha256(wire).hexdigest(),
+                    "result_schema_ref": _operation_ref(
+                        cas,
+                        "test.consumer_schema",
+                        json.dumps(
+                            {
+                                "tools": request["tools"],
+                                "tool_choice": request.get("tool_choice"),
+                            },
+                            ensure_ascii=False,
+                            sort_keys=True,
+                        ),
+                    ),
+                    "operation_id": operation_id,
+                }
+            )
+            unqualified_budget = replace(
+                actual_consumer_budget,
+                operation_binding=unqualified_binding,
+            )
+            unqualified_client = create_traced_gateway_client(
+                model_name=_MODEL,
+                config=config,
+                dispatch_admission=lambda _dispatch: nullcontext(),
+                allow_simulation=False,
+                route_budgets={url: unqualified_budget},
+                producer_operation_binding=unqualified_binding,
+            )
+            assert unqualified_client is not None
+            before = len(list((root / "received").glob("*.json")))
+            before_reservations = set(ledger.snapshot().compute_reservations)
+            try:
+                with pytest.raises(
+                    LLMSettlementOwnershipError,
+                    match="gateway_operation_capability_unverified",
+                ):
+                    await unqualified_client.generate(**request)
+            finally:
+                await unqualified_client.aclose()
+            assert len(list((root / "received").glob("*.json"))) == before
+            assert set(ledger.snapshot().compute_reservations) == before_reservations
+
+        await refuse_unqualified_consumer(
+            {**consumer_request, "tool_choice": "auto"},
+            "selected-tool-consumer-auto",
+        )
+        different_tool_request = {
+            **consumer_request,
+            "tools": [
+                {
+                    **consumer_request["tools"][0],
+                    "function": {
+                        **consumer_request["tools"][0]["function"],
+                        "name": "different_tool",
+                    },
+                }
+            ],
+        }
+        await refuse_unqualified_consumer(
+            different_tool_request,
+            "selected-tool-consumer-different-tool",
+        )
+
         # Even another valid identifier changes what the provider returned.
         # A pinned content-only event cannot establish a structured action.
         [original_call] = measured.tool_calls
@@ -1228,6 +1662,7 @@ async def test_selected_tool_probe_uses_independent_bounded_budget(
             replace(measured.response, tool_calls=[replace(original_call, id="other-call")]),
             replace(measured.response, tool_calls=[replace(original_call, name="other")]),
             replace(measured.response, tool_calls=[replace(original_call, arguments={"value": 8})]),
+            replace(measured.response, tool_calls=[original_call, original_call]),
             replace(measured.response, tool_calls=[]),
             replace(measured.response, raw={"choices": [{"finish_reason": "stop"}]}),
         ):
@@ -1269,7 +1704,7 @@ async def test_selected_tool_probe_uses_independent_bounded_budget(
             )
 
         assert current_tool_capability()
-        for mode in ("wrong-tool", "wrong-arguments", "bad-finish"):
+        for mode in ("wrong-tool", "wrong-arguments", "bad-finish", "duplicate-tool"):
             (root / "response-mode").write_text(mode)
             wrong_binding = binding.model_copy(update={"operation_id": f"tool-probe-{mode}"})
             wrong_budget = replace(budget, operation_binding=wrong_binding)
@@ -1284,7 +1719,13 @@ async def test_selected_tool_probe_uses_independent_bounded_budget(
                 log.append(selected_dispatch)
                 return nullcontext()
 
-            reason = "finish" if mode == "bad-finish" else "call"
+            reason = (
+                "finish"
+                if mode == "bad-finish"
+                else "count"
+                if mode == "duplicate-tool"
+                else "call"
+            )
             with pytest.raises(
                 LLMSettlementOwnershipError, match=f"probe_response_unverified_{reason}$"
             ):
@@ -1321,9 +1762,180 @@ async def test_selected_tool_probe_uses_independent_bounded_budget(
             )
 
         snapshot = FileBudgetLedger(tmp_path / "tool-budget.json").snapshot()
-        assert snapshot.state.spent[_TOOL_ACCOUNT] == Decimal("0.020")
+        assert snapshot.state.spent[_TOOL_ACCOUNT] == Decimal("0.030")
         assert snapshot.state.reserved[_TOOL_ACCOUNT] == 0
-        assert len(snapshot.compute_reservations) == 4
+        assert snapshot.state.reserved[_LOST_TOOL_ACCOUNT] == Decimal("0.005")
+        assert snapshot.state.reserved[_RATE_LIMIT_TOOL_ACCOUNT] == Decimal("0.005")
+        assert len(snapshot.compute_reservations) == 8
+    finally:
+        (root / "stop").touch()
+        worker.join(timeout=5)
+        if worker.is_alive():
+            worker.kill()
+            worker.join(timeout=5)
+    assert worker.exitcode == 0
+
+
+@pytest.mark.asyncio
+async def test_budget_comparison_schema_probe_roundtrips_bound_profile_and_answer(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify the new finite response through the selected local provider route."""
+    from polisyos.core.artifacts import (
+        ArtifactGovernanceInfo,
+        FileSystemCAS,
+        PutOptions,
+        SchemaInfo,
+    )
+    from polisyos.core.contracts import SelectedArtifactRef
+    from polisyos.core.llm import ContextProbeProfile, LLMProducerOperationBinding
+    from polisyos.scientist.orchestration.engine import BudgetLimit, BudgetState, FileBudgetLedger
+    from polisyos.scientist.orchestration.llm.dispatch_budget import (
+        GatewayRouteBudget,
+        SignedGatewayProviderReceipt,
+    )
+    from polisyos.scientist.orchestration.llm.factory import (
+        GatewayLLMConfig,
+        _probe_answer_failure,
+        verify_selected_chat,
+    )
+    from polisyos.scientist.orchestration.llm.fallback_router import GatewayDispatch
+    from polisyos.scientist.orchestration.llm.prepared_request import freeze_wire_object
+    from polisyos.scientist.orchestration.llm.profiles import ModelProfile, ModelProfileRegistry
+    from polisyos.scientist.orchestration.llm.provider_verification import (
+        load_provider_verification,
+    )
+
+    root = tmp_path / "budget-context-provider"
+    root.mkdir()
+    (root / "release-success").touch()
+    worker = multiprocessing.get_context("spawn").Process(target=_serve_metered_model, args=(root,))
+    worker.start()
+    try:
+        endpoints = json.loads(await _read_when_present(root / "ready.json", timeout=45))
+        url = endpoints["primary"]["url"]
+        registry = ModelProfileRegistry()
+        monkeypatch.setattr(ModelProfileRegistry, "_instance", registry)
+        monkeypatch.setenv("POLISYOS_PROVIDER_VERIFICATION_DIR", str(tmp_path / "budget-proofs"))
+        registry.register(
+            ModelProfile(
+                profile_id="primary",
+                display_name="Local budget-probe model",
+                provider="primary",
+                model_id=_MODEL,
+                base_url=url,
+            )
+        )
+        config = GatewayLLMConfig(
+            base_url=url,
+            api_key="",
+            timeout_s=4,
+            max_retries=0,
+            default_provider="primary",
+            cache_maxsize=0,
+            profile_registry=registry,
+        )
+        profile_fingerprint, endpoint_fingerprint = config.profile_fingerprints("primary")
+        spec = ContextProbeProfile(
+            max_completion_tokens=128,
+            padding_bytes=12,
+            padding_pattern="words",
+            concise=False,
+            response_kind="budget_comparison",
+        )
+        labels = ("span-2", "span-11")
+        request = config.synthetic_context_probe(
+            labels,
+            profile="parametric",
+            spec=spec,
+            max_request_bytes=6_000,
+        )
+        cas = FileSystemCAS(tmp_path / "budget-context-cas")
+
+        def put(kind: str, value: object) -> SelectedArtifactRef:
+            ref = cas.put_json(
+                value,
+                PutOptions(
+                    kind=kind,
+                    media_type="application/json",
+                    schema=SchemaInfo(name=kind, version="1"),
+                    governance=ArtifactGovernanceInfo(classification="restricted"),
+                ),
+                return_selected_profile=True,
+            )
+            return SelectedArtifactRef.model_validate(ref, from_attributes=True)
+
+        account = "budget-context-schema-probe-account"
+        operation = put(
+            "scientist.gateway.schema_probe",
+            {"context_probe": spec.model_dump(mode="json")},
+        )
+        binding = LLMProducerOperationBinding(
+            operation_ref=operation,
+            input_refs=(put("test.synthetic_context_input", {"source_ids": labels}),),
+            input_sha256=config.completion_input_sha256(model_name=_MODEL, request=request),
+            result_schema_ref=put("test.synthetic_context_schema", request["response_format"]),
+            consumer_ref=put("test.synthetic_context_consumer", {"role": "probe"}),
+            permission_ref=put("test.synthetic_context_permission", {"purpose": "local_probe"}),
+            operation_id="context-budget-probe-v1",
+            profile_id="primary",
+            profile_fingerprint=profile_fingerprint,
+            endpoint_fingerprint=endpoint_fingerprint,
+            spend_identity=account,
+        )
+        ledger = FileBudgetLedger(tmp_path / "budget-context-ledger.json")
+        ledger.load_or_bootstrap(
+            BudgetState(limits={account: BudgetLimit(key=account, max_usd=Decimal("0.020"))})
+        )
+        tariff = _route_tariff("primary", endpoints["primary"]).model_copy(
+            update={
+                "max_charge_usd": Decimal("0.010"),
+                "max_request_bytes": 6_000,
+                "max_completion_tokens": spec.max_completion_tokens,
+                "response_format_allowed": True,
+            }
+        )
+        budget = GatewayRouteBudget(
+            ledger=ledger,
+            cas=cas,
+            tariff=tariff,
+            budget_key=account,
+            attempt_number=1,
+            operation_binding=binding,
+        )
+        admitted: list[GatewayDispatch] = []
+
+        def admit(dispatch: GatewayDispatch):
+            assert dispatch.operation_binding == binding
+            assert dispatch.requires_json_schema
+            assert (
+                dispatch.format_sha256
+                == sha256(freeze_wire_object(request["response_format"])).hexdigest()
+            )
+            admitted.append(dispatch)
+            return nullcontext()
+
+        reply = await verify_selected_chat(
+            config=config,
+            budget=budget,
+            dispatch_admission=admit,
+        )
+        [dispatch] = admitted
+        assert _probe_answer_failure(request, reply.content) is None
+        proof = load_provider_verification(
+            provider="primary",
+            model_id=_MODEL,
+            profile_id="primary",
+        )
+        assert proof is not None and proof.verified_capabilities == ["chat", "json_schema"]
+        assert proof.successful_probe_observations[1].format_sha256 == dispatch.format_sha256
+        assert budget.reconcile_capability_observation(proof)
+        budget.settle(
+            SignedGatewayProviderReceipt.model_validate_json(
+                (root / "receipts" / f"{dispatch.attempt_id}.json").read_bytes()
+            )
+        )
     finally:
         (root / "stop").touch()
         worker.join(timeout=5)

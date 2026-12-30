@@ -681,6 +681,8 @@ async def test_selected_tool_probe_failure_is_exact_recoverable_and_not_permissi
             if fence is not None:
                 with fence:
                     pass
+            if state["mode"] == "duplicate_dispatch":
+                self._dispatch_admission(dispatch)
             ack = LLMSettlementAck(
                 event_id=event.event_id,
                 payload_digest=event.payload_digest,
@@ -747,6 +749,24 @@ async def test_selected_tool_probe_failure_is_exact_recoverable_and_not_permissi
         )
 
     await run_probe()
+    assert capability_is_verified()
+
+    state["mode"] = "duplicate_dispatch"
+    before_duplicate = _load_provider_verification_history(
+        provider=provider,
+        model_id=model_id,
+        profile_id=profile.profile_id,
+        base_dir=tmp_path,
+    )
+    with pytest.raises(LLMSettlementOwnershipError, match="gateway_probe_repetition_refused"):
+        await run_probe()
+    after_duplicate = _load_provider_verification_history(
+        provider=provider,
+        model_id=model_id,
+        profile_id=profile.profile_id,
+        base_dir=tmp_path,
+    )
+    assert after_duplicate == before_duplicate
     assert capability_is_verified()
 
     state["mode"] = "bad_tool"
@@ -869,6 +889,100 @@ def test_context_probe_requires_typed_complete_answer_and_exact_labels(
 
     request = GatewayLLMConfig.synthetic_context_probe(("span-1", "span-2"))
     assert _probe_answer_failure(request, reply) == expected
+
+
+def test_budget_comparison_probe_scores_complete_decision_and_dynamic_citations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from polisyos.core.llm import ContextProbeProfile
+    from polisyos.scientist.orchestration.llm.factory import _probe_answer_failure
+
+    config = GatewayLLMConfig(base_url="https://example.invalid/v1", api_key="")
+    spec = ContextProbeProfile(
+        max_completion_tokens=128,
+        padding_bytes=12,
+        padding_pattern="words",
+        concise=False,
+        response_kind="budget_comparison",
+    )
+    labels = ("span-2", "span-11")
+    request = config.synthetic_context_probe(
+        labels,
+        profile="parametric",
+        spec=spec,
+        max_request_bytes=4096,
+    )
+    assert request["response_format"]["json_schema"]["name"] == "context_budget_comparison_v1"
+    request_basis = json.loads(request["user"])["basis_sha256"]
+    answer = {
+        "basis_sha256": request_basis,
+        "citation_ids": list(labels),
+        "outcome_unit": "completions",
+        "cost_unit": "units",
+        "rows": [
+            {
+                "budget_id": "synthetic",
+                "choice": {
+                    "option_id": "option-a",
+                    "reach": 10,
+                    "cost": "4",
+                    "shortfall": 2,
+                },
+            }
+        ],
+    }
+    content = json.dumps(answer, separators=(",", ":"))
+    assert _probe_answer_failure(request, content) is None
+
+    bad_choice = json.loads(content)
+    bad_choice["rows"][0]["choice"] = {
+        "option_id": "option-b",
+        "reach": 12,
+        "cost": "6",
+        "shortfall": 0,
+    }
+    assert _probe_answer_failure(request, json.dumps(bad_choice)) == "budget_choice"
+
+    bad_shortfall = json.loads(content)
+    bad_shortfall["rows"][0]["choice"]["shortfall"] = 0
+    assert _probe_answer_failure(request, json.dumps(bad_shortfall)) == "budget_choice"
+
+    bad_basis = json.loads(content)
+    bad_basis["basis_sha256"] = "sha256:" + "2" * 64
+    assert _probe_answer_failure(request, json.dumps(bad_basis)) == "basis"
+
+    bad_citations = json.loads(content)
+    bad_citations["citation_ids"] = ["span-2", "span-2"]
+    assert _probe_answer_failure(request, json.dumps(bad_citations)) == "citations"
+
+    duplicate_key = content.replace(
+        '"basis_sha256":', '"basis_sha256":"sha256:' + "2" * 64 + '","basis_sha256":', 1
+    )
+    assert _probe_answer_failure(request, duplicate_key) == "json_syntax"
+
+    from polisyos.core import llm as llm_module
+
+    def reject_nested_response(_raw: str) -> object:
+        raise RecursionError("decoder nesting limit")
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(llm_module, "read_context_budget_answer", reject_nested_response)
+        assert _probe_answer_failure(request, content) == "json_schema"
+
+    one_label = config.synthetic_context_probe(
+        ("span-11",),
+        profile="parametric",
+        spec=spec,
+        max_request_bytes=4096,
+    )
+    one_label_answer = {
+        **answer,
+        "basis_sha256": json.loads(one_label["user"])["basis_sha256"],
+        "citation_ids": ["span-11"],
+    }
+    assert _probe_answer_failure(one_label, json.dumps(one_label_answer)) is None
 
 
 def test_extended_context_probe_preserves_the_closed_schema_and_changes_the_binding() -> None:

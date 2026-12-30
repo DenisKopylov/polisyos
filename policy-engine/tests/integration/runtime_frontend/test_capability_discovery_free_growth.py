@@ -16,6 +16,7 @@ from pathlib import Path
 
 import duckdb
 import httpx
+import pytest
 import uvicorn
 from _helpers.runtime_http import build_runtime_api_env, close_runtime_api_env
 
@@ -37,6 +38,7 @@ from polisyos.runtime.quality.capability_discovery import (
 )
 from polisyos.runtime.quality.capability_index_compiler import (
     CapabilityIndexCompilerConfig,
+    _create_fixture_lex_kg,
     build_capability_discovery_snapshot,
     compile_capability_index,
     deterministic_capability_id,
@@ -56,13 +58,56 @@ LEX_TABLES = (
     "lex_entities",
     "lex_amendments",
 )
+LEX_REQUIRED_COLUMNS = {
+    "lex_rule_thresholds": frozenset(
+        {
+            "threshold_id",
+            "fact_id",
+            "metric",
+            "operator",
+            "value_decimal",
+            "value_text",
+            "unit",
+            "applies_to",
+        }
+    ),
+    "lex_normative_facts": frozenset(
+        {
+            "fact_id",
+            "subject_id",
+            "doc_id",
+            "fused_confidence",
+            "grounding_status",
+            "canonical_status",
+            "reference_resolution_status",
+            "effective_from",
+            "effective_to",
+            "temporal_state",
+            "temporal_resolution_status",
+            "jurisdiction",
+            "hallucination_flags_json",
+            "provision_citation",
+            "extraction_source",
+        }
+    ),
+    "lex_temporal_audit": frozenset({"fact_id", "audit_id"}),
+    "lex_references": frozenset({"doc_id", "reference_id"}),
+    "lex_entities": frozenset({"entity_id"}),
+    "lex_amendments": frozenset({"amendment_id", "amended_doc_id"}),
+}
+
+
+def _product_root() -> Path:
+    """Resolve the same product under the stand launcher and plain local pytest."""
+    selected = os.environ.get("POLISYOS_PROTOTYPE_PRODUCT_ROOT")
+    return Path(selected).resolve() if selected else Path(__file__).resolve().parents[3]
 
 
 def test_new_legal_norm_owner_row_appears_without_frontend_code_change(
     tmp_path: Path,
 ) -> None:
     """Grow through Lex/CapabilityIndex and render without a frontend byte edit."""
-    product_root = Path(os.environ["POLISYOS_PROTOTYPE_PRODUCT_ROOT"]).resolve()
+    product_root = _product_root()
     repository_root = Path(_git(product_root, "rev-parse", "--show-toplevel").strip())
     repository_prefix = _git(product_root, "rev-parse", "--show-prefix").strip()
     assert repository_prefix == "policy-engine/"
@@ -111,9 +156,10 @@ def test_new_legal_norm_owner_row_appears_without_frontend_code_change(
         / "finalize"
         / "lex_knowledge_graph.duckdb"
     )
-    lex_path.parent.mkdir(parents=True)
-    _create_owner_database_from_real_schema(product_root, lex_path)
+    _create_fixture_lex_kg(owner_root)
     with duckdb.connect(str(lex_path)) as connection:
+        for table in LEX_TABLES:
+            connection.execute(f"DELETE FROM {table}")  # noqa: S608 -- names come from LEX_TABLES.
         _insert_legal_norm(
             connection,
             nonce=nonce,
@@ -454,22 +500,84 @@ def _source_snapshot(repository_root: Path, pathspec: str) -> _SourceSnapshot:
     return _SourceSnapshot(root=repository_root, paths=paths)
 
 
-def _create_owner_database_from_real_schema(product_root: Path, target: Path) -> None:
-    owner_indexes = tuple(
-        sorted(product_root.glob("production_data/**/lex_knowledge_graph.duckdb"))
+def _lex_schema_issues(connection: duckdb.DuckDBPyConnection) -> dict[str, object]:
+    tables = {
+        str(row[0])
+        for row in connection.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
+        ).fetchall()
+    }
+    missing_tables = sorted(set(LEX_TABLES) - tables)
+    missing_columns = {}
+    for table, required in LEX_REQUIRED_COLUMNS.items():
+        if table not in tables:
+            continue
+        present = {str(row[0]) for row in connection.execute(f"DESCRIBE {table}").fetchall()}
+        absent = sorted(required - present)
+        if absent:
+            missing_columns[table] = absent
+    return {"missing_tables": missing_tables, "missing_columns": missing_columns}
+
+
+def test_fixture_lex_schema_has_complete_candidate_contract(tmp_path: Path) -> None:
+    owner_root = tmp_path / "fixture_data"
+    _create_fixture_lex_kg(owner_root)
+    lex_path = (
+        owner_root
+        / "lex"
+        / "lex-amendment-only-optimized-20260501-v3"
+        / "finalize"
+        / "lex_knowledge_graph.duckdb"
     )
-    assert owner_indexes, "real Lex owner index is required for the CC15 growth witness"
-    source = owner_indexes[0]
-    with duckdb.connect(str(target)) as connection:
-        escaped_source = source.as_posix().replace("'", "''")
-        connection.execute(f"ATTACH '{escaped_source}' AS owner (READ_ONLY)")
-        try:
-            for table in LEX_TABLES:
-                connection.execute(
-                    f"CREATE TABLE {table} AS SELECT * FROM owner.{table} WHERE FALSE"  # noqa: S608 -- names come from the closed LEX_TABLES tuple.
-                )
-        finally:
-            connection.execute("DETACH owner")
+    with duckdb.connect(str(lex_path), read_only=True) as connection:
+        assert _lex_schema_issues(connection) == {
+            "missing_tables": [],
+            "missing_columns": {},
+        }
+
+
+def test_fixture_lex_schema_reports_missing_normative_facts(tmp_path: Path) -> None:
+    path = tmp_path / "incomplete_lex.duckdb"
+    with duckdb.connect(str(path)) as connection:
+        connection.execute(
+            "CREATE TABLE lex_rule_thresholds (threshold_id VARCHAR, fact_id VARCHAR)"
+        )
+        issues = _lex_schema_issues(connection)
+    assert "lex_normative_facts" in issues["missing_tables"]
+    assert issues["missing_columns"]["lex_rule_thresholds"] == [
+        "applies_to",
+        "metric",
+        "operator",
+        "unit",
+        "value_decimal",
+        "value_text",
+    ]
+
+
+def test_available_real_lex_database_has_complete_candidate_contract() -> None:
+    product_root = _product_root()
+    lex_path = (
+        product_root
+        / "production_data/lex/lex-amendment-only-optimized-20260501-v3"
+        / "finalize/lex_knowledge_graph.duckdb"
+    )
+    if not lex_path.is_file():
+        pytest.skip("the read-only local Lex owner database is not provisioned")
+
+    with duckdb.connect(str(lex_path), read_only=True) as connection:
+        issues = _lex_schema_issues(connection)
+        assert issues == {"missing_tables": [], "missing_columns": {}}, (
+            f"incomplete real Lex owner schema at {lex_path}: {issues}"
+        )
+        has_bound_fact = connection.execute(
+            """
+            SELECT 1
+            FROM lex_rule_thresholds AS threshold
+            JOIN lex_normative_facts AS fact ON fact.fact_id = threshold.fact_id
+            LIMIT 1
+            """
+        ).fetchone()
+    assert has_bound_fact is not None, "the real Lex owner index has no bound threshold facts"
 
 
 def _insert_legal_norm(

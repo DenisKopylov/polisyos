@@ -302,9 +302,13 @@ def _compute_hypothesis_weights(
     *,
     config: EvidenceWeightedAggregatorConfig,
 ) -> dict[str, float]:
-    utility_by_hypothesis = {
-        score.hypothesis_id: float(score.composite_score) for score in utility_report.scores
-    }
+    # The score contributes to a new evidence aggregation. Honor its declared
+    # promotion scope so a historical routing-only score remains historical.
+    utility_by_hypothesis = (
+        {score.hypothesis_id: float(score.composite_score) for score in utility_report.scores}
+        if ArtifactFunction.PROMOTION_GATING in utility_report.artifact_functions
+        else {}
+    )
     active_by_family: dict[DiscoveryAlgorithmFamily, list[GraphHypothesis]] = defaultdict(list)
     for hypothesis in hypotheses:
         if _is_active_candidate(hypothesis):

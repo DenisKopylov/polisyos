@@ -86,6 +86,16 @@ from benchmarks.harness import (  # noqa: E402
 )
 from benchmarks.method_registry import build_method_registry, infer_method_group
 from benchmarks.policyos_runner import extract_policyos_result, invoke_policyos_method
+from benchmarks.replication_evidence import (  # noqa: E402
+    BoundIntervalAttempt,
+    CaseIntervalPlan,
+    IntervalAttempt,
+    IntervalReplication,
+    issue,
+    seal_sibling_report,
+    seed_attempt_ids,
+    tally,
+)
 from benchmarks.reporting import build_preflight, build_report_payload, print_preflight
 from benchmarks.research_metrics import (
     eceth,
@@ -409,6 +419,7 @@ class HTEEstimResult:
     hte_metadata: dict[str, Any] = dataclasses.field(default_factory=dict)
     failed: bool = False
     fail_reason: str = ""
+    ate_interval_reported: bool = True
 
 
 def _baseline_t_learner_rf(gt: HTEGroundTruth, rng: np.random.Generator) -> HTEEstimResult:
@@ -633,7 +644,7 @@ def _run_policy_os_hte(
             fail_reason=str(exc),
         )
 
-    extracted = extract_policyos_result(method_class, gt.data, result)
+    extracted = extract_policyos_result(method_class, gt.data, result, reported_evidence_only=True)
     if extracted.failed:
         return HTEEstimResult(
             cate_pred=np.array([]),
@@ -670,12 +681,6 @@ def _run_policy_os_hte(
         cate_pred = refined_cate
         cate_raw = refined_cate
         cate_calibrated = refined_cate
-        ate_pred = float(np.mean(refined_cate))
-        ci_width = float(ate_ci_upper - ate_ci_lower)
-        if math.isfinite(ci_width):
-            half_width = max(ci_width / 2.0, 1e-6)
-            ate_ci_lower = ate_pred - half_width
-            ate_ci_upper = ate_pred + half_width
         cate_ci_lower_values = None
         cate_ci_upper_values = None
         selection_manifest = dict(selection_manifest)
@@ -698,12 +703,7 @@ def _run_policy_os_hte(
         center = float(np.mean(cate_pred))
         cate_pred = center + tau_shrinkage * (cate_pred - center)
         cate_calibrated = cate_pred
-        ate_pred = center
-        ci_width = float(ate_ci_upper - ate_ci_lower)
-        if math.isfinite(ci_width):
-            half_width = max(ci_width / 2.0, 1e-6)
-            ate_ci_lower = ate_pred - half_width
-            ate_ci_upper = ate_pred + half_width
+        cate_ci_lower_values = cate_ci_upper_values = None
         hte_metadata.update(
             {
                 "tau_shrinkage": tau_shrinkage,
@@ -717,12 +717,7 @@ def _run_policy_os_hte(
             constant_ate = float(np.mean(cate_pred))
             cate_pred = np.full_like(cate_pred, constant_ate, dtype=float)
             cate_calibrated = cate_pred
-            ate_pred = constant_ate
-            ci_width = float(ate_ci_upper - ate_ci_lower)
-            if math.isfinite(ci_width):
-                half_width = max(ci_width / 2.0, 1e-6)
-                ate_ci_lower = ate_pred - half_width
-                ate_ci_upper = ate_pred + half_width
+            cate_ci_lower_values = cate_ci_upper_values = None
             selection_manifest = dict(selection_manifest)
             selection_manifest["calibration_modes"] = [
                 *selection_manifest.get("calibration_modes", []),
@@ -741,6 +736,7 @@ def _run_policy_os_hte(
         ate_pred=ate_pred,
         ate_ci_lower=ate_ci_lower,
         ate_ci_upper=ate_ci_upper,
+        ate_interval_reported=extracted.ate_interval_reported,
         feature_importances=extracted.feature_importances,
         method_name=method_class.__name__,
         cate_raw=cate_raw,
@@ -836,81 +832,6 @@ def _fit_eval_outcome_main(X: np.ndarray, outcome: np.ndarray) -> np.ndarray:
         return np.asarray(Xb @ coef, dtype=float)
 
 
-def _crossfit_causal_isotonic_calibration(
-    cate_true: np.ndarray,
-    cate_raw: np.ndarray,
-    *,
-    seed: int,
-) -> tuple[np.ndarray, dict[str, Any]]:
-    truth = np.asarray(cate_true, dtype=float).reshape(-1)
-    raw = np.asarray(cate_raw, dtype=float).reshape(-1)
-    if truth.size == 0 or raw.size == 0 or truth.size != raw.size:
-        return raw, {
-            "calibration_mode": "identity",
-            "split_policy": "none",
-            "calibration_applied": False,
-        }
-    if truth.size < 32 or np.unique(raw).size < 4:
-        return raw, {
-            "calibration_mode": "identity",
-            "split_policy": "insufficient_support",
-            "calibration_applied": False,
-        }
-
-    try:
-        from sklearn.isotonic import IsotonicRegression
-    except Exception:
-        return raw, {
-            "calibration_mode": "identity",
-            "split_policy": "isotonic_unavailable",
-            "calibration_applied": False,
-        }
-
-    n_splits = 5 if truth.size >= 160 else 3
-    rng = np.random.default_rng(seed)
-    shuffled = np.arange(truth.size)
-    rng.shuffle(shuffled)
-    folds = [fold for fold in np.array_split(shuffled, n_splits) if fold.size > 0]
-    if len(folds) < 2:
-        return raw, {
-            "calibration_mode": "identity",
-            "split_policy": "insufficient_folds",
-            "calibration_applied": False,
-        }
-
-    calibrated = np.array(raw, copy=True)
-    for fold in folds:
-        train_idx = np.setdiff1d(np.arange(truth.size), fold, assume_unique=False)
-        if train_idx.size < 16 or np.unique(raw[train_idx]).size < 3:
-            continue
-        try:
-            model = IsotonicRegression(out_of_bounds="clip")
-            model.fit(raw[train_idx], truth[train_idx])
-            calibrated[fold] = np.asarray(model.predict(raw[fold]), dtype=float)
-        except Exception:
-            calibrated[fold] = raw[fold]
-
-    raw_eceth = eceth(truth, raw)
-    calibrated_eceth = eceth(truth, calibrated)
-    if not math.isfinite(calibrated_eceth) or (
-        math.isfinite(raw_eceth) and calibrated_eceth > raw_eceth + 1e-9
-    ):
-        return raw, {
-            "calibration_mode": "identity_best_raw",
-            "split_policy": f"crossfit_{len(folds)}fold",
-            "calibration_applied": False,
-            "raw_eceth": raw_eceth,
-            "calibrated_eceth": calibrated_eceth,
-        }
-    return calibrated, {
-        "calibration_mode": "causal_isotonic",
-        "split_policy": f"crossfit_{len(folds)}fold",
-        "calibration_applied": True,
-        "raw_eceth": raw_eceth,
-        "calibrated_eceth": calibrated_eceth,
-    }
-
-
 def _heterogeneity_null_test(
     cate_pred: np.ndarray,
     *,
@@ -955,6 +876,38 @@ class HTECaseResult:
     heterogeneity_null_rejected: bool | None = None
     failed: bool = False
     elapsed_s: float | None = None
+    failure: str | None = None
+    interval_attempt: BoundIntervalAttempt | None = None
+
+
+def _failed_case(
+    name: str,
+    reason: str,
+    *,
+    attempt: BoundIntervalAttempt,
+    elapsed_s: float | None = None,
+) -> HTECaseResult:
+    return HTECaseResult(
+        method_name=name,
+        pehe=float("inf"),
+        cate_rms=None,
+        ate_bias=float("nan"),
+        ate_bias_abs=float("nan"),
+        ate_bias_relative=float("nan"),
+        precision_k=None,
+        recall_k=None,
+        ate_ci_covers=attempt.covers,
+        ate_ci_width=attempt.width if attempt.width is not None else float("nan"),
+        eceth=None,
+        r_risk=None,
+        rate=None,
+        policy_value_top_q=None,
+        calibration_mode=None,
+        failed=True,
+        elapsed_s=elapsed_s,
+        failure=reason,
+        interval_attempt=attempt,
+    )
 
 
 def _run_hte_case(
@@ -964,92 +917,75 @@ def _run_hte_case(
     n_reps: int,
     method_fns: dict[str, Any],
     base_seed: int,
+    *,
+    case_id: str,
 ) -> dict[str, list[HTECaseResult]]:
     """Run n_reps replications, return per-method lists of HTECaseResult."""
     per_method: dict[str, list[HTECaseResult]] = {name: [] for name in method_fns}
 
-    for rep in range(n_reps):
+    for rep, identity in enumerate(seed_attempt_ids(base_seed, n_reps)):
         rng = np.random.default_rng(base_seed + rep)
+        replication = IntervalReplication(case_id, identity)
         try:
             gt: HTEGroundTruth = dgp_fn(n_obs, rng, **dgp_kwargs)
-        except Exception:
+            replication = IntervalReplication.from_input(
+                case_id, identity, gt.data, gt.cate_true, gt.ate_true
+            )
+            if replication.truth is None:
+                raise ValueError("invalid ground truth")
+            eval_propensity = _fit_eval_propensity(gt.data.covariates, gt.data.treatment)
+            eval_outcome_main = _fit_eval_outcome_main(gt.data.covariates, gt.data.outcome)
+        except Exception as exc:
+            reason = issue("input_error", str(exc))
+            for name in method_fns:
+                attempt = replication.record(name, IntervalAttempt(failure=reason))
+                per_method[name].append(_failed_case(name, reason, attempt=attempt))
             continue
-        eval_propensity = _fit_eval_propensity(gt.data.covariates, gt.data.treatment)
-        eval_outcome_main = _fit_eval_outcome_main(gt.data.covariates, gt.data.outcome)
 
         for name, fn in method_fns.items():
             started_at = time.perf_counter()
+            attempt = None
             try:
                 est: HTEEstimResult = fn(gt, rng)
                 elapsed_s = time.perf_counter() - started_at
-                if est.failed or len(est.cate_pred) == 0:
+                if est.failed:
+                    reason = issue("estimator_withheld", est.fail_reason)
+                    attempt = replication.record(name, IntervalAttempt(failure=reason))
                     per_method[name].append(
-                        HTECaseResult(
-                            method_name=name,
-                            pehe=float("inf"),
-                            cate_rms=None,
-                            ate_bias=float("nan"),
-                            ate_bias_abs=float("nan"),
-                            ate_bias_relative=float("nan"),
-                            precision_k=None,
-                            recall_k=None,
-                            ate_ci_covers=False,
-                            ate_ci_width=float("nan"),
-                            eceth=None,
-                            r_risk=None,
-                            rate=None,
-                            policy_value_top_q=None,
-                            calibration_mode=None,
-                            failed=True,
-                            elapsed_s=elapsed_s,
-                        )
+                        _failed_case(name, reason, elapsed_s=elapsed_s, attempt=attempt)
                     )
                     continue
 
-                raw_cate = est.cate_raw if est.cate_raw is not None else est.cate_pred
-                raw_cate = np.asarray(raw_cate, dtype=float).reshape(-1)
-                if raw_cate.size != gt.cate_true.size:
-                    per_method[name].append(
-                        HTECaseResult(
-                            method_name=name,
-                            pehe=float("inf"),
-                            cate_rms=None,
-                            ate_bias=float("nan"),
-                            ate_bias_abs=float("nan"),
-                            ate_bias_relative=float("nan"),
-                            precision_k=None,
-                            recall_k=None,
-                            ate_ci_covers=False,
-                            ate_ci_width=float("nan"),
-                            eceth=None,
-                            r_risk=None,
-                            rate=None,
-                            policy_value_top_q=None,
-                            calibration_mode=None,
-                            failed=True,
-                            elapsed_s=elapsed_s,
-                        )
-                    )
-                    continue
-
-                calibrated_cate, calibration_meta = _crossfit_causal_isotonic_calibration(
-                    gt.cate_true,
-                    raw_cate,
-                    seed=base_seed + 97 * (rep + 1),
+                outcome = IntervalAttempt.from_estimate(
+                    truth=gt.ate_true,
+                    point=est.ate_pred,
+                    lower=est.ate_ci_lower,
+                    upper=est.ate_ci_upper,
+                    reported=est.ate_interval_reported,
                 )
-                cate_eval = calibrated_cate
+                attempt = replication.record(name, outcome, point=est.ate_pred)
+                cate_eval = np.asarray(est.cate_pred, dtype=float).reshape(-1)
+                if cate_eval.size != gt.cate_true.size or not np.isfinite(cate_eval).all():
+                    per_method[name].append(
+                        _failed_case(name, "invalid_cate", elapsed_s=elapsed_s, attempt=attempt)
+                    )
+                    continue
+                if attempt.failure == "invalid_point_estimate":
+                    per_method[name].append(
+                        _failed_case(name, attempt.failure, elapsed_s=elapsed_s, attempt=attempt)
+                    )
+                    continue
 
                 p = _pehe(gt.cate_true, cate_eval)
                 cate_rms = float(np.sqrt(np.mean((cate_eval - np.mean(cate_eval)) ** 2)))
-                ate_pred = float(np.mean(cate_eval))
-                bias = ate_pred - gt.ate_true
+                bias = est.ate_pred - gt.ate_true
                 tau_scale = max(gt.tau_std, max(0.25, 0.1 * abs(gt.ate_true)))
                 bias_rel = abs(bias) / tau_scale
 
                 prec_k: float | None = None
                 rec_k: float | None = None
                 homogeneous_signal = gt.tau_std <= 1e-8 or not gt.effect_modifier_indices
-                heterogeneity_test = _heterogeneity_null_test(cate_eval, ate_true=gt.ate_true)
+                heterogeneity_test = _heterogeneity_null_test(cate_eval, ate_true=est.ate_pred)
                 feature_importances = None
                 if est.feature_importances is not None:
                     feature_importances = np.asarray(est.feature_importances, dtype=float).reshape(
@@ -1062,11 +998,6 @@ def _run_hte_case(
                 if feature_importances is not None and not homogeneous_signal:
                     prec_k = _precision_at_k(feature_importances, gt.effect_modifier_indices)
                     rec_k = _recall_at_k(feature_importances, gt.effect_modifier_indices)
-                if homogeneous_signal and not heterogeneity_test["rejected"]:
-                    ate_center = float(np.mean(cate_eval))
-                    cate_eval = np.full_like(cate_eval, ate_center, dtype=float)
-                    cate_rms = 0.0
-                    feature_importances = None
 
                 per_method[name].append(
                     HTECaseResult(
@@ -1078,16 +1009,9 @@ def _run_hte_case(
                         ate_bias_relative=bias_rel,
                         precision_k=prec_k,
                         recall_k=rec_k,
-                        ate_ci_covers=bool(
-                            math.isfinite(est.ate_ci_lower)
-                            and math.isfinite(est.ate_ci_upper)
-                            and est.ate_ci_lower <= gt.ate_true <= est.ate_ci_upper
-                        ),
-                        ate_ci_width=(
-                            float(est.ate_ci_upper - est.ate_ci_lower)
-                            if math.isfinite(est.ate_ci_lower) and math.isfinite(est.ate_ci_upper)
-                            else float("nan")
-                        ),
+                        ate_ci_covers=attempt.covers,
+                        ate_ci_width=attempt.width if attempt.width is not None else float("nan"),
+                        interval_attempt=attempt,
                         eceth=eceth(gt.cate_true, cate_eval),
                         r_risk=r_risk(
                             gt.data.outcome,
@@ -1099,9 +1023,7 @@ def _run_hte_case(
                         rate=rank_weighted_ate(gt.cate_true, cate_eval),
                         policy_value_top_q=policy_value_top_q(gt.cate_true, cate_eval),
                         calibration_mode=str(
-                            calibration_meta.get("calibration_mode")
-                            or (est.hte_metadata or {}).get("calibration_mode")
-                            or "identity"
+                            (est.hte_metadata or {}).get("calibration_mode") or "identity"
                         ),
                         selection_manifest=dict(est.selection_manifest or {}),
                         feature_importances=feature_importances.tolist()
@@ -1112,33 +1034,26 @@ def _run_hte_case(
                         elapsed_s=elapsed_s,
                     )
                 )
-            except Exception:
+            except Exception as exc:
+                reason = issue("estimation_or_scoring_error", str(exc))
+                attempt = attempt or replication.record(name, IntervalAttempt(failure=reason))
                 per_method[name].append(
-                    HTECaseResult(
-                        method_name=name,
-                        pehe=float("inf"),
-                        cate_rms=None,
-                        ate_bias=float("nan"),
-                        ate_bias_abs=float("nan"),
-                        ate_bias_relative=float("nan"),
-                        precision_k=None,
-                        recall_k=None,
-                        ate_ci_covers=False,
-                        ate_ci_width=float("nan"),
-                        eceth=None,
-                        r_risk=None,
-                        rate=None,
-                        policy_value_top_q=None,
-                        calibration_mode=None,
-                        failed=True,
-                        elapsed_s=time.perf_counter() - started_at,
+                    _failed_case(
+                        name, reason, elapsed_s=time.perf_counter() - started_at, attempt=attempt
                     )
                 )
 
     return per_method
 
 
-def _aggregate(results: list[HTECaseResult]) -> dict[str, float]:
+def _aggregate(results: list[HTECaseResult]) -> dict[str, Any]:
+    attempts = [
+        row.interval_attempt
+        if row.interval_attempt is not None
+        else IntervalAttempt(failure="interval_unestablished")
+        for row in results
+    ]
+    coverage = tally(attempts)
     valid = [r for r in results if not r.failed]
     if not valid:
         return {
@@ -1148,7 +1063,8 @@ def _aggregate(results: list[HTECaseResult]) -> dict[str, float]:
             "cate_rms_mean": float("nan"),
             "precision_k_mean": float("nan"),
             "recall_k_mean": float("nan"),
-            "ate_ci_coverage_mean": float("nan"),
+            "ate_ci_coverage_mean": coverage.all_attempt_coverage,
+            "interval_coverage": coverage.as_metrics(),
             "ate_ci_width_mean": float("nan"),
             "eceth_mean": float("nan"),
             "r_risk_mean": float("nan"),
@@ -1167,7 +1083,7 @@ def _aggregate(results: list[HTECaseResult]) -> dict[str, float]:
     ]
     prec_vals = [r.precision_k for r in valid if r.precision_k is not None]
     rec_vals = [r.recall_k for r in valid if r.recall_k is not None]
-    ci_width_vals = [r.ate_ci_width for r in valid if math.isfinite(r.ate_ci_width)]
+    ci_width_vals = [width for attempt in attempts if (width := attempt.width) is not None]
     eceth_vals = [r.eceth for r in valid if r.eceth is not None and math.isfinite(r.eceth)]
     r_risk_vals = [r.r_risk for r in valid if r.r_risk is not None and math.isfinite(r.r_risk)]
     rate_vals = [r.rate for r in valid if r.rate is not None and math.isfinite(r.rate)]
@@ -1183,7 +1099,8 @@ def _aggregate(results: list[HTECaseResult]) -> dict[str, float]:
         "cate_rms_mean": float(np.mean(cate_rms_vals)) if cate_rms_vals else float("nan"),
         "precision_k_mean": float(np.mean(prec_vals)) if prec_vals else float("nan"),
         "recall_k_mean": float(np.mean(rec_vals)) if rec_vals else float("nan"),
-        "ate_ci_coverage_mean": float(np.mean([1.0 if r.ate_ci_covers else 0.0 for r in valid])),
+        "ate_ci_coverage_mean": coverage.all_attempt_coverage,
+        "interval_coverage": coverage.as_metrics(),
         "ate_ci_width_mean": float(np.mean(ci_width_vals)) if ci_width_vals else float("nan"),
         "eceth_mean": float(np.mean(eceth_vals)) if eceth_vals else float("nan"),
         "r_risk_mean": float(np.mean(r_risk_vals)) if r_risk_vals else float("nan"),
@@ -1231,6 +1148,7 @@ def _cate_quality_case(
             n_reps=n_reps,
             method_fns=method_fns,
             base_seed=seed,
+            case_id=f"hte_cate::{name}",
         )
 
     def checker(results: dict[str, list[HTECaseResult]]) -> bool:
@@ -1303,6 +1221,11 @@ def _cate_quality_case(
         runner=runner,
         checker=checker,
         tags=("hte", "cate"),
+        interval_plan=CaseIntervalPlan(
+            kind="hte_scoring",
+            methods=tuple(method_fns),
+            replications=seed_attempt_ids(seed, n_reps),
+        ),
         timeout_s=1800.0,
     )
 
@@ -1328,6 +1251,7 @@ def _modifier_detection_case(
             n_reps=n_reps,
             method_fns=method_fns,
             base_seed=seed,
+            case_id=f"hte_modifiers::{name}",
         )
 
     def checker(results: dict[str, list[HTECaseResult]]) -> bool:
@@ -1343,7 +1267,8 @@ def _modifier_detection_case(
             a = agg[pname]
             prec = a.get("precision_k_mean")
             if prec is None or not math.isfinite(prec):
-                continue  # no feature importances reported — skip modifier check
+                issues.append(f"{pname}: feature importance evidence unavailable")
+                continue
             if prec < min_precision_k:
                 issues.append(
                     f"{pname}: precision@k={prec:.3f} < {min_precision_k} "
@@ -1360,6 +1285,11 @@ def _modifier_detection_case(
         runner=runner,
         checker=checker,
         tags=("hte", "modifiers"),
+        interval_plan=CaseIntervalPlan(
+            kind="hte_scoring",
+            methods=tuple(method_fns),
+            replications=seed_attempt_ids(seed, n_reps),
+        ),
         timeout_s=1800.0,
     )
 
@@ -1388,18 +1318,55 @@ def _pipeline_integrity_case(
       5. Subgroup effects (if any) are internally consistent with CATE.
     """
 
+    case_id = f"hte_pipeline::{name}"
+    identity = seed_attempt_ids(seed, 1)[0]
+
     def runner() -> list[dict[str, Any]]:
         rng = np.random.default_rng(seed)
-        gt: HTEGroundTruth = dgp_fn(n_obs, rng, **dgp_kwargs)
+        replication = IntervalReplication(case_id, identity)
+        try:
+            gt: HTEGroundTruth = dgp_fn(n_obs, rng, **dgp_kwargs)
+            replication = IntervalReplication.from_input(
+                case_id, identity, gt.data, gt.cate_true, gt.ate_true
+            )
+            if replication.truth is None:
+                raise ValueError("invalid ground truth")
+        except Exception as exc:
+            failure = issue("input_error", str(exc))
+            return [
+                {
+                    "method": method,
+                    "failed": True,
+                    "fail_reason": failure,
+                    "interval_attempt": replication.record(
+                        method, IntervalAttempt(failure=failure)
+                    ),
+                }
+                for method in method_fns
+            ]
         outputs: list[dict[str, Any]] = []
         for mname, fn in method_fns.items():
             started_at = time.perf_counter()
             try:
                 est = fn(gt, rng)
+                attempt = (
+                    IntervalAttempt(failure=issue("estimator_withheld", est.fail_reason))
+                    if est.failed
+                    else IntervalAttempt.from_estimate(
+                        truth=gt.ate_true,
+                        point=est.ate_pred,
+                        lower=est.ate_ci_lower,
+                        upper=est.ate_ci_upper,
+                        reported=est.ate_interval_reported,
+                    )
+                )
                 outputs.append(
                     {
                         "method": mname,
                         "failed": est.failed,
+                        "interval_attempt": replication.record(
+                            mname, attempt, point=est.ate_pred if not est.failed else None
+                        ),
                         "fail_reason": est.fail_reason,
                         "ate_pred": est.ate_pred,
                         "ci_lower": est.ate_ci_lower,
@@ -1415,6 +1382,9 @@ def _pipeline_integrity_case(
                         "method": mname,
                         "failed": True,
                         "fail_reason": str(exc),
+                        "interval_attempt": replication.record(
+                            mname, IntervalAttempt(failure=issue("estimator_error", str(exc)))
+                        ),
                         "elapsed_s": time.perf_counter() - started_at,
                     }
                 )
@@ -1439,8 +1409,13 @@ def _pipeline_integrity_case(
 
             if not math.isfinite(ate):
                 issues.append(f"{mname}: ate_pred is not finite")
-            if math.isfinite(ci_lo) and math.isfinite(ci_hi) and ci_lo >= ci_hi:
-                issues.append(f"{mname}: CI inverted ci_lower={ci_lo} >= ci_upper={ci_hi}")
+            attempt = out["interval_attempt"]
+            if attempt.width is None:
+                issues.append(f"{mname}: {attempt.failure}")
+            elif ci_lo >= ci_hi:
+                issues.append(
+                    f"{mname}: CI inverted or degenerate ci_lower={ci_lo} >= ci_upper={ci_hi}"
+                )
 
             n_cate = out.get("n_cate", 0)
             n_obs_expected = out.get("n_obs", -1)
@@ -1452,11 +1427,14 @@ def _pipeline_integrity_case(
         return True
 
     return BenchmarkCase(
-        name=f"hte_pipeline::{name}",
+        name=case_id,
         circuit=BenchmarkCircuit.HTE,
         runner=runner,
         checker=checker,
         tags=("hte", "pipeline"),
+        interval_plan=CaseIntervalPlan(
+            kind="hte_pipeline", methods=tuple(method_fns), replications=(identity,)
+        ),
         timeout_s=1800.0,
     )
 
@@ -1789,7 +1767,11 @@ def _hte_calibration_metrics(report: BenchmarkReport) -> dict[str, Any]:
     for method_name, records in _iter_hte_case_results(report).items():
         calibration_records = [
             {
-                "ci_coverage": 1.0 if record.ate_ci_covers else 0.0,
+                "ci_coverage": (
+                    float(record.ate_ci_covers)
+                    if math.isfinite(record.ate_ci_width)
+                    else float("nan")
+                ),
                 "ci_width": record.ate_ci_width,
                 "eceth": record.eceth,
                 "calibration_mode": record.calibration_mode,
@@ -1947,40 +1929,40 @@ def main() -> None:
         selection_manifest = _hte_selection_manifest(report)
         calibration_metrics = _hte_calibration_metrics(report)
         prioritization_metrics = _hte_prioritization_metrics(report)
+        payload = build_report_payload(
+            report,
+            suite_id="hte_interpretable",
+            mode=mode.value,
+            preflight=preflight,
+            sub_circuit="hte_interpretable",
+            include_case_payload=True,
+            aggregate_metrics=_component_summary(report),
+            method_groups=method_manifest,
+            method_manifest=method_manifest,
+            gate_method_set=list(HTE_GATE_METHOD_SET),
+            exploratory_methods=[
+                method_name
+                for method_name, meta in method_manifest.items()
+                if meta.get("benchmark_role") == "exploratory"
+            ],
+            selection_manifest=selection_manifest,
+            calibration_metrics=calibration_metrics,
+            prioritization_metrics=prioritization_metrics,
+            claim_profile_targets=["full_stack_publication_claim"],
+            literature_anchor=HTE_LITERATURE_ANCHOR,
+            blockers=[
+                case.name
+                for case in report.cases
+                if not case.passed or case.runtime_budget_exceeded
+            ],
+            case_details_builder=_hte_case_details,
+            extra={
+                "requested_circuit": circuit.value if circuit else "all",
+                "method_profile": args.method_profile,
+            },
+        )
         with open(args.json_out, "w") as f:
-            json.dump(
-                build_report_payload(
-                    report,
-                    suite_id="hte_interpretable",
-                    mode=mode.value,
-                    preflight=preflight,
-                    sub_circuit="hte_interpretable",
-                    include_case_payload=True,
-                    aggregate_metrics=_component_summary(report),
-                    method_groups=method_manifest,
-                    method_manifest=method_manifest,
-                    gate_method_set=list(HTE_GATE_METHOD_SET),
-                    exploratory_methods=[
-                        method_name
-                        for method_name, meta in method_manifest.items()
-                        if meta.get("benchmark_role") == "exploratory"
-                    ],
-                    selection_manifest=selection_manifest,
-                    calibration_metrics=calibration_metrics,
-                    prioritization_metrics=prioritization_metrics,
-                    claim_profile_targets=["full_stack_publication_claim"],
-                    literature_anchor=HTE_LITERATURE_ANCHOR,
-                    public_claim_eligible=True,
-                    blockers=[case.name for case in report.cases if not case.passed],
-                    case_details_builder=_hte_case_details,
-                    extra={
-                        "requested_circuit": circuit.value if circuit else "all",
-                        "method_profile": args.method_profile,
-                    },
-                ),
-                f,
-                indent=2,
-            )
+            json.dump(seal_sibling_report(payload, report.interval_plan), f, indent=2)
 
     n_fail = sum(1 for cr in report.cases if cr.verdict not in (Verdict.PASS.value, Verdict.PASS))
     sys.exit(0 if n_fail == 0 else 2)

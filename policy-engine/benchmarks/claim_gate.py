@@ -339,9 +339,45 @@ def _evaluate_suite_payload(spec: SuiteSpec, payload: dict[str, Any]) -> tuple[b
     n_passed = int(payload.get("n_passed", 0) or 0)
     aggregate = payload.get("aggregate_metrics", {})
 
+    if suite_id in {"estimation_lbidd", "estimation_realcause", "hte_interpretable"}:
+        from benchmarks.replication_evidence import sibling_publication_limitations
+
+        limits = sibling_publication_limitations(suite_id, payload)
+        if limits:
+            return False, ", ".join(limits)
+
     if suite_id in EXACT_PASS_SUITES:
         ok = n_total > 0 and n_total == n_passed
         return ok, None if ok else "requires 100% pass rate"
+
+    if suite_id == "estimation_acic":
+        if (
+            n_total == 0
+            or n_total != n_passed
+            or payload.get("overall_status") != "passed"
+            or payload.get("n_over_budget") != 0
+        ):
+            return False, "ACIC requires a completed research-acceptance run"
+        from benchmarks.replay_scorecards import replay_suite_payload
+
+        cases = payload.get("cases")
+        if not isinstance(cases, list) or len(cases) != n_total:
+            return False, "ACIC case records do not reconcile with the run"
+        try:
+            replayed = replay_suite_payload(payload.copy())
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            return False, "ACIC replication records are malformed"
+        if replayed["research_profile_passed"] and any(
+            replayed.get(key) != payload.get(key)
+            for key in (
+                "aggregate_metrics",
+                "calibration_metrics",
+                "overlap_diagnostics",
+                "selection_manifest",
+            )
+        ):
+            return False, "ACIC reported metrics disagree with the recorded replications"
+        return False, ", ".join(replayed["publication_limitations"])
 
     if suite_id in ESTIMATION_SUITES:
         scorecard = aggregate.get("flagship_scorecard", {})

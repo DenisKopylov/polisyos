@@ -28,7 +28,7 @@ import sys
 import time
 import traceback
 from collections.abc import Callable, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 _TIMEOUT_MULTIPLIER: float = float(os.environ.get("BENCH_TIMEOUT_MULTIPLIER", "1.0"))
 
@@ -43,6 +43,9 @@ from benchmarks.metrics import (
     compute_proof_step_stats,
     compute_timing_stats,
 )
+
+if TYPE_CHECKING:
+    from benchmarks.replication_evidence import CaseIntervalPlan
 
 # ---------------------------------------------------------------------------
 # Enumerations
@@ -111,6 +114,8 @@ class BenchmarkCase:
         Arbitrary labels for filtering (e.g. "id", "idc", "frontdoor").
     timeout_s:
         Wall-clock timeout per case run (default: 30 s).
+    interval_plan:
+        Optional method and replication selection captured before the run.
     """
 
     name: str
@@ -123,6 +128,7 @@ class BenchmarkCase:
     formula_correct_extractor: Callable[[Any], bool] | None = None
     tags: tuple[str, ...] = ()
     timeout_s: float = 30.0
+    interval_plan: CaseIntervalPlan | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -189,6 +195,7 @@ class BenchmarkReport:
     circuits: list[BenchmarkCircuit]
     cases: list[CaseResult]
     circuit_scores: dict[str, CircuitScore]
+    interval_plan: dict[str, CaseIntervalPlan] = dataclasses.field(default_factory=dict)
 
     @property
     def results(self) -> list[CaseResult]:
@@ -277,6 +284,12 @@ class BenchmarkHarness:
             If given, only run cases that have at least one of these tags.
         """
         selected = self._filter(circuit, tags)
+        planned = [
+            (case.name, case.interval_plan) for case in selected if case.interval_plan is not None
+        ]
+        interval_plan = dict(planned)
+        if interval_plan and len({case.name for case in selected}) != len(selected):
+            raise ValueError("interval evidence requires unique selected case names")
         results: list[CaseResult] = []
         for case in selected:
             results.append(self._run_case(case))
@@ -288,6 +301,7 @@ class BenchmarkHarness:
             circuits=circuits_in_report,
             cases=results,
             circuit_scores=scores,
+            interval_plan=interval_plan,
         )
 
     def _filter(

@@ -278,6 +278,7 @@ def test_lbidd_posthoc_calibration_preserves_estimator_ate_and_ci(monkeypatch) -
         ate_pred=1.25,
         ate_ci_lower=0.9,
         ate_ci_upper=1.6,
+        ate_interval_reported=True,
         cate_pred=np.linspace(0.1, 0.9, n_obs),
         selection_manifest={"calibration_modes": []},
         nuisance_diagnostics={"effective_sample_size": 80.0},
@@ -341,7 +342,7 @@ def test_acic_quartile_floor_uses_absolute_reference_for_near_oracle_best() -> N
     )
 
 
-def test_run_policy_os_hte_sparse_refinement_updates_cate_raw_and_pred(monkeypatch) -> None:
+def test_hte_refinement_preserves_estimator_ate_and_interval(monkeypatch) -> None:
     class DummyMethod:
         __name__ = "DummyMethod"
 
@@ -370,6 +371,7 @@ def test_run_policy_os_hte_sparse_refinement_updates_cate_raw_and_pred(monkeypat
         ate_pred=2.5,
         ate_ci_lower=2.0,
         ate_ci_upper=3.0,
+        ate_interval_reported=True,
         hte_metadata={},
         cate_ci_lower_values=np.array([0.5, 1.5, 2.5, 3.5], dtype=float),
         cate_ci_upper_values=np.array([1.5, 2.5, 3.5, 4.5], dtype=float),
@@ -404,9 +406,9 @@ def test_run_policy_os_hte_sparse_refinement_updates_cate_raw_and_pred(monkeypat
     assert result.cate_pred.tolist() == refined.tolist()
     assert result.cate_raw.tolist() == refined.tolist()
     assert result.cate_calibrated.tolist() == refined.tolist()
-    assert result.ate_pred == pytest.approx(2.0)
-    assert result.ate_ci_lower == pytest.approx(1.5)
-    assert result.ate_ci_upper == pytest.approx(2.5)
+    assert result.ate_pred == pytest.approx(2.5)
+    assert result.ate_ci_lower == pytest.approx(2.0)
+    assert result.ate_ci_upper == pytest.approx(3.0)
     assert result.cate_ci_lower_values is None
     assert result.cate_ci_upper_values is None
     assert "sparse_surrogate_refinement" in result.selection_manifest["calibration_modes"]

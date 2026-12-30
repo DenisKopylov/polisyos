@@ -42,9 +42,12 @@ import math
 import os
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 # ---------------------------------------------------------------------------
 # Path bootstrap
@@ -87,6 +90,16 @@ from benchmarks.harness import (  # noqa: E402
 )
 from benchmarks.method_registry import build_method_registry, infer_method_group
 from benchmarks.policyos_runner import extract_policyos_result, invoke_policyos_method
+from benchmarks.replication_evidence import (  # noqa: E402
+    BoundIntervalAttempt,
+    CaseIntervalPlan,
+    IntervalAttempt,
+    IntervalReplication,
+    issue,
+    seal_sibling_report,
+    seed_attempt_ids,
+    tally,
+)
 from benchmarks.reporting import build_preflight, build_report_payload, print_preflight
 from benchmarks.research_metrics import (
     basic_overlap_diagnostics,
@@ -249,6 +262,7 @@ class RealCauseMetrics:
     overlap_diagnostics: dict[str, Any] = dataclasses.field(default_factory=dict)
     failed: bool = False
     fail_reason: str = ""
+    ate_interval_reported: bool = True
 
     @property
     def ate_bias(self) -> float:
@@ -285,6 +299,8 @@ class DatasetResult:
     overlap_records: list[dict[str, Any]] = dataclasses.field(default_factory=list)
     calibration_records: list[dict[str, Any]] = dataclasses.field(default_factory=list)
 
+    attempts: list[BoundIntervalAttempt] = dataclasses.field(default_factory=list)
+
     @property
     def ate_rmse(self) -> float:
         valid = [b for b in self.ate_biases if math.isfinite(b)]
@@ -294,7 +310,21 @@ class DatasetResult:
 
     @property
     def ci_coverage(self) -> float:
-        return float(np.mean(self.ci_covers)) if self.ci_covers else float("nan")
+        return sum(self.ci_covers) / self.n_reps if self.n_reps else float("nan")
+
+    @property
+    def ci_coverage_conditional(self) -> float:
+        """Return coverage among replications that supplied a usable interval."""
+        coverage = tally(self.attempts).conditional_coverage
+        return coverage if coverage is not None else float("nan")
+
+    def record_interval(self, attempt: BoundIntervalAttempt, *, bias: float = float("nan")) -> None:
+        """Append exactly one outcome for this scheduled replication."""
+        self.attempts.append(attempt)
+        self.ate_biases.append(bias)
+        self.ci_covers.append(attempt.covers)
+        self.ci_widths.append(attempt.width if attempt.width is not None else float("nan"))
+        self.n_failed += int(not attempt.estimate_available)
 
     @property
     def pehe_mean(self) -> float:
@@ -552,14 +582,15 @@ def _baseline_ols(data: HTEObservationalData, rng: np.random.Generator) -> RealC
             boot_ates.append(float(cb[-2]))
         except Exception:
             pass
-    ci_lo = float(np.percentile(boot_ates, 2.5)) if boot_ates else ate_pred - 0.2
-    ci_hi = float(np.percentile(boot_ates, 97.5)) if boot_ates else ate_pred + 0.2
+    ci_lo = float(np.percentile(boot_ates, 2.5)) if boot_ates else float("nan")
+    ci_hi = float(np.percentile(boot_ates, 97.5)) if boot_ates else float("nan")
 
     return RealCauseMetrics(
         ate_true=0.0,
         ate_pred=ate_pred,
         ate_ci_lower=ci_lo,
         ate_ci_upper=ci_hi,
+        ate_interval_reported=bool(boot_ates),
         cate_true=None,
         cate_pred=cate_pred,
         method_name="ols",
@@ -644,7 +675,7 @@ def _run_policy_os_method(
             fail_reason=str(exc),
         )
 
-    extracted = extract_policyos_result(method_class, data, result)
+    extracted = extract_policyos_result(method_class, data, result, reported_evidence_only=True)
     if extracted.failed:
         return RealCauseMetrics(
             ate_true=0.0,
@@ -664,6 +695,7 @@ def _run_policy_os_method(
         ate_pred=extracted.ate_pred,
         ate_ci_lower=extracted.ate_ci_lower,
         ate_ci_upper=extracted.ate_ci_upper,
+        ate_interval_reported=extracted.ate_interval_reported,
         cate_true=None,
         cate_pred=extracted.cate_pred,
         method_name=method_class.__name__,
@@ -689,6 +721,90 @@ def _run_policy_os_method(
 # ---------------------------------------------------------------------------
 
 
+def _empty_results(
+    dataset_name: str, methods: dict[str, Any], n_reps: int, ate_true: float
+) -> dict[str, DatasetResult]:
+    return {
+        name: DatasetResult(
+            dataset_name=dataset_name,
+            method_name=name,
+            n_reps=n_reps,
+            ate_true=ate_true,
+            ate_biases=[],
+            ci_covers=[],
+            ci_widths=[],
+            pehe_values=[],
+            n_failed=0,
+            kl_divergences=[],
+        )
+        for name in methods
+    }
+
+
+def _score_attempt(
+    res: DatasetResult,
+    method_fn: Callable[[HTEObservationalData, np.random.Generator], RealCauseMetrics],
+    data: HTEObservationalData,
+    rng: np.random.Generator,
+    *,
+    replication: IntervalReplication,
+    cate_true: np.ndarray,
+) -> None:
+    ate_true = replication.truth
+
+    def record(
+        outcome: IntervalAttempt, *, point: float | None = None, bias: float = float("nan")
+    ) -> None:
+        res.record_interval(replication.record(res.method_name, outcome, point=point), bias=bias)
+
+    if ate_true is None:
+        record(IntervalAttempt(failure="invalid_ground_truth"))
+        return
+    try:
+        metrics = method_fn(data, rng)
+    except Exception as exc:
+        record(IntervalAttempt(failure=issue("estimator_error", str(exc))))
+        return
+    if metrics.failed:
+        record(IntervalAttempt(failure=issue("estimator_withheld", metrics.fail_reason)))
+        return
+
+    metrics.ate_true = ate_true
+    metrics.cate_true = cate_true
+    attempt = IntervalAttempt.from_estimate(
+        truth=ate_true,
+        point=metrics.ate_pred,
+        lower=metrics.ate_ci_lower,
+        upper=metrics.ate_ci_upper,
+        reported=metrics.ate_interval_reported,
+    )
+    bias = metrics.ate_bias
+    record(attempt, point=metrics.ate_pred, bias=bias if math.isfinite(bias) else float("nan"))
+    if metrics.selection_manifest:
+        res.selection_records.append(metrics.selection_manifest)
+    if metrics.overlap_diagnostics:
+        res.overlap_records.append(metrics.overlap_diagnostics)
+    calibration_record: dict[str, Any] = {
+        "ci_coverage": float(attempt.covers) if attempt.width is not None else float("nan"),
+        "ci_width": attempt.width,
+        "calibration_mode": next(
+            iter(metrics.selection_manifest.get("calibration_modes", [])), None
+        ),
+    }
+    prediction = metrics.cate_pred
+    if (
+        prediction is not None
+        and prediction.shape == cate_true.shape
+        and np.isfinite(prediction).all()
+    ):
+        if (pehe := metrics.pehe) is not None and math.isfinite(pehe):
+            res.pehe_values.append(pehe)
+        calibration_record["eceth"] = eceth(cate_true, prediction)
+        y_cf = data.outcome + prediction * (1 - data.treatment)
+        res.kl_divergences.append(_compute_distributional_divergence(data.outcome, y_cf))
+    res.calibration_records.append(calibration_record)
+
+
 def _run_dataset_replications(
     dgp_fn: Any,
     dgp_kwargs: dict[str, Any],
@@ -698,83 +814,28 @@ def _run_dataset_replications(
     dataset_name: str,
     base_seed: int = 0,
 ) -> dict[str, DatasetResult]:
-    results: dict[str, DatasetResult] = {
-        name: DatasetResult(
-            dataset_name=dataset_name,
-            method_name=name,
-            n_reps=n_reps,
-            ate_true=float(dgp_kwargs.get("ate", dgp_kwargs.get("ate_scale", 1.0))),
-            ate_biases=[],
-            ci_covers=[],
-            ci_widths=[],
-            pehe_values=[],
-            kl_divergences=[],
-            n_failed=0,
-        )
-        for name in method_fns
-    }
-
-    for rep in range(n_reps):
+    results = _empty_results(
+        dataset_name,
+        method_fns,
+        n_reps,
+        float(dgp_kwargs.get("ate", dgp_kwargs.get("ate_scale", 1.0))),
+    )
+    case_id = f"realcause::{dataset_name}"
+    for rep, identity in enumerate(seed_attempt_ids(base_seed, n_reps)):
         rng = np.random.default_rng(base_seed + rep)
         try:
             data, cate_true, ate_true = dgp_fn(n_obs, rng, **dgp_kwargs)
-        except Exception:
+        except Exception as exc:
+            attempt = IntervalAttempt(failure=issue("input_error", str(exc)))
+            replication = IntervalReplication(case_id, identity)
+            for res in results.values():
+                res.record_interval(replication.record(res.method_name, attempt))
             continue
-
-        # True counterfactual outcomes for distributional metrics
-        y_obs = data.outcome.copy()
-
-        for name, method_fn in method_fns.items():
-            res = results[name]
-            try:
-                m = method_fn(data, rng)
-                m.ate_true = ate_true
-                m.cate_true = cate_true
-                if m.failed:
-                    res.n_failed += 1
-                    res.ate_biases.append(float("nan"))
-                    res.ci_covers.append(False)
-                    res.ci_widths.append(float("nan"))
-                    res.kl_divergences.append(float("nan"))
-                else:
-                    res.ate_biases.append(m.ate_bias)
-                    res.ci_covers.append(m.ci_covers)
-                    res.ci_widths.append(m.ci_width)
-                    if m.selection_manifest:
-                        res.selection_records.append(m.selection_manifest)
-                    if m.overlap_diagnostics:
-                        res.overlap_records.append(m.overlap_diagnostics)
-                    calibration_record = {
-                        "ci_coverage": 1.0 if m.ci_covers else 0.0,
-                        "ci_width": m.ci_width,
-                        "calibration_mode": next(
-                            iter((m.selection_manifest or {}).get("calibration_modes", [])),
-                            None,
-                        ),
-                    }
-
-                    # Distributional divergence: predicted counterfactual vs observed
-                    if m.cate_pred is not None:
-                        m.cate_true = cate_true
-                        # Reconstruct predicted outcome distribution under treatment
-                        y_pred_counterfactual = y_obs + m.cate_pred * (1 - data.treatment)
-                        kl = _compute_distributional_divergence(y_obs, y_pred_counterfactual)
-                        res.kl_divergences.append(kl)
-                        calibration_record["eceth"] = eceth(cate_true, m.cate_pred)
-
-                    if m.cate_pred is not None and cate_true is not None:
-                        m.cate_true = cate_true
-                        p = m.pehe
-                        if p is not None:
-                            res.pehe_values.append(p)
-                    res.calibration_records.append(calibration_record)
-            except Exception:
-                res.n_failed += 1
-                res.ate_biases.append(float("nan"))
-                res.ci_covers.append(False)
-                res.ci_widths.append(float("nan"))
-                res.kl_divergences.append(float("nan"))
-
+        replication = IntervalReplication.from_input(case_id, identity, data, cate_true, ate_true)
+        for name, fn in method_fns.items():
+            _score_attempt(
+                results[name], fn, data, rng, replication=replication, cate_true=cate_true
+            )
     return results
 
 
@@ -824,6 +885,11 @@ def _realcause_case(
         runner=runner,
         checker=checker,
         tags=("realcause",),
+        interval_plan=CaseIntervalPlan(
+            kind="estimation",
+            methods=tuple(method_fns),
+            replications=seed_attempt_ids(seed, n_reps),
+        ),
         timeout_s=1800.0,
     )
 
@@ -1152,84 +1218,42 @@ def build_realcause_harness(
                 families.setdefault(family, []).append((ds_name, real_data, cate_true, ate_true))
 
             for family_name, family_datasets in sorted(families.items()):
+                family_methods = _make_method_fns(
+                    seed_offset=seed,
+                    tier=tier,
+                    dataset_name=family_name,
+                    method_profile=method_profile,
+                )
 
                 def _make_family_runner(
-                    datasets=family_datasets,
-                    family=family_name,
-                    mf=_make_method_fns(
-                        seed_offset=seed,
-                        tier=tier,
-                        dataset_name=family_name,
-                        method_profile=method_profile,
-                    ),
-                ):
+                    datasets: list[
+                        tuple[str, HTEObservationalData, np.ndarray, float]
+                    ] = family_datasets,
+                    family: str = family_name,
+                    mf: dict[
+                        str, Callable[[HTEObservationalData, np.random.Generator], RealCauseMetrics]
+                    ] = family_methods,
+                ) -> Callable[[], dict[str, DatasetResult]]:
                     def runner() -> dict[str, DatasetResult]:
-                        out: dict[str, DatasetResult] = {
-                            name: DatasetResult(
-                                dataset_name=family,
-                                method_name=name,
-                                n_reps=len(datasets),
-                                ate_true=float("nan"),
-                                ate_biases=[],
-                                ci_covers=[],
-                                ci_widths=[],
-                                pehe_values=[],
-                                kl_divergences=[],
-                                n_failed=0,
-                            )
-                            for name in mf
-                        }
-                        for dataset_offset, (_name, rd, ct, at) in enumerate(datasets):
-                            y_obs = rd.outcome.copy()
+                        out = _empty_results(family, mf, len(datasets), float("nan"))
+                        for dataset_offset, (name_on_disk, rd, ct, at) in enumerate(datasets):
                             rng = np.random.default_rng(seed + dataset_offset)
+                            replication = IntervalReplication.from_input(
+                                f"realcause::research_family_{family}",
+                                f"dataset:{name_on_disk}",
+                                rd,
+                                ct,
+                                at,
+                            )
                             for method_name, fn in mf.items():
-                                try:
-                                    m = fn(rd, rng)
-                                    m.ate_true = at
-                                    m.cate_true = ct
-                                    res = out[method_name]
-                                    if m.failed:
-                                        res.n_failed += 1
-                                        res.ate_biases.append(float("nan"))
-                                        res.ci_covers.append(False)
-                                        res.ci_widths.append(float("nan"))
-                                        res.kl_divergences.append(float("nan"))
-                                        continue
-                                    res.ate_biases.append(m.ate_bias)
-                                    res.ci_covers.append(m.ci_covers)
-                                    res.ci_widths.append(m.ci_width)
-                                    if m.selection_manifest:
-                                        res.selection_records.append(m.selection_manifest)
-                                    if m.overlap_diagnostics:
-                                        res.overlap_records.append(m.overlap_diagnostics)
-                                    calibration_record = {
-                                        "ci_coverage": 1.0 if m.ci_covers else 0.0,
-                                        "ci_width": m.ci_width,
-                                        "calibration_mode": next(
-                                            iter(
-                                                (m.selection_manifest or {}).get(
-                                                    "calibration_modes", []
-                                                )
-                                            ),
-                                            None,
-                                        ),
-                                    }
-                                    if m.pehe is not None:
-                                        res.pehe_values.append(m.pehe)
-                                    if m.cate_pred is not None:
-                                        y_cf = y_obs + m.cate_pred * (1 - rd.treatment)
-                                        res.kl_divergences.append(
-                                            _compute_distributional_divergence(y_obs, y_cf)
-                                        )
-                                        calibration_record["eceth"] = eceth(ct, m.cate_pred)
-                                    res.calibration_records.append(calibration_record)
-                                except Exception:
-                                    res = out[method_name]
-                                    res.n_failed += 1
-                                    res.ate_biases.append(float("nan"))
-                                    res.ci_covers.append(False)
-                                    res.ci_widths.append(float("nan"))
-                                    res.kl_divergences.append(float("nan"))
+                                _score_attempt(
+                                    out[method_name],
+                                    fn,
+                                    rd,
+                                    rng,
+                                    replication=replication,
+                                    cate_true=ct,
+                                )
                         return out
 
                     return runner
@@ -1248,92 +1272,42 @@ def build_realcause_harness(
                             max_failure_rate=0.30,
                         ),
                         tags=("realcause", "real", "research_acceptance"),
+                        interval_plan=CaseIntervalPlan(
+                            kind="estimation",
+                            methods=tuple(family_methods),
+                            replications=tuple(f"dataset:{row[0]}" for row in family_datasets),
+                        ),
                         timeout_s=1800.0,
                     )
                 )
         else:
             for ds_name, real_data, cate_true, ate_true in real_datasets:
+                dataset_methods = _make_method_fns(
+                    seed_offset=seed,
+                    tier=tier,
+                    dataset_name=ds_name,
+                    method_profile=method_profile,
+                )
 
                 def _make_runner(
-                    rd=real_data,
-                    ct=cate_true,
-                    at=ate_true,
-                    dn=ds_name,
-                    mf=_make_method_fns(
-                        seed_offset=seed,
-                        tier=tier,
-                        dataset_name=ds_name,
-                        method_profile=method_profile,
-                    ),
-                ):
+                    rd: HTEObservationalData = real_data,
+                    ct: np.ndarray = cate_true,
+                    at: float = ate_true,
+                    dn: str = ds_name,
+                    mf: dict[
+                        str, Callable[[HTEObservationalData, np.random.Generator], RealCauseMetrics]
+                    ] = dataset_methods,
+                ) -> Callable[[], dict[str, DatasetResult]]:
                     def runner() -> dict[str, DatasetResult]:
                         rng = np.random.default_rng(seed)
-                        out: dict[str, DatasetResult] = {}
-                        y_obs = rd.outcome.copy()
+                        out = _empty_results(dn, mf, 1, at)
+                        replication = IntervalReplication.from_input(
+                            f"realcause::real_{dn}", f"dataset:{dn}", rd, ct, at
+                        )
                         for name, fn in mf.items():
-                            try:
-                                m = fn(rd, rng)
-                                m.ate_true = at
-                                m.cate_true = ct
-
-                                kl_vals: list[float] = []
-                                if not m.failed and m.cate_pred is not None:
-                                    y_cf = y_obs + m.cate_pred * (1 - rd.treatment)
-                                    kl_vals.append(_compute_distributional_divergence(y_obs, y_cf))
-
-                                r = DatasetResult(
-                                    dataset_name=dn,
-                                    method_name=name,
-                                    n_reps=1,
-                                    ate_true=at,
-                                    ate_biases=[m.ate_bias] if not m.failed else [float("nan")],
-                                    ci_covers=[m.ci_covers] if not m.failed else [False],
-                                    ci_widths=[m.ci_width] if not m.failed else [float("nan")],
-                                    pehe_values=[m.pehe]
-                                    if (not m.failed and m.pehe is not None)
-                                    else [],
-                                    kl_divergences=kl_vals,
-                                    n_failed=1 if m.failed else 0,
-                                    selection_records=[m.selection_manifest]
-                                    if (not m.failed and m.selection_manifest)
-                                    else [],
-                                    overlap_records=[m.overlap_diagnostics]
-                                    if (not m.failed and m.overlap_diagnostics)
-                                    else [],
-                                    calibration_records=[
-                                        {
-                                            "ci_coverage": 1.0 if m.ci_covers else 0.0,
-                                            "ci_width": m.ci_width,
-                                            "calibration_mode": next(
-                                                iter(
-                                                    (m.selection_manifest or {}).get(
-                                                        "calibration_modes", []
-                                                    )
-                                                ),
-                                                None,
-                                            ),
-                                            "eceth": eceth(ct, m.cate_pred)
-                                            if m.cate_pred is not None
-                                            else float("nan"),
-                                        }
-                                    ]
-                                    if not m.failed
-                                    else [],
-                                )
-                                out[name] = r
-                            except Exception:
-                                out[name] = DatasetResult(
-                                    dataset_name=dn,
-                                    method_name=name,
-                                    n_reps=1,
-                                    ate_true=at,
-                                    ate_biases=[float("nan")],
-                                    ci_covers=[False],
-                                    ci_widths=[float("nan")],
-                                    pehe_values=[],
-                                    kl_divergences=[float("nan")],
-                                    n_failed=1,
-                                )
+                            _score_attempt(
+                                out[name], fn, rd, rng, replication=replication, cate_true=ct
+                            )
                         return out
 
                     return runner
@@ -1352,6 +1326,11 @@ def build_realcause_harness(
                             max_failure_rate=0.30,
                         ),
                         tags=("realcause", "real", "local_evidence"),
+                        interval_plan=CaseIntervalPlan(
+                            kind="estimation",
+                            methods=tuple(dataset_methods),
+                            replications=(f"dataset:{ds_name}",),
+                        ),
                         timeout_s=300.0,
                     )
                 )
@@ -1632,45 +1611,45 @@ def main() -> None:
             gate_method_set=REALCAUSE_GATE_METHOD_SET,
             method_presence=method_presence,
         )
+        payload = build_report_payload(
+            report,
+            suite_id="estimation_realcause",
+            mode=mode.value,
+            preflight=preflight,
+            sub_circuit="realcause",
+            include_case_payload=True,
+            aggregate_metrics={
+                "method_summary": aggregate_summary,
+                "ranking_summary": ranking_summary,
+                "distributional_ranking_summary": distributional_ranking,
+                "case_groups": grouped_summary,
+                "flagship_scorecard": flagship_scorecard,
+            },
+            standardized_metrics=standardized_summary,
+            method_groups=method_manifest,
+            method_manifest=method_manifest,
+            gate_method_set=list(REALCAUSE_GATE_METHOD_SET),
+            flagship_presence=method_presence.get(REALCAUSE_FLAGSHIP_METHOD, {}),
+            exploratory_methods=[
+                method_name
+                for method_name, meta in method_manifest.items()
+                if meta.get("benchmark_role") == "exploratory"
+            ],
+            selection_manifest=selection_manifest,
+            overlap_diagnostics=overlap_diagnostics,
+            calibration_metrics=calibration_metrics,
+            dataset_group_summaries=dataset_group_summaries,
+            claim_profile_targets=["full_stack_publication_claim"],
+            literature_anchor=REALCAUSE_LITERATURE_ANCHOR,
+            blockers=[
+                case.name
+                for case in report.cases
+                if not case.passed or case.runtime_budget_exceeded
+            ],
+            extra={"method_profile": method_profile},
+        )
         with open(args.json_out, "w") as f:
-            json.dump(
-                build_report_payload(
-                    report,
-                    suite_id="estimation_realcause",
-                    mode=mode.value,
-                    preflight=preflight,
-                    sub_circuit="realcause",
-                    include_case_payload=True,
-                    aggregate_metrics={
-                        "method_summary": aggregate_summary,
-                        "ranking_summary": ranking_summary,
-                        "distributional_ranking_summary": distributional_ranking,
-                        "case_groups": grouped_summary,
-                        "flagship_scorecard": flagship_scorecard,
-                    },
-                    standardized_metrics=standardized_summary,
-                    method_groups=method_manifest,
-                    method_manifest=method_manifest,
-                    gate_method_set=list(REALCAUSE_GATE_METHOD_SET),
-                    flagship_presence=method_presence.get(REALCAUSE_FLAGSHIP_METHOD, {}),
-                    exploratory_methods=[
-                        method_name
-                        for method_name, meta in method_manifest.items()
-                        if meta.get("benchmark_role") == "exploratory"
-                    ],
-                    selection_manifest=selection_manifest,
-                    overlap_diagnostics=overlap_diagnostics,
-                    calibration_metrics=calibration_metrics,
-                    dataset_group_summaries=dataset_group_summaries,
-                    claim_profile_targets=["full_stack_publication_claim"],
-                    literature_anchor=REALCAUSE_LITERATURE_ANCHOR,
-                    public_claim_eligible=True,
-                    blockers=[case.name for case in report.cases if not case.passed],
-                    extra={"method_profile": method_profile},
-                ),
-                f,
-                indent=2,
-            )
+            json.dump(seal_sibling_report(payload, report.interval_plan), f, indent=2)
 
     n_fail = sum(1 for cr in report.cases if cr.verdict not in (Verdict.PASS.value, Verdict.PASS))
     sys.exit(0 if n_fail == 0 else 2)

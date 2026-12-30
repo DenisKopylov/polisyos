@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import dataclasses
+import math
+from collections.abc import Mapping
+from numbers import Real
 from typing import Any
 
 import numpy as np
@@ -28,6 +31,67 @@ class ExtractedPolicyOSResult:
     hte_metadata: dict[str, Any] | None = None
     failed: bool = False
     fail_reason: str = ""
+    ate_interval_reported: bool = True
+
+
+_ABSENT = object()
+
+
+def _output_field(output: object, name: str, default: object = None) -> object:
+    if isinstance(output, Mapping):
+        return output.get(name, default)
+    return getattr(output, name, default)
+
+
+def _declined_estimate(reason: str) -> ExtractedPolicyOSResult:
+    return ExtractedPolicyOSResult(
+        ate_pred=float("nan"),
+        ate_ci_lower=float("nan"),
+        ate_ci_upper=float("nan"),
+        cate_pred=None,
+        failed=True,
+        fail_reason=reason,
+        ate_interval_reported=False,
+    )
+
+
+def _interval_pair(
+    output: object, lower_name: str, upper_name: str
+) -> tuple[object, object] | None:
+    lower = _output_field(output, lower_name)
+    upper = _output_field(output, upper_name)
+    return None if lower is None and upper is None else (lower, upper)
+
+
+def _reported_interval_bounds(interval: object, *sources: object) -> tuple[float, float, bool]:
+    """Distinguish a withheld interval from a malformed reporting attempt."""
+    flags = [
+        _output_field(source, name, _ABSENT)
+        for source in sources
+        for name in ("ate_interval_reported", "interval_reported")
+    ]
+    missing = float("nan")
+    if any(flag is False for flag in flags):
+        return missing, missing, False
+    reported = any(flag is not _ABSENT for flag in flags)
+    if any(flag is not _ABSENT and type(flag) is not bool for flag in flags):
+        return missing, missing, True
+    if interval is None:
+        return missing, missing, reported
+    try:
+        if not isinstance(interval, (tuple, list, np.ndarray)):
+            return missing, missing, True
+        lower, upper = interval
+        if not all(
+            isinstance(bound, Real) and not isinstance(bound, bool) for bound in (lower, upper)
+        ):
+            return missing, missing, True
+        lower, upper = float(lower), float(upper)
+    except (TypeError, ValueError, OverflowError):
+        return missing, missing, True
+    if lower > upper or not math.isfinite(upper - lower):
+        return missing, missing, True
+    return lower, upper, True
 
 
 def _feature_names(data: Any) -> list[str]:
@@ -192,8 +256,20 @@ def extract_policyos_result(
     method_class: type,
     data: Any,
     result: dict[str, Any],
+    *,
+    reported_evidence_only: bool = True,
 ) -> ExtractedPolicyOSResult:
-    def _selection_manifest_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Read a benchmark estimate and its available uncertainty.
+
+    A missing interval stays unavailable even when a point estimate is
+    available. The current interval projection takes precedence over legacy
+    report and HTE fields. An explicitly declined result remains declined.
+    A malformed attempted interval keeps its reported flag and invalid bounds.
+    Set `reported_evidence_only=False` to read older report objects without a
+    status when they contain a point estimate.
+    """
+
+    def _selection_manifest_from_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
         nuisance_contract = payload.get("nuisance_contract") or {}
         nuisance_diagnostics = payload.get("nuisance_diagnostics") or {}
         selection_manifest = payload.get("selection_manifest")
@@ -223,28 +299,41 @@ def extract_policyos_result(
 
     report = result.get("report")
     hte = result.get("hte_result")
-    if report is not None and getattr(report, "point_estimate", None) is not None:
+    payload = result.get("result")
+    for output in (report, result, payload):
+        status = _output_field(output, "status")
+        if status is not None and (
+            not isinstance(status, str) or status not in ("success", "candidate")
+        ):
+            reason = (
+                _output_field(output, "status_reason") or f"estimation withheld by status {status}"
+            )
+            return _declined_estimate(str(reason))
+    report_status = getattr(report, "status", None)
+    status_allows_point = report_status == "success" or (
+        report_status is None and not reported_evidence_only
+    )
+    if report is not None and (
+        not status_allows_point or getattr(report, "point_estimate", None) is None
+    ):
+        return _declined_estimate(
+            str(_output_field(report, "status_reason") or "estimation report withheld")
+        )
+    if report is not None:
         ate_pred = float(report.point_estimate)
-        interval = getattr(report, "confidence_interval", None)
-        if interval is not None and len(interval) == 2:
-            ate_ci_lower = float(interval[0])
-            ate_ci_upper = float(interval[1])
-        elif (
-            getattr(report, "ci_lower", None) is not None
-            and getattr(report, "ci_upper", None) is not None
-        ):
-            ate_ci_lower = float(report.ci_lower)
-            ate_ci_upper = float(report.ci_upper)
-        elif (
-            hte is not None
-            and getattr(hte, "ate_ci_lower", None) is not None
-            and getattr(hte, "ate_ci_upper", None) is not None
-        ):
-            ate_ci_lower = float(hte.ate_ci_lower)
-            ate_ci_upper = float(hte.ate_ci_upper)
-        else:
-            ate_ci_lower = ate_pred - 0.5
-            ate_ci_upper = ate_pred + 0.5
+        interval = getattr(report, "reported_confidence_interval", _ABSENT)
+        interval_sources = (result, report)
+        if interval is _ABSENT:
+            interval_sources += (payload,)
+            interval = getattr(report, "confidence_interval", None)
+            if interval is None:
+                interval = _interval_pair(report, "ci_lower", "ci_upper")
+            if interval is None:
+                interval_sources += (hte,)
+                interval = _interval_pair(hte, "ate_ci_lower", "ate_ci_upper")
+        ate_ci_lower, ate_ci_upper, interval_reported = _reported_interval_bounds(
+            interval, *interval_sources
+        )
 
         cate_pred = None
         raw_cate_values = getattr(hte, "cate_values", None) if hte is not None else None
@@ -253,9 +342,9 @@ def extract_policyos_result(
         cate_ci_lower_values = None
         cate_ci_upper_values = None
         if hte is not None and getattr(hte, "cate_ci_lower_values", None) is not None:
-            cate_ci_lower_values = np.asarray(getattr(hte, "cate_ci_lower_values"), dtype=float)
+            cate_ci_lower_values = np.asarray(hte.cate_ci_lower_values, dtype=float)
         if hte is not None and getattr(hte, "cate_ci_upper_values", None) is not None:
-            cate_ci_upper_values = np.asarray(getattr(hte, "cate_ci_upper_values"), dtype=float)
+            cate_ci_upper_values = np.asarray(hte.cate_ci_upper_values, dtype=float)
 
         feature_importances = None
         raw_feature_importances = (
@@ -296,13 +385,17 @@ def extract_policyos_result(
             feature_importances=feature_importances,
             selection_manifest=selection_manifest,
             hte_metadata=getattr(hte, "metadata", None) if hte is not None else None,
+            ate_interval_reported=interval_reported,
         )
 
-    payload = result.get("result")
-    if isinstance(payload, dict) and payload.get("ate") is not None:
+    if isinstance(payload, Mapping) and payload.get("ate") is not None:
         ate_pred = float(payload["ate"])
-        ate_ci_lower = float(payload.get("ci_lower", ate_pred - 0.5))
-        ate_ci_upper = float(payload.get("ci_upper", ate_pred + 0.5))
+        interval = payload.get("reported_confidence_interval", _ABSENT)
+        if interval is _ABSENT:
+            interval = _interval_pair(payload, "ci_lower", "ci_upper")
+        ate_ci_lower, ate_ci_upper, interval_reported = _reported_interval_bounds(
+            interval, result, payload
+        )
 
         cate_pred = None
         raw_cate = payload.get("cate_predictions")
@@ -349,16 +442,9 @@ def extract_policyos_result(
             nuisance_config=payload.get("nuisance_config"),
             selection_manifest=_selection_manifest_from_payload(payload),
             hte_metadata=payload.get("metadata"),
+            ate_interval_reported=interval_reported,
         )
 
-    fail_reason = getattr(report, "status_reason", None) if report is not None else None
-    return ExtractedPolicyOSResult(
-        ate_pred=float("nan"),
-        ate_ci_lower=float("nan"),
-        ate_ci_upper=float("nan"),
-        cate_pred=None,
-        feature_importances=None,
-        failed=True,
-        fail_reason=fail_reason
-        or f"unsupported PolicyOS benchmark payload from {method_class.__name__}",
+    return _declined_estimate(
+        f"unsupported PolicyOS benchmark payload from {method_class.__name__}"
     )

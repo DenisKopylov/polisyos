@@ -34,9 +34,12 @@ import math
 import os
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 # ---------------------------------------------------------------------------
 # Path bootstrap
@@ -79,6 +82,16 @@ from benchmarks.harness import (  # noqa: E402
 )
 from benchmarks.method_registry import build_method_registry, infer_method_group
 from benchmarks.policyos_runner import extract_policyos_result, invoke_policyos_method
+from benchmarks.replication_evidence import (  # noqa: E402
+    BoundIntervalAttempt,
+    CaseIntervalPlan,
+    IntervalAttempt,
+    IntervalReplication,
+    issue,
+    seal_sibling_report,
+    seed_attempt_ids,
+    tally,
+)
 from benchmarks.reporting import build_preflight, build_report_payload, print_preflight
 from benchmarks.research_metrics import (
     basic_overlap_diagnostics,
@@ -226,6 +239,7 @@ class LBIDDMetrics:
     overlap_diagnostics: dict[str, Any] = dataclasses.field(default_factory=dict)
     failed: bool = False
     fail_reason: str = ""
+    ate_interval_reported: bool = True
 
     @property
     def ate_bias(self) -> float:
@@ -262,6 +276,8 @@ class LBIDDResult:
     calibration_records: list[dict[str, Any]] = dataclasses.field(default_factory=list)
     prioritization_records: list[dict[str, Any]] = dataclasses.field(default_factory=list)
 
+    attempts: list[BoundIntervalAttempt] = dataclasses.field(default_factory=list)
+
     @property
     def ate_rmse(self) -> float:
         valid = [b for b in self.ate_biases if math.isfinite(b)]
@@ -271,7 +287,21 @@ class LBIDDResult:
 
     @property
     def ci_coverage(self) -> float:
-        return float(np.mean(self.ci_covers)) if self.ci_covers else float("nan")
+        return sum(self.ci_covers) / self.n_reps if self.n_reps else float("nan")
+
+    @property
+    def ci_coverage_conditional(self) -> float:
+        """Return coverage among replications that supplied a usable interval."""
+        coverage = tally(self.attempts).conditional_coverage
+        return coverage if coverage is not None else float("nan")
+
+    def record_interval(self, attempt: BoundIntervalAttempt, *, bias: float = float("nan")) -> None:
+        """Append exactly one outcome for this scheduled replication."""
+        self.attempts.append(attempt)
+        self.ate_biases.append(bias)
+        self.ci_covers.append(attempt.covers)
+        self.ci_widths.append(attempt.width if attempt.width is not None else float("nan"))
+        self.n_failed += int(not attempt.estimate_available)
 
     @property
     def pehe_mean(self) -> float:
@@ -400,13 +430,14 @@ def _baseline_ols(data: HTEObservationalData, rng: np.random.Generator) -> LBIDD
         ci_lo = float(np.percentile(boot_ates, 2.5))
         ci_hi = float(np.percentile(boot_ates, 97.5))
     else:
-        ci_lo, ci_hi = ate_pred - 0.2, ate_pred + 0.2
+        ci_lo = ci_hi = float("nan")
 
     return LBIDDMetrics(
         ate_true=0.0,
         ate_pred=ate_pred,
         ate_ci_lower=ci_lo,
         ate_ci_upper=ci_hi,
+        ate_interval_reported=bool(boot_ates),
         cate_true=None,
         cate_pred=cate_pred,
         method_name="ols",
@@ -535,7 +566,7 @@ def _run_policy_os_method(
             fail_reason=str(exc),
         )
 
-    extracted = extract_policyos_result(method_class, data, result)
+    extracted = extract_policyos_result(method_class, data, result, reported_evidence_only=True)
     if extracted.failed:
         return LBIDDMetrics(
             ate_true=0.0,
@@ -579,6 +610,7 @@ def _run_policy_os_method(
         ate_pred=ate_pred,
         ate_ci_lower=ate_ci_lower,
         ate_ci_upper=ate_ci_upper,
+        ate_interval_reported=extracted.ate_interval_reported,
         cate_true=None,
         cate_pred=cate_pred,
         method_name=method_class.__name__,
@@ -601,16 +633,10 @@ def _run_policy_os_method(
 # ---------------------------------------------------------------------------
 
 
-def _run_lbidd_replications(
-    dgp_kwargs: dict[str, Any],
-    method_fns: dict[str, Any],
-    n_obs: int,
-    n_reps: int,
-    dgp_name: str,
-    base_seed: int = 0,
+def _empty_results(
+    dgp_name: str, methods: dict[str, Any], n_reps: int, ate_true: float
 ) -> dict[str, LBIDDResult]:
-    ate_true = float(dgp_kwargs.get("tau_ate", 0.5))
-    results: dict[str, LBIDDResult] = {
+    return {
         name: LBIDDResult(
             dgp_name=dgp_name,
             method_name=name,
@@ -622,63 +648,104 @@ def _run_lbidd_replications(
             pehe_values=[],
             n_failed=0,
         )
-        for name in method_fns
+        for name in methods
     }
 
-    for rep in range(n_reps):
+
+def _score_attempt(
+    res: LBIDDResult,
+    method_fn: Callable[[HTEObservationalData, np.random.Generator], LBIDDMetrics],
+    data: HTEObservationalData,
+    rng: np.random.Generator,
+    *,
+    replication: IntervalReplication,
+    cate_true: np.ndarray,
+) -> None:
+    ate_true = replication.truth
+
+    def record(
+        outcome: IntervalAttempt, *, point: float | None = None, bias: float = float("nan")
+    ) -> None:
+        res.record_interval(replication.record(res.method_name, outcome, point=point), bias=bias)
+
+    if ate_true is None:
+        record(IntervalAttempt(failure="invalid_ground_truth"))
+        return
+    try:
+        metrics = method_fn(data, rng)
+    except Exception as exc:
+        record(IntervalAttempt(failure=issue("estimator_error", str(exc))))
+        return
+    if metrics.failed:
+        record(IntervalAttempt(failure=issue("estimator_withheld", metrics.fail_reason)))
+        return
+
+    metrics.ate_true = ate_true
+    metrics.cate_true = cate_true
+    attempt = IntervalAttempt.from_estimate(
+        truth=ate_true,
+        point=metrics.ate_pred,
+        lower=metrics.ate_ci_lower,
+        upper=metrics.ate_ci_upper,
+        reported=metrics.ate_interval_reported,
+    )
+    bias = metrics.ate_bias
+    record(attempt, point=metrics.ate_pred, bias=bias if math.isfinite(bias) else float("nan"))
+    if metrics.selection_manifest:
+        res.selection_records.append(metrics.selection_manifest)
+    if metrics.overlap_diagnostics:
+        res.overlap_records.append(metrics.overlap_diagnostics)
+    calibration_record: dict[str, Any] = {
+        "ci_coverage": float(attempt.covers) if attempt.width is not None else float("nan"),
+        "ci_width": attempt.width,
+        "calibration_mode": next(
+            iter(metrics.selection_manifest.get("calibration_modes", [])), None
+        ),
+    }
+    prediction = metrics.cate_pred
+    if (
+        prediction is not None
+        and prediction.shape == cate_true.shape
+        and np.isfinite(prediction).all()
+    ):
+        if (pehe := metrics.pehe) is not None and math.isfinite(pehe):
+            res.pehe_values.append(pehe)
+        calibration_record["eceth"] = eceth(cate_true, prediction)
+        res.prioritization_records.append(
+            {
+                "rate": rank_weighted_ate(cate_true, prediction),
+                "policy_value_top_q": policy_value_top_q(cate_true, prediction),
+            }
+        )
+    res.calibration_records.append(calibration_record)
+
+
+def _run_lbidd_replications(
+    dgp_kwargs: dict[str, Any],
+    method_fns: dict[str, Any],
+    n_obs: int,
+    n_reps: int,
+    dgp_name: str,
+    base_seed: int = 0,
+) -> dict[str, LBIDDResult]:
+    ate_true = float(dgp_kwargs.get("tau_ate", 0.5))
+    results = _empty_results(dgp_name, method_fns, n_reps, ate_true)
+    case_id = f"lbidd::{dgp_name}"
+    for rep, identity in enumerate(seed_attempt_ids(base_seed, n_reps)):
         rng = np.random.default_rng(base_seed + rep)
         try:
             data, cate_true = _dgp_lbidd(n_obs, rng, **dgp_kwargs)
-        except Exception:
+        except Exception as exc:
+            attempt = IntervalAttempt(failure=issue("input_error", str(exc)))
+            replication = IntervalReplication(case_id, identity)
+            for res in results.values():
+                res.record_interval(replication.record(res.method_name, attempt))
             continue
-
-        for name, method_fn in method_fns.items():
-            res = results[name]
-            try:
-                m = method_fn(data, rng)
-                m.ate_true = ate_true
-                m.cate_true = cate_true
-                if m.failed:
-                    res.n_failed += 1
-                    res.ate_biases.append(float("nan"))
-                    res.ci_covers.append(False)
-                    res.ci_widths.append(float("nan"))
-                else:
-                    res.ate_biases.append(m.ate_bias)
-                    res.ci_covers.append(m.ci_covers)
-                    res.ci_widths.append(m.ci_width)
-                    if m.selection_manifest:
-                        res.selection_records.append(m.selection_manifest)
-                    if m.overlap_diagnostics:
-                        res.overlap_records.append(m.overlap_diagnostics)
-                    calibration_record = {
-                        "ci_coverage": 1.0 if m.ci_covers else 0.0,
-                        "ci_width": m.ci_width,
-                        "calibration_mode": next(
-                            iter((m.selection_manifest or {}).get("calibration_modes", [])),
-                            None,
-                        ),
-                    }
-                    if m.cate_pred is not None and cate_true is not None:
-                        # Use the actual cate_true
-                        m.cate_true = cate_true
-                        p = m.pehe
-                        if p is not None:
-                            res.pehe_values.append(p)
-                        calibration_record["eceth"] = eceth(cate_true, m.cate_pred)
-                        res.prioritization_records.append(
-                            {
-                                "rate": rank_weighted_ate(cate_true, m.cate_pred),
-                                "policy_value_top_q": policy_value_top_q(cate_true, m.cate_pred),
-                            }
-                        )
-                    res.calibration_records.append(calibration_record)
-            except Exception:
-                res.n_failed += 1
-                res.ate_biases.append(float("nan"))
-                res.ci_covers.append(False)
-                res.ci_widths.append(float("nan"))
-
+        replication = IntervalReplication.from_input(case_id, identity, data, cate_true, ate_true)
+        for name, fn in method_fns.items():
+            _score_attempt(
+                results[name], fn, data, rng, replication=replication, cate_true=cate_true
+            )
     return results
 
 
@@ -726,6 +793,11 @@ def _lbidd_case(
         runner=runner,
         checker=checker,
         tags=("lbidd",),
+        interval_plan=CaseIntervalPlan(
+            kind="estimation",
+            methods=tuple(method_fns),
+            replications=seed_attempt_ids(seed, n_reps),
+        ),
         timeout_s=1800.0,
     )
 
@@ -1109,79 +1181,26 @@ def build_lbidd_harness(
                     batch_name=f"batch_{batch_index:02d}",
                 ):
                     def runner() -> dict[str, LBIDDResult]:
-                        out: dict[str, LBIDDResult] = {
-                            name: LBIDDResult(
-                                dgp_name=batch_name,
-                                method_name=name,
-                                n_reps=len(datasets),
-                                ate_true=float("nan"),
-                                ate_biases=[],
-                                ci_covers=[],
-                                ci_widths=[],
-                                pehe_values=[],
-                                n_failed=0,
-                            )
-                            for name in mf
-                        }
-                        for dataset_offset, (_dataset_name, rd, ct) in enumerate(datasets):
+                        out = _empty_results(batch_name, mf, len(datasets), float("nan"))
+                        for dataset_offset, (name_on_disk, rd, ct) in enumerate(datasets):
                             at = float(np.mean(ct))
                             rng = np.random.default_rng(seed + dataset_offset)
+                            replication = IntervalReplication.from_input(
+                                f"lbidd::research_{batch_name}",
+                                f"dataset:{name_on_disk}",
+                                rd,
+                                ct,
+                                at,
+                            )
                             for method_name, fn in mf.items():
-                                try:
-                                    m = fn(rd, rng)
-                                    m.ate_true = at
-                                    m.cate_true = ct
-                                    res = out[method_name]
-                                    if m.failed:
-                                        res.n_failed += 1
-                                        res.ate_biases.append(float("nan"))
-                                        res.ci_covers.append(False)
-                                        res.ci_widths.append(float("nan"))
-                                    else:
-                                        res.ate_biases.append(m.ate_bias)
-                                        res.ci_covers.append(m.ci_covers)
-                                        res.ci_widths.append(m.ci_width)
-                                        if m.selection_manifest:
-                                            res.selection_records.append(m.selection_manifest)
-                                        if m.overlap_diagnostics:
-                                            res.overlap_records.append(m.overlap_diagnostics)
-                                        calibration_record = {
-                                            "ci_coverage": 1.0 if m.ci_covers else 0.0,
-                                            "ci_width": m.ci_width,
-                                            "calibration_mode": next(
-                                                iter(
-                                                    (m.selection_manifest or {}).get(
-                                                        "calibration_modes", []
-                                                    )
-                                                ),
-                                                None,
-                                            ),
-                                        }
-                                        if m.pehe is not None:
-                                            res.pehe_values.append(m.pehe)
-                                            calibration_record["eceth"] = (
-                                                eceth(ct, m.cate_pred)
-                                                if m.cate_pred is not None
-                                                else float("nan")
-                                            )
-                                            res.prioritization_records.append(
-                                                {
-                                                    "rate": rank_weighted_ate(ct, m.cate_pred)
-                                                    if m.cate_pred is not None
-                                                    else float("nan"),
-                                                    "policy_value_top_q": policy_value_top_q(
-                                                        ct, m.cate_pred
-                                                    )
-                                                    if m.cate_pred is not None
-                                                    else float("nan"),
-                                                }
-                                            )
-                                        res.calibration_records.append(calibration_record)
-                                except Exception:
-                                    out[method_name].n_failed += 1
-                                    out[method_name].ate_biases.append(float("nan"))
-                                    out[method_name].ci_covers.append(False)
-                                    out[method_name].ci_widths.append(float("nan"))
+                                _score_attempt(
+                                    out[method_name],
+                                    fn,
+                                    rd,
+                                    rng,
+                                    replication=replication,
+                                    cate_true=ct,
+                                )
                         return out
 
                     return runner
@@ -1200,6 +1219,11 @@ def build_lbidd_harness(
                             max_failure_rate=0.25,
                         ),
                         tags=("lbidd", "real", "research_acceptance"),
+                        interval_plan=CaseIntervalPlan(
+                            kind="estimation",
+                            methods=tuple(method_fns),
+                            replications=tuple(f"dataset:{row[0]}" for row in batch),
+                        ),
                         timeout_s=1800.0,
                     )
                 )
@@ -1212,77 +1236,14 @@ def build_lbidd_harness(
                 ):
                     def runner() -> dict[str, LBIDDResult]:
                         rng = np.random.default_rng(seed)
-                        out: dict[str, LBIDDResult] = {}
+                        out = _empty_results(dn, mf, 1, at)
+                        replication = IntervalReplication.from_input(
+                            f"lbidd::real_{dn}", f"dataset:{dn}", rd, ct, at
+                        )
                         for name, fn in mf.items():
-                            try:
-                                m = fn(rd, rng)
-                                m.ate_true = at
-                                m.cate_true = ct
-                                r = LBIDDResult(
-                                    dgp_name=dn,
-                                    method_name=name,
-                                    n_reps=1,
-                                    ate_true=at,
-                                    ate_biases=[m.ate_bias] if not m.failed else [float("nan")],
-                                    ci_covers=[m.ci_covers] if not m.failed else [False],
-                                    ci_widths=[m.ci_width] if not m.failed else [float("nan")],
-                                    pehe_values=[m.pehe]
-                                    if (not m.failed and m.pehe is not None)
-                                    else [],
-                                    n_failed=1 if m.failed else 0,
-                                    selection_records=[m.selection_manifest]
-                                    if (not m.failed and m.selection_manifest)
-                                    else [],
-                                    overlap_records=[m.overlap_diagnostics]
-                                    if (not m.failed and m.overlap_diagnostics)
-                                    else [],
-                                    calibration_records=[
-                                        {
-                                            "ci_coverage": 1.0 if m.ci_covers else 0.0,
-                                            "ci_width": m.ci_width,
-                                            "calibration_mode": next(
-                                                iter(
-                                                    (m.selection_manifest or {}).get(
-                                                        "calibration_modes", []
-                                                    )
-                                                ),
-                                                None,
-                                            ),
-                                            "eceth": eceth(ct, m.cate_pred)
-                                            if m.cate_pred is not None
-                                            else float("nan"),
-                                        }
-                                    ]
-                                    if not m.failed
-                                    else [],
-                                    prioritization_records=[
-                                        {
-                                            "rate": rank_weighted_ate(ct, m.cate_pred)
-                                            if m.cate_pred is not None
-                                            else float("nan"),
-                                            "policy_value_top_q": policy_value_top_q(
-                                                ct, m.cate_pred
-                                            )
-                                            if m.cate_pred is not None
-                                            else float("nan"),
-                                        }
-                                    ]
-                                    if (not m.failed and m.cate_pred is not None)
-                                    else [],
-                                )
-                                out[name] = r
-                            except Exception:
-                                out[name] = LBIDDResult(
-                                    dgp_name=dn,
-                                    method_name=name,
-                                    n_reps=1,
-                                    ate_true=at,
-                                    ate_biases=[float("nan")],
-                                    ci_covers=[False],
-                                    ci_widths=[float("nan")],
-                                    pehe_values=[],
-                                    n_failed=1,
-                                )
+                            _score_attempt(
+                                out[name], fn, rd, rng, replication=replication, cate_true=ct
+                            )
                         return out
 
                     return runner
@@ -1300,6 +1261,11 @@ def build_lbidd_harness(
                             max_failure_rate=0.25,
                         ),
                         tags=("lbidd", "real", "local_evidence"),
+                        interval_plan=CaseIntervalPlan(
+                            kind="estimation",
+                            methods=tuple(method_fns),
+                            replications=(f"dataset:{dgp_name}",),
+                        ),
                         timeout_s=1800.0,
                     )
                 )
@@ -1562,44 +1528,44 @@ def main() -> None:
             gate_method_set=LBIDD_GATE_METHOD_SET,
             method_presence=method_presence,
         )
+        payload = build_report_payload(
+            report,
+            suite_id="estimation_lbidd",
+            mode=mode.value,
+            preflight=preflight,
+            sub_circuit="lbidd",
+            include_case_payload=True,
+            aggregate_metrics={
+                "method_summary": aggregate_summary,
+                "ranking_summary": ranking_summary,
+                "case_groups": grouped_summary,
+                "flagship_scorecard": flagship_scorecard,
+            },
+            standardized_metrics=standardized_summary,
+            method_groups=method_manifest,
+            method_manifest=method_manifest,
+            gate_method_set=list(LBIDD_GATE_METHOD_SET),
+            flagship_presence=method_presence.get(LBIDD_FLAGSHIP_METHOD, {}),
+            exploratory_methods=[
+                method_name
+                for method_name, meta in method_manifest.items()
+                if meta.get("benchmark_role") == "exploratory"
+            ],
+            selection_manifest=selection_manifest,
+            overlap_diagnostics=overlap_diagnostics,
+            calibration_metrics=calibration_metrics,
+            prioritization_metrics=prioritization_metrics,
+            claim_profile_targets=["full_stack_publication_claim"],
+            literature_anchor=LBIDD_LITERATURE_ANCHOR,
+            blockers=[
+                case.name
+                for case in report.cases
+                if not case.passed or case.runtime_budget_exceeded
+            ],
+            extra={"method_profile": method_profile},
+        )
         with open(args.json_out, "w") as f:
-            json.dump(
-                build_report_payload(
-                    report,
-                    suite_id="estimation_lbidd",
-                    mode=mode.value,
-                    preflight=preflight,
-                    sub_circuit="lbidd",
-                    include_case_payload=True,
-                    aggregate_metrics={
-                        "method_summary": aggregate_summary,
-                        "ranking_summary": ranking_summary,
-                        "case_groups": grouped_summary,
-                        "flagship_scorecard": flagship_scorecard,
-                    },
-                    standardized_metrics=standardized_summary,
-                    method_groups=method_manifest,
-                    method_manifest=method_manifest,
-                    gate_method_set=list(LBIDD_GATE_METHOD_SET),
-                    flagship_presence=method_presence.get(LBIDD_FLAGSHIP_METHOD, {}),
-                    exploratory_methods=[
-                        method_name
-                        for method_name, meta in method_manifest.items()
-                        if meta.get("benchmark_role") == "exploratory"
-                    ],
-                    selection_manifest=selection_manifest,
-                    overlap_diagnostics=overlap_diagnostics,
-                    calibration_metrics=calibration_metrics,
-                    prioritization_metrics=prioritization_metrics,
-                    claim_profile_targets=["full_stack_publication_claim"],
-                    literature_anchor=LBIDD_LITERATURE_ANCHOR,
-                    public_claim_eligible=True,
-                    blockers=[case.name for case in report.cases if not case.passed],
-                    extra={"method_profile": method_profile},
-                ),
-                f,
-                indent=2,
-            )
+            json.dump(seal_sibling_report(payload, report.interval_plan), f, indent=2)
 
     n_fail = sum(1 for cr in report.cases if cr.verdict not in (Verdict.PASS.value, Verdict.PASS))
     sys.exit(0 if n_fail == 0 else 2)

@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
+from polisyos.scientist.methods.search.objective import (
+    OptimizationDirection,
+    RawMetricObjective,
+)
 from polisyos.scientist.methods.search.strategies.advanced_policy import (
     AdvancedSearchPolicyConfig,
     AdvancedSearchPolicyRolloutStatus,
@@ -30,15 +36,24 @@ def _space() -> SearchSpace:
 
 
 def _eval(candidate_id: str, score: float, fidelity: int, x: float) -> Evaluation:
+    source = {"search_score": score, "metric_units": {"search_score": "fixture-unit"}}
+    assessment = RawMetricObjective(
+        "search_score",
+        direction=OptimizationDirection.MAXIMIZE,
+        expected_unit="fixture-unit",
+    ).evaluate(source)
     return Evaluation(
         candidate_id=candidate_id,
         params={"x": x},
         params_normalized=(x,),
         objectives=[],
-        scalar_score=score,
+        scalar_score=assessment.raw_value,
         stage_a_passed=True,
+        stage_b_result=source,
         status=EvaluationStatus.SUCCESS,
         metadata={"fidelity": fidelity},
+        score_status=assessment.score_status,
+        score_assessment=assessment.score_assessment,
     )
 
 
@@ -96,6 +111,23 @@ def test_asha_promotes_only_top_rung_candidates() -> None:
     assert best.action == "promote"
     assert best.next_fidelity == 3
     assert worst.action == "stop"
+
+
+def test_asha_stops_invalid_current_without_assigning_a_rank() -> None:
+    valid_peers = [_eval("a", 0.9, 1, 0.1), _eval("b", 0.7, 1, 0.2)]
+    invalid = replace(
+        _eval("c", 0.8, 1, 0.3),
+        stage_a_passed=False,
+        status=EvaluationStatus.STAGE_A_REJECT,
+    )
+
+    decision = ASHAScheduler(eta=3, max_fidelity=9).decide([*valid_peers, invalid], invalid)
+
+    assert decision.action == "stop"
+    assert decision.reason == "current_evaluation_invalid"
+    assert decision.rank is None
+    assert decision.cutoff_rank is None
+    assert decision.next_fidelity is None
 
 
 def test_bohb_cma_and_gp_surrogate_are_deterministic_and_bounded() -> None:

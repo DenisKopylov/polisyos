@@ -225,6 +225,13 @@ class ASHAScheduler:
 
     def decide(self, evaluations: Sequence[Evaluation], current: Evaluation) -> ASHADecision:
         fidelity = _evaluation_fidelity(current)
+        if not current.is_valid:
+            return ASHADecision(
+                candidate_id=current.candidate_id,
+                action="stop",
+                current_fidelity=fidelity,
+                reason="current_evaluation_invalid",
+            )
         peers = [
             item for item in evaluations if item.is_valid and _evaluation_fidelity(item) == fidelity
         ]

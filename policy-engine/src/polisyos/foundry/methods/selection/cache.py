@@ -62,8 +62,8 @@ __all__ = [
     "RegistryPersistenceLayer",
 ]
 
-_SCHEMA_VERSION = "5"
-_SEMANTIC_SNAPSHOT_VERSION = 2
+_SCHEMA_VERSION = "6"
+_SEMANTIC_SNAPSHOT_VERSION = 3
 
 _CREATE_META = """
 CREATE TABLE IF NOT EXISTS _meta (
@@ -515,6 +515,13 @@ def _complete_signature_payload(signature) -> dict[str, Any]:
         p._stable_dict() for p in signature.representation_profiles
     ]
     payload["patch_targets"] = [contract._stable_dict() for contract in signature.patch_targets]
+    payload["preconditions"] = [
+        precondition.model_dump(mode="json")
+        for precondition in sorted(
+            signature.preconditions,
+            key=lambda item: (item.requirement_id, item.version),
+        )
+    ]
     for field_name, slots in (
         ("input_slots", signature.input_slots),
         ("output_slots", signature.output_slots),
@@ -535,6 +542,7 @@ def _complete_signature_payload(signature) -> dict[str, Any]:
     for parameter_payload in payload["parameters"]:
         parameter = parameters_by_name[parameter_payload["name"]]
         parameter_payload["description"] = parameter.description
+        parameter_payload["effect_on_target"] = parameter.effect_on_target.value
     return payload
 
 
@@ -632,7 +640,7 @@ def _slot_from_payload(payload: dict[str, Any]):
 
 
 def _parameter_from_payload(payload: dict[str, Any]):
-    from polisyos.foundry.methods.base import ParameterSpec
+    from polisyos.foundry.methods.base import ParameterEffectOnTarget, ParameterSpec
 
     bounds = payload.get("bounds", (None, None))
     return ParameterSpec(
@@ -641,10 +649,12 @@ def _parameter_from_payload(payload: dict[str, Any]):
         is_static=bool(payload.get("is_static", False)),
         bounds=tuple(_restore_stable_value(bounds)),
         description=str(payload.get("description", "")),
+        effect_on_target=ParameterEffectOnTarget(str(payload["effect_on_target"])),
     )
 
 
 def _signature_from_payload(payload: dict[str, Any]):
+    from polisyos.core.contracts import MethodPreconditionSpec
     from polisyos.foundry.methods.base import (
         ComplexityClass,
         ComputeBackend,
@@ -658,6 +668,8 @@ def _signature_from_payload(payload: dict[str, Any]):
 
     if "representation_profiles" not in payload:
         raise ValueError("cache_signature_representation_profiles_missing")
+    if "preconditions" not in payload:
+        raise ValueError("cache_signature_preconditions_missing")
     profiles = tuple(
         MethodRepresentationProfile(
             **{**row, "identification_mode": IdentificationMode(row["identification_mode"])}
@@ -685,6 +697,9 @@ def _signature_from_payload(payload: dict[str, Any]):
         commutes_with=frozenset(payload.get("commutes_with", [])),
         conflicts_with=frozenset(payload.get("conflicts_with", [])),
         requires=frozenset(payload.get("requires", [])),
+        preconditions=tuple(
+            MethodPreconditionSpec.model_validate(row) for row in payload["preconditions"]
+        ),
         supports_jit=bool(payload.get("supports_jit", True)),
         supports_vmap=bool(payload.get("supports_vmap", True)),
         supports_grad=bool(payload.get("supports_grad", True)),

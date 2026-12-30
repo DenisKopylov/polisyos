@@ -8,11 +8,12 @@ import subprocess
 import sys
 import textwrap
 import threading
-from dataclasses import fields
+from dataclasses import fields, replace
 from typing import ClassVar
 
 import pytest
 
+from polisyos.core.contracts import MethodPreconditionSpec
 from polisyos.core.observability import DeterminismTier
 from polisyos.foundry.methods.base import (
     ComplexityClass,
@@ -23,6 +24,7 @@ from polisyos.foundry.methods.base import (
     MethodKind,
     MethodMetadata,
     MethodSignature,
+    ParameterEffectOnTarget,
     ParameterSpec,
     SideEffectProfile,
     SlotSpec,
@@ -235,6 +237,7 @@ class _CompleteFieldMethod:
                 is_static=True,
                 bounds=(0, 2),
                 description="String that resembles a stable float",
+                effect_on_target=ParameterEffectOnTarget.TARGET_DEFINING,
             ),
         ),
         fidelity=FidelityLevel.MEDIUM,
@@ -248,6 +251,17 @@ class _CompleteFieldMethod:
         commutes_with=frozenset({"tests.cache.other@1.0.0"}),
         conflicts_with=frozenset({"tests.cache.conflict@1.0.0"}),
         requires=frozenset({"tests.cache.prerequisite@1.0.0"}),
+        preconditions=(
+            MethodPreconditionSpec(
+                requirement_id="input_is_nonempty",
+                version="1.0.0",
+                input_ports=("input",),
+                checker_fqn="tests.cache:check_nonempty@1.0.0",
+                evidence_kind="input_shape",
+                unknown_disposition="blocked",
+                violated_disposition="blocked",
+            ),
+        ),
         supports_jit=False,
         supports_vmap=False,
         supports_grad=False,
@@ -522,6 +536,40 @@ def test_cache_validity_tracks_contract_drift_without_changing_legacy_digest(tmp
     assert restored_metadata.contracts == _CONTRACTS
 
 
+def test_cache_validity_tracks_typed_signature_precondition_drift(tmp_path) -> None:
+    original = _CompleteFieldMethod.signature
+    target = (_CompleteFieldMethod.__module__, _CompleteFieldMethod.__qualname__)
+    registry = MethodRegistry._create_fresh()
+    registry.register_lazy(
+        original,
+        _CompleteFieldMethod.metadata,
+        factory=lambda: _CompleteFieldMethod,
+        import_target=target,
+    )
+    layer = RegistryPersistenceLayer(tmp_path / "precondition-registry.sqlite")
+    assert layer.snapshot_from(registry) == 1
+    assert layer.is_cache_valid(registry)
+    assert _complete_signature_payload(_EagerMethod.signature)["preconditions"] == []
+
+    changed_precondition = MethodPreconditionSpec(
+        requirement_id="input_is_nonempty",
+        version="1.0.1",
+        input_ports=("input",),
+        checker_fqn="tests.cache:check_nonempty@1.0.1",
+        evidence_kind="input_shape",
+        unknown_disposition="blocked",
+        violated_disposition="blocked",
+    )
+    changed = MethodRegistry._create_fresh()
+    changed.register_lazy(
+        replace(original, preconditions=(changed_precondition,)),
+        _CompleteFieldMethod.metadata,
+        factory=lambda: _CompleteFieldMethod,
+        import_target=target,
+    )
+    assert not layer.is_cache_valid(changed)
+
+
 def test_cache_validity_tracks_declared_import_target_drift(tmp_path) -> None:
     registry = MethodRegistry._create_fresh()
     registry.register(_EagerMethod)
@@ -756,6 +804,49 @@ def test_cache_rejects_missing_contracts_even_when_stored_hash_is_recomputed(tmp
     assert layer.restore_into(MethodRegistry._create_fresh()) == 0
 
 
+def test_cache_rejects_missing_signature_preconditions_even_when_stored_hash_is_recomputed(
+    tmp_path,
+) -> None:
+    registry = MethodRegistry._create_fresh()
+    registry.register(_CompleteFieldMethod)
+    database = tmp_path / "registry-with-precondition.sqlite"
+    layer = RegistryPersistenceLayer(database)
+    assert layer.snapshot_from(registry) == 1
+
+    with sqlite3.connect(database) as connection:
+        row = connection.execute(
+            "SELECT fqn, module, class_name, signature_json, signature_hash, metadata_json "
+            "FROM method_entries"
+        ).fetchone()
+        assert row is not None
+        fqn, module, qualname, signature_json, abi_hash, metadata_json = row
+        signature_payload = json.loads(signature_json)
+        metadata_payload = json.loads(metadata_json)
+        del signature_payload["preconditions"]
+        tampered_signature_json = json.dumps(signature_payload, sort_keys=True)
+        connection.execute(
+            "UPDATE method_entries SET signature_json = ? WHERE fqn = ?",
+            (tampered_signature_json, fqn),
+        )
+        recomputed_entry_hash = _semantic_snapshot_hash(
+            fqn=fqn,
+            signature_payload=signature_payload,
+            metadata_payload=metadata_payload,
+            module=module,
+            qualname=qualname,
+            abi_hash=abi_hash,
+        )
+        recomputed_catalog_hash = hashlib.sha256(recomputed_entry_hash.encode()).hexdigest()
+        connection.execute(
+            "UPDATE _meta SET value = ? WHERE key = 'catalog_hash'",
+            (recomputed_catalog_hash,),
+        )
+        connection.commit()
+
+    assert layer.is_cache_valid() is False
+    assert layer.restore_into(MethodRegistry._create_fresh()) == 0
+
+
 def test_snapshot_skips_local_class_targets(tmp_path) -> None:
     class LocalMethod:
         signature = _EagerMethod.signature
@@ -801,6 +892,7 @@ def test_nested_import_target_restores_in_a_fresh_process(tmp_path, admitted) ->
                 ComplexityClass, ComputeBackend, FidelityLevel, MethodContracts,
                 MethodMetadata, MethodSignature, SlotSpec, SlotType, Unit, foundry_method,
             )
+            from polisyos.core.contracts import MethodPreconditionSpec
 
             class Nested:
                 @foundry_method(namespace="tests.cache", version="1.0.0")
@@ -816,6 +908,12 @@ def test_nested_import_target_restores_in_a_fresh_process(tmp_path, admitted) ->
                         parameters=(), fidelity=FidelityLevel.LOW, complexity=ComplexityClass.O_1,
                         backend=ComputeBackend.NUMPY, supports_jit=False,
                         supports_vmap=False, supports_grad=False,
+                        preconditions=(MethodPreconditionSpec(
+                            requirement_id="input_has_value", version="1.0.0",
+                            input_ports=("value",), checker_fqn="tests.cache:check_value@1.0.0",
+                            evidence_kind="test_input", unknown_disposition="blocked",
+                            violated_disposition="blocked",
+                        ),),
                     )
                     metadata = MethodMetadata(
                         description="nested",
@@ -870,6 +968,10 @@ def test_nested_import_target_restores_in_a_fresh_process(tmp_path, admitted) ->
 
         entry = registry.get_entry("tests.cache.nested@1.0.0")
         assert entry is not None and not entry.loaded
+        assert len(entry.signature.preconditions) == 1
+        assert entry.signature.preconditions[0].requirement_id == "input_has_value"
+        assert entry.signature.preconditions[0].version == "1.0.0"
+        assert entry.signature.preconditions[0].input_ports == ("value",)
         (slot,) = entry.signature.input_slots
         assert slot.bounds == (1, 10)
         assert entry.metadata.contracts.preconditions == ("state['value'] > 0",)
@@ -923,7 +1025,7 @@ def test_prior_registry_cache_schema_is_rejected(tmp_path) -> None:
     with sqlite3.connect(db_path) as connection:
         connection.execute(
             "UPDATE _meta SET value = ? WHERE key = 'schema_version'",
-            ("3",),
+            ("5",),
         )
         connection.commit()
 

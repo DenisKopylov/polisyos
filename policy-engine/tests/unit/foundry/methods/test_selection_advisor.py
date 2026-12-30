@@ -3377,6 +3377,95 @@ def test_receipt_distinguishes_scalar_score_from_fqn_tie() -> None:
         assert consumer.selected_method_fqn == result.score_trace[0].fqn
         assert consumer.ranked_alternatives[1].advisor_score == result.score_trace[1].advisor_score
         assert consumer.ranked_alternatives[1].loss_reasons == (expected,)
+        if expected == "advisor_fqn_tiebreak_below_selected":
+            assert result.score_trace[0].advisor_score == result.score_trace[1].advisor_score
+            assert (
+                result.score_trace[0].truthfulness_depth_score
+                == result.score_trace[1].truthfulness_depth_score
+            )
+
+    limited = advise_methods(
+        catalog,
+        MethodAdvisorQuery(criteria=MethodSelectionCriteria(), limit=1),
+    )
+    limited_receipt = advisor_module._build_value_method_selection_receipt(
+        catalog=catalog,
+        registry=registry,
+        advisor_result=limited,
+        selection_context_hash="sha256:" + "0" * 64,
+    )
+    assert len(limited_receipt.ranked_alternatives) == 1
+    assert [row.rank for row in limited_receipt.ranked_alternatives] == [1]
+    assert limited_receipt.selected_method_fqn == limited.score_trace[0].fqn
+    assert limited_receipt.ranked_alternatives[0].method_fqn == limited.score_trace[0].fqn
+    assert limited.score_trace[1].fqn not in {
+        row.method_fqn for row in limited_receipt.ranked_alternatives
+    }
+    assert len(limited_receipt.denominator) == 2
+    assert len(limited_receipt.member_dispositions) == 2
+
+
+def test_selection_receipt_keeps_top_k_omissions_eligible_and_explains_no_runnable_members(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registry = MethodRegistry.get_instance()
+    catalog = _catalog_with_real_entries(
+        registry,
+        "bayesian.gp.gp_regression@1.0.0",
+        "econometrics.panel.event_study@1.0.0",
+    )
+    value_fqns = {entry.fqn for entry in catalog.entries}
+    entries = [
+        entry.model_copy(update={"runnable": True, "disabled_reasons": []})
+        for entry in catalog.entries
+    ]
+    catalog = catalog.model_copy(update={"entries": entries})
+    monkeypatch.setattr(advisor_module, "build_method_catalog_snapshot", lambda **_kwargs: catalog)
+    build_query = advisor_module._value_method_advisor_query
+    monkeypatch.setattr(
+        advisor_module,
+        "_value_method_advisor_query",
+        lambda **kwargs: replace(build_query(**kwargs), limit=1),
+    )
+    result = select_value_method_for_problem(candidate={}, problem={}, registry=registry)
+    receipt = MethodSelectionReceipt.model_validate(result["selection_receipt"])
+    ranked_fqns = {row.method_fqn for row in receipt.ranked_alternatives}
+    dispositions = {row.method_fqn: row for row in receipt.member_dispositions}
+    top_k_omissions = value_fqns - ranked_fqns
+
+    assert top_k_omissions
+    assert all(dispositions[fqn].disposition == "eligible" for fqn in top_k_omissions)
+    assert set(receipt.denominator) == value_fqns
+
+    unavailable_catalog = catalog.model_copy(
+        update={
+            "entries": [
+                entry.model_copy(
+                    update={"runnable": False, "disabled_reasons": ["runtime_unavailable"]}
+                )
+                for entry in catalog.entries
+            ]
+        }
+    )
+    monkeypatch.setattr(
+        advisor_module,
+        "build_method_catalog_snapshot",
+        lambda **_kwargs: unavailable_catalog,
+    )
+    blocked = select_value_method_for_problem(candidate={}, problem={}, registry=registry)
+
+    assert blocked["status"] == "blocked"
+    assert blocked["blockers"] == ("value_method_selection_no_runnable_method",)
+    assert blocked.get("ranked_alternatives", ()) == ()
+    assert "selection_receipt" not in blocked
+    blocked_dispositions = {
+        row["method_fqn"]: row for row in blocked["member_dispositions"]
+    }
+    assert set(blocked_dispositions) == value_fqns
+    assert all(
+        row["disposition"] == "excluded" and "method_not_runnable" in row["reasons"]
+        for row in blocked_dispositions.values()
+    )
 
 
 def test_source_bound_singleton_and_rehashed_hidden_member_fail_closed(
@@ -3755,7 +3844,11 @@ def test_bound_builtin_population_filters_before_limit_and_explains_every_exclus
         assert "required_data_modality_missing:panel" in dispositions[gp].reasons
         assert gp not in {row.method_fqn for row in receipt.ranked_alternatives}
         assert all(row.method_fqn in eligible for row in receipt.ranked_alternatives)
-        assert any("method_not_runnable" in row.reasons for row in dispositions.values())
+        excluded = {fqn: row for fqn, row in dispositions.items() if row.disposition == "excluded"}
+        assert excluded
+        assert all(row.reasons for row in excluded.values())
+        assert not (set(excluded) & {row.method_fqn for row in receipt.ranked_alternatives})
+        assert any("method_not_runnable" in row.reasons for row in excluded.values())
 
         original = advisor_module._hard_selection_rejection_reasons
 
@@ -3792,6 +3885,38 @@ def test_bound_builtin_population_filters_before_limit_and_explains_every_exclus
         assert advisor_limits == [advisor_top_k_limit]
         assert removed["selected_method_fqn"] == gp
         assert gp in {row["method_fqn"] for row in removed["ranked_alternatives"]}
+        removed_receipt = MethodSelectionReceipt.model_validate(removed["selection_receipt"])
+        assert len(removed_receipt.ranked_alternatives) == advisor_top_k_limit
+        assert [row.rank for row in removed_receipt.ranked_alternatives] == list(
+            range(1, advisor_top_k_limit + 1)
+        )
+        receipt_order = tuple(row.method_fqn for row in removed_receipt.ranked_alternatives)
+        assert tuple(row["method_fqn"] for row in removed["ranked_alternatives"]) == receipt_order
+        assert tuple(removed["score_trace"][:advisor_top_k_limit]) == receipt_order
+        assert removed["selected_method_fqn"] == receipt_order[0]
+        assert set(removed_receipt.denominator) == value
+        assert len(removed_receipt.member_dispositions) == len(value)
+        assert all(
+            row.method_fqn in removed_eligible for row in removed_receipt.ranked_alternatives
+        )
+        top_k_omissions = removed_eligible - {
+            row.method_fqn for row in removed_receipt.ranked_alternatives
+        }
+        assert top_k_omissions
+        assert top_k_omissions <= set(removed["score_trace"])
+        assert all(
+            removed_rows[fqn]["disposition"] == "eligible"
+            and removed_rows[fqn]["reasons"] == ()
+            for fqn in top_k_omissions
+        )
+        verified_receipt = advisor_module.verify_value_method_selection_receipt(
+            removed_receipt,
+            candidate=candidate,
+            problem=problem,
+            registry=registry,
+            registry_report=report,
+        )
+        assert tuple(row.method_fqn for row in verified_receipt.ranked_alternatives) == receipt_order
 
 
 def test_owner_contract_gap_remains_visible_in_success_and_blocked_results(

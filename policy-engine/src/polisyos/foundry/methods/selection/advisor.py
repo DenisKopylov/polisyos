@@ -1827,12 +1827,12 @@ def _build_value_method_selection_receipt(
     if not runnable_recommended:
         raise ValueError("value_method_selection_no_runnable_method")
     selected = runnable_recommended[0]
-    selected_trace = next(
-        (item for item in value_score_trace if item.fqn == selected.fqn),
-        None,
-    )
-    if selected_trace is None:
-        raise ValueError("value_method_selection_selected_trace_missing")
+    trace_by_fqn = {item.fqn: item for item in value_score_trace}
+    try:
+        ranked_score_trace = tuple(trace_by_fqn[entry.fqn] for entry in runnable_recommended)
+    except KeyError as exc:
+        raise ValueError("value_method_selection_recommendation_trace_missing") from exc
+    selected_trace = ranked_score_trace[0]
     method_catalog_hash, signature_digest, preconditions, outcomes = (
         _selection_precondition_bindings(catalog=catalog, registry=registry, entry=selected)
     )
@@ -1859,7 +1859,7 @@ def _build_value_method_selection_receipt(
                 )
             ),
         )
-        for rank, item in enumerate(value_score_trace, start=1)
+        for rank, item in enumerate(ranked_score_trace, start=1)
     )
     payload = {
         "schema_version": "policyos.foundry.method_selection_receipt.v4",

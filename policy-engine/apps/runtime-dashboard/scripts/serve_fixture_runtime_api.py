@@ -139,31 +139,138 @@ def _persist_run_paper_fixture_binding(
 
 
 def _install_bound_run_paper_fixture(env: dict[str, object]) -> str:
-    """Create one real S2 run whose terminal manifest can back the report page."""
+    """Create one producer-bound run-paper fixture for the positive deck path."""
     _ensure_policy_engine_import_roots()
+    from polisyos.core.contracts.decision_validity import (
+        DecisionValidityEnvelope,
+        DecisionValidityEvaluation,
+        DecisionValidityStatus,
+    )
+    from polisyos.core.run.context import RunContext
     from polisyos.core.security import tenant_scope
-    from polisyos.runtime.quality.workspace.s2_design_search_operation import (
-        S2_DESIGN_SEARCH_OPERATION_ID,
-        execute_s2_design_search_operation,
+    from polisyos.runtime.http.services.run_paper_projection import RunPaperProjectionService
+    from polisyos.scientist.governance.continuous.lifecycle_bridge import (
+        build_epoch_claim_lifecycle_bridge,
+    )
+    from tests.unit.scientist.evidence.claims.test_head_index import (
+        _build_packet_bound_owner_case,
     )
 
+    runtime_http = importlib.import_module("_helpers.runtime_http")
     app = env["app"]
     container = app.state.runtime_container
     context = container.runtime_api_context
-    run_id = "R_run_paper_bound_001"
-    with tenant_scope(
-        None,
-        tenant_id=str(env["tenant_a"]),
-        cell_id=str(env["cell_a"]),
-    ):
-        execute_s2_design_search_operation(
-            operation_id=S2_DESIGN_SEARCH_OPERATION_ID,
-            search_input=_build_run_paper_search_input(),
-            store=context.store,
-            core_runs_root=context.core_runs_root,
-            run_id=run_id,
+    tenant_id = str(env["tenant_a"])
+    cell_id = str(env["cell_a"])
+    run_id = "packet-snapshot"
+    owner_store = context.store
+
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        # Reuse the repository's synthetic-root producer so this fixture gets a
+        # real registered packet and owner ledger without claiming publish authority.
+        claim_owner, _prepared, packet_ref, _initial = _build_packet_bound_owner_case(
+            store=owner_store,
+            head_index_root=Path(env["cas_root"]) / "claim-heads",
+            completed_batches=container.decision_validity_service,
+            selected_packet=True,
         )
+        envelope = DecisionValidityEnvelope(
+            decision_lineage_key="fixture-lineage",
+            policy_fingerprint="fixture-lineage",
+        )
+        registered = container.decision_validity_service.register_decision_packet(
+            packet_ref=str(packet_ref.artifact_id),
+            envelope=envelope,
+            baseline=DecisionValidityEvaluation(
+                decision_lineage_key=envelope.decision_lineage_key,
+                status=DecisionValidityStatus.ACTIVE,
+            ),
+            selected_packet_ref=packet_ref,
+        )
+        if not registered.is_current_for_use():
+            raise RuntimeError("fixture_decision_packet_registration_not_current")
+
+        s2_refs = _persist_run_paper_fixture_binding(
+            store=context.store,
+            run_id=run_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            fixture_role="run-deck-positive",
+        )
+        registry_ref = env["registry_bundle_ref"]
+        run = RunContext.start(
+            store=context.store,
+            registry_bundle=registry_ref,
+            run_id=run_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+        )
+        for artifact_ref in (*s2_refs, packet_ref):
+            run.add_output(artifact_ref)
+        runtime_http._finalize_fixture_run(
+            run,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            status="completed",
+        )
+
+    bridge = build_epoch_claim_lifecycle_bridge(
+        completed_batches=container.decision_validity_service,
+        claim_owner=claim_owner,
+        artifacts=owner_store,
+    )
+    container.claim_ledger_owner = claim_owner
+    container.epoch_claim_lifecycle_bridge = bridge
+    control_service = container.control_service
+    if control_service is None:
+        raise RuntimeError("fixture_control_service_not_materialized")
+    control_service._epoch_claim_lifecycle_bridge = bridge
+
     context.run_index.refresh(force=True)
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        readback = RunPaperProjectionService(
+            store=owner_store,
+            core_runs_root=context.core_runs_root,
+            tenant_id=tenant_id,
+            decision_validity_reader=container.decision_validity_service,
+            claim_ledger_owner=claim_owner,
+        ).get(run_id)
+    binding = readback.basis_binding
+    if binding is None:
+        raise RuntimeError("fixture_run_paper_positive_binding_readback_failed:binding_missing")
+    binding_checks = {
+        "run_id": binding.run_id == run_id,
+        "tenant_id": binding.tenant_id == tenant_id,
+        "cell_id": binding.cell_id == cell_id,
+        "authority_purpose": binding.authority_purpose == "decision_packet_claim_head_linkage",
+        "decision_packet_ref": binding.decision_packet_ref == packet_ref,
+        "binding_status": binding.binding_status == "current",
+        "predicate_class": binding.predicate_class == "recomputed",
+        "decision_validity_status": binding.decision_validity_status == "active",
+        "decision_validity_review_required": binding.decision_validity_review_required is False,
+        "decision_validity_evaluated_at": binding.decision_validity_evaluated_at is not None,
+        "claim_currentness": binding.claim_currentness == "current",
+        "claim_bridge_pending": binding.claim_bridge_pending is False,
+        "completed_batch_denominator_established": binding.completed_batch_denominator_established
+        is True,
+        "claim_predicate_class": binding.claim_predicate_class == "independently_reconciled",
+        "claim_head_generation": binding.claim_head_generation is not None,
+        "claim_head_ref": binding.claim_head_ref is not None,
+        "claim_ledger_ref": binding.claim_ledger_ref is not None,
+        "claim_lifecycle_limitations": not binding.claim_lifecycle_limitations,
+        "may_authorize": binding.may_authorize is False,
+        "issues": not binding.issues,
+    }
+    failed_binding_checks = tuple(name for name, passed in binding_checks.items() if not passed)
+    if failed_binding_checks:
+        raise RuntimeError(
+            "fixture_run_paper_positive_binding_readback_failed:"
+            + ",".join(failed_binding_checks)
+            + ":issues="
+            + ",".join(str(issue) for issue in binding.issues)
+        )
+    env["run_paper_decision_packet_artifact_id"] = str(packet_ref.artifact_id)
+    env["run_paper_positive_binding_status"] = binding.binding_status
     return run_id
 
 

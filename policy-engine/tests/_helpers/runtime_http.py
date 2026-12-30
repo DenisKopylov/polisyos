@@ -29,6 +29,7 @@ from polisyos.core.artifacts import (
     AUTHORITY_ENVELOPE_ARTIFACT_KIND,
     AUTHORITY_ENVELOPE_SCHEMA_NAME,
     AUTHORITY_ENVELOPE_SCHEMA_VERSION,
+    ArtifactStore,
     artifact_manifest_profile_sha256,
     artifact_ref_identity_key,
     input_ref_from_artifact_ref,
@@ -2247,9 +2248,10 @@ def build_runtime_api_env(
             status="completed",
         )
 
+        growth_store = store.for_tenant(tenant_a, cell_a)
         growth_refs = [
             _put_json(
-                store,
+                growth_store,
                 {
                     "fixture": "run_paper_admitted_growth",
                     "ordinal": ordinal,
@@ -2530,7 +2532,7 @@ class _NoOpRetrievalService:
 def _build_control_service(
     tmp_path,
     *,
-    artifact_store: FileSystemCAS | None = None,
+    artifact_store: ArtifactStore | None = None,
     cycle_substrate_context_admission_owner=None,
     candidate_simulation_profiles=(),
     candidate_simulation_model_declarations=(),

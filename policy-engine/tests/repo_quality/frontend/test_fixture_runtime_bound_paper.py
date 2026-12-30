@@ -126,13 +126,20 @@ def test_fixture_metadata_json_rejects_unknown_objects() -> None:
 def test_dashboard_fixture_publishes_one_content_bound_s2_run_paper(
     tmp_path: Path,
 ) -> None:
-    """Require a real bound S2 record and preserve its authority abstention."""
+    """Require a current packet/claim readback without granting authority."""
     server = _load_fixture_server()
-    builder = server._load_fixture_builder()
-    env = builder(tmp_path, include_test_client=True)
+    env = server._build_dashboard_fixture_env(
+        tmp_path,
+        include_run_paper_fixtures=True,
+        include_bound_run_paper_fixture=True,
+        include_test_client=True,
+    )
     try:
-        run_id = server._install_bound_run_paper_fixture(env)
+        run_id = env["run_paper_bound_run_id"]
+        tenant_a = env["tenant_a"]
+        cell_a = env["cell_a"]
         response = env["client"].get(f"/api/v1/runs/{run_id}/paper")
+        negative_response = env["client"].get(f"/api/v1/runs/{env['core_run_id']}/paper")
     finally:
         server._close_dashboard_fixture_env(env)
 
@@ -140,15 +147,39 @@ def test_dashboard_fixture_publishes_one_content_bound_s2_run_paper(
     packet = response.json()
     case = packet["case_record"]
     binding = case["design_record_binding"]
-    assert run_id == "R_run_paper_bound_001"
+    basis = packet["basis_binding"]
+    assert run_id == "packet-snapshot"
     assert case["availability"] == "record_available_authority_abstaining"
     assert case["authority_projection"] == "abstained"
     assert binding["run_id"] == run_id == packet["run"]["run_id"]
-    assert binding["tenant_id"] == env["tenant_a"] == packet["run"]["tenant_id"]
-    assert binding["cell_id"] == env["cell_a"]
+    assert binding["tenant_id"] == tenant_a == packet["run"]["tenant_id"]
+    assert binding["cell_id"] == cell_a
+    assert basis["run_id"] == run_id
+    assert basis["tenant_id"] == tenant_a
+    assert basis["cell_id"] == cell_a
+    assert basis["authority_purpose"] == "decision_packet_claim_head_linkage"
+    assert basis["binding_status"] == "current"
+    assert basis["predicate_class"] == "recomputed"
+    assert basis["decision_validity_status"] == "active"
+    assert basis["decision_validity_review_required"] is False
+    assert basis["claim_currentness"] == "current"
+    assert basis["claim_bridge_pending"] is False
+    assert basis["completed_batch_denominator_established"] is True
+    assert basis["claim_predicate_class"] == "independently_reconciled"
+    assert basis["claim_head_ref"] is not None
+    assert basis["claim_ledger_ref"] is not None
+    assert basis["may_authorize"] is False
+    assert basis["issues"] == []
     linked_kinds = [link["artifact_ref"]["kind"] for link in packet["artifact_links"]]
     assert {kind for kind in linked_kinds if kind in BOUND_ARTIFACT_KINDS} == (BOUND_ARTIFACT_KINDS)
     assert all(linked_kinds.count(kind) == 1 for kind in BOUND_ARTIFACT_KINDS)
+
+    assert negative_response.status_code == 200, negative_response.text
+    negative_basis = negative_response.json()["basis_binding"]
+    assert negative_basis["binding_status"] == "limited"
+    assert negative_basis["predicate_class"] == "not_established"
+    assert "decision_packet_not_registered" in negative_basis["issues"]
+    assert negative_basis["may_authorize"] is False
 
 
 def test_bound_run_paper_fixture_is_opt_in_and_preserves_default_run_population(
@@ -178,7 +209,7 @@ def test_bound_run_paper_fixture_is_opt_in_and_preserves_default_run_population(
     finally:
         server._close_dashboard_fixture_env(bound_env)
 
-    bound_run_id = "R_run_paper_bound_001"
+    bound_run_id = "packet-snapshot"
     assert "run_paper_bound_run_id" not in default_env
     assert all(row["run_id"] != bound_run_id for row in default_runs)
     assert bound_env["run_paper_bound_run_id"] == bound_run_id

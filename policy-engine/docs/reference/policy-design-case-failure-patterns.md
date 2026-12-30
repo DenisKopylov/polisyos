@@ -1196,3 +1196,30 @@ answers to the requested question. A correct refusal can pass its test
 while the capability and the release claim remain unestablished. Replay
 the opposite signal direction as well, including a warning badge next to
 explicit negative fields on a reading surface.
+
+### P10/P12/P37 · Measurements can change meaning on the way to a decision
+
+**Diagnostic.** Keep the number and the job identifier fixed. Replace a
+measured charge with elapsed time, a period deficit with a balance, or a
+settled payment with a reservation. Can the reader still establish the same
+claim? Can an identical record from a different attempt satisfy the check?
+
+**Repair.** Follow the value back to the producing operation. Reconcile the
+selected source, attempt, unit and time interval at the consumer. Keep
+an observed duration usable when monetary evidence is missing. Withhold
+a complete total when any required component is unknown and distinguish
+a verified zero from absent data. Replay without the local copy and then
+remove the source itself. Use a generic cost metric for synthetic ranking
+tests and a verified period flow for a fiscal assertion.
+
+### P02/P07/P38 · A completed producer can have conditional outputs
+
+**Diagnostic.** Does restarting an ordinary workflow require a regional
+input that the original operation never selected? Could a missing selected
+input pass the same check just because the producer already ran?
+
+**Repair.** Declare presence and nullability at the consuming node. Check
+the same branch selection on the original run and at resume. Exercise a
+valid unselected branch, a selected branch with all inputs and the same
+branch after removal of a required artifact. Resume after two real saves
+and verify the final result and the number of producer effects.

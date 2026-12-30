@@ -168,7 +168,7 @@ security = [
 rag = ["faiss-cpu>=1.7.4,<2.0"]
 rag-local = ["sentence-transformers>=2.2.0,<3.0", "onnxruntime>=1.18.0,<2.0", "sentencepiece==0.2.1"]
 academic-skg = ["pypdf>=5.5.0"]
-sandbox = ["RestrictedPython>=7.0,<8.0"]
+sandbox = ["RestrictedPython>=9.0,<10.0"]
 shapesafe = ["beartype>=0.18.0"]
 hotreload = ["watchfiles>=0.21.0"]
 research = [
@@ -184,7 +184,7 @@ research = [
   "policy-engine[solvers]",
   "policy-engine[academic-skg]",
 ]
-agent-quality = ["faiss-cpu>=1.7.4,<2.0", "RestrictedPython>=7.0,<8.0"]
+agent-quality = ["faiss-cpu>=1.7.4,<2.0", "RestrictedPython>=9.0,<10.0"]
 test = [
   "pytest>=7.4.0",
   "pytest-asyncio>=0.23.0",

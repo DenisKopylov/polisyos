@@ -154,3 +154,17 @@ def test_verification_worker_restrictedpython_import_assertion_is_not_swallowed(
             SandboxConfig(use_restrictedpython_if_available=True).model_dump(mode="python"),
             _Queue(),
         )
+
+
+def test_restricted_profile_runs_verifier_without_plain_compiler_fallback() -> None:
+    """An installed optional compiler must run both successful and refused inputs."""
+    pytest.importorskip("RestrictedPython", exc_type=ModuleNotFoundError)
+    sandbox = CodeVerificationSandbox(
+        SandboxConfig(use_restrictedpython_if_available=True, timeout_seconds=15)
+    )
+    result = sandbox.execute("assert sum(values) == 3", variables={"values": [1, 2]})
+    assert result.status == VerificationStatus.PASSED, result.errors
+    # Plain Python accepts this local name. The optional compiler explicitly forbids it.
+    rejected = sandbox.execute("_subtotal = 3")
+    assert rejected.status == VerificationStatus.ERROR
+    assert "_subtotal" in rejected.errors[0]

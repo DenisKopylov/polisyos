@@ -19,25 +19,37 @@ from polisyos.runtime.quality.acquisition_route_loop import (
     AcquisitionRouteClosureError,
     AcquisitionRouteLoop,
 )
+from polisyos.runtime.quality.generation_cycle import GENERATION_CYCLE_SCHEMA_VERSION
 from tests.unit.runtime.http.test_control_service_di import (
     _build_registry_providers,
     _NoOpRetrievalService,
 )
 from tests.unit.runtime.quality.test_acquisition_route_loop import _compiled
 
+pytest_plugins = ("tests.unit.runtime.quality.test_generation_cycle",)
+
 
 @pytest.mark.asyncio
-async def test_source_limited_n6_v5_replays_through_guarded_compiled_artifact_owner(
+async def test_source_limited_n6_run_replays_through_guarded_compiled_artifact_owner(
     tmp_path: Path,
+    n7_complete_catalog_source: tuple[Path, object],
 ) -> None:
-    """Persist/reopen v5 through runtime owners, then deny a foreign tenant."""
-    compiled = await _compiled()
+    """Persist/reopen the current run through runtime owners, then deny a foreign tenant."""
+    source_root, catalog_source = n7_complete_catalog_source
+    source_cas = FileSystemCAS(tmp_path / "compiled-source-cas").for_tenant(
+        "tenant-a", cell_id="cell-a"
+    )
+    compiled = await _compiled(
+        cas=source_cas,
+        source_root=source_root,
+        catalog_source=catalog_source,
+    )
     leaf_runs = tuple(
         node.cycle_run for node in compiled.recursive_run.leaf_nodes if node.cycle_run is not None
     )
     assert len(leaf_runs) == 1
     produced_run = leaf_runs[0]
-    assert produced_run.schema_version == "policyos.runtime.generation_cycle_controller.v5"
+    assert produced_run.schema_version == GENERATION_CYCLE_SCHEMA_VERSION
     assert produced_run.source_custody_limitation is not None
     assert produced_run.source_custody_limitation.status == "not_established"
     assert produced_run.source_custody_limitation.reason_code == "source_store_unavailable"

@@ -131,6 +131,10 @@ def _seed_skg(path: Path) -> None:
         connection.execute("CREATE TABLE ac_skg_versions(version_id INTEGER)")
         connection.execute("INSERT INTO ac_skg_versions VALUES (7)")
         connection.execute(
+            "CREATE TABLE ac_skg_articles(openalex_id VARCHAR, retracted BOOLEAN)"
+        )
+        connection.execute("INSERT INTO ac_skg_articles VALUES ('W1', FALSE)")
+        connection.execute(
             """
             CREATE TABLE ac_skg_simulation_parameters (
                 numeric_id VARCHAR,
@@ -571,7 +575,14 @@ def test_hierarchical_candidate_callback_keeps_executor_prepared_read(
         kwargs["stage_b_evaluator"](_candidate.as_search_payload(), {})
         return SimpleNamespace(model_dump=lambda mode="json": {"status": "ok"})
 
-    def select_champion(_search_result, *, source_store):
+    def select_champion(
+        _search_result,
+        *,
+        source_store,
+        search_capacity,
+        problem_frame_capacity,
+        search_config,
+    ):
         assert source_store is context.store
         selected_stores.append(source_store)
         return candidate
@@ -604,7 +615,7 @@ def test_hierarchical_candidate_callback_keeps_executor_prepared_read(
 
     outcome = RunHierarchicalPolicySearchNode().execute(context, state)
 
-    assert outcome.status == "ok"
+    assert outcome.status == "ok", outcome.error
     assert observed == [prepared_read]
     assert selected_stores == [context.store]
 

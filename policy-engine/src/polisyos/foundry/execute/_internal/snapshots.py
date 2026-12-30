@@ -53,10 +53,10 @@ from polisyos.core.contracts import (
     ModelAgentBooleanStateLayoutRef,
     ModelScalarStateLayout,
     ModelScalarStateLayoutRef,
-    ModelStateResourceLimits,
     resolve_model_state_resource_limits,
 )
 from polisyos.core.contracts.foundry import StateSnapshot, StateSnapshotRef
+from polisyos.core.contracts.resource_policy import ModelStateResourceLimits
 from polisyos.core.contracts.value_outer_set import ValueOuterSet
 from polisyos.foundry.contracts.state import GlobalState
 from polisyos.foundry.execute._internal.models import artifact_input_ref, load_model

@@ -8,10 +8,19 @@ import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import get_type_hints
 
 import pytest
 
 from polisyos.foundry.methods.catalog.econometrics import _ruptures_worker as worker
+
+
+def test_unavailable_worker_capacity_type_reopens_at_runtime() -> None:
+    from polisyos.core.contracts import ResolvedLimit
+
+    assert get_type_hints(worker.WorkerUnavailableError.__init__)["capacity_decision"] == (
+        ResolvedLimit | None
+    )
 
 
 def _write_profile(directory: Path) -> Path:

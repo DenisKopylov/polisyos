@@ -5,6 +5,9 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING
 
+import polisyos.fabric.connectors._registry_models as _connector_registry_models
+import polisyos.fabric.connectors.live_transport as _live_transport
+
 # IR-level contracts
 # Protocol and core types
 from polisyos.fabric.connectors._async_iterators import resolve_async_iterator
@@ -203,9 +206,6 @@ if TYPE_CHECKING:
         require_canonical_rest_page_owner,
         rest_connection_scope_fingerprint,
     )
-
-from . import _registry_models as _connector_registry_models
-from . import live_transport as _live_transport
 
 # Internal cross-root ABI re-exports; intentionally excluded from ``__all__``.
 _ConnectorRegistrationBinding = _connector_registry_models._ConnectorRegistrationBinding

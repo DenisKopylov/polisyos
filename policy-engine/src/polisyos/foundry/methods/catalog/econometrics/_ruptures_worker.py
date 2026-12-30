@@ -11,8 +11,8 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Final, Literal, Protocol
 
 import polisyos.foundry.methods.causal._worker_process as _worker_process
+from polisyos.core.contracts.resource_policy import ResolvedLimit
 from polisyos.foundry.methods.causal._worker_process import (
-    ResolvedLimit,
     WorkerCapacityUnavailableError,
     WorkerExecutableProfile,
     WorkerExecutableSelection,

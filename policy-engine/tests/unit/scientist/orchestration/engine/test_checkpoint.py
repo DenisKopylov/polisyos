@@ -51,6 +51,7 @@ from polisyos.scientist.orchestration.engine.checkpoint import (
 )
 from polisyos.scientist.orchestration.engine.protocol import (
     InputAwareNodeSpec,
+    NodeInputCondition,
     NodeInputRule,
 )
 from polisyos.scientist.orchestration.engine.state import ExperimentState
@@ -117,9 +118,7 @@ def test_resume_input_preflight_requires_a_real_residual_ancestor_writer(
     producer = NodeInvocation(
         alias="produce",
         node_id=producer_id,
-        condition=(
-            NodeCondition(expr="params.emit == true") if producer_is_conditional else None
-        ),
+        condition=(NodeCondition(expr="params.emit == true") if producer_is_conditional else None),
     )
     consumer = NodeInvocation(
         alias="consume",
@@ -131,9 +130,7 @@ def test_resume_input_preflight_requires_a_real_residual_ancestor_writer(
         required_binds=["run_id"],
         nodes=[producer, consumer],
     )
-    remaining = (
-        [producer, consumer] if producer_is_residual else [consumer]
-    )
+    remaining = [producer, consumer] if producer_is_residual else [consumer]
 
     class Registry:
         def get(self, node_id: ComponentId) -> Any:
@@ -147,6 +144,182 @@ def test_resume_input_preflight_requires_a_real_residual_ancestor_writer(
         workflow.model_copy(update={"nodes": remaining}),
         completed_nodes=[] if producer_is_residual else ["produce"],
         state=ExperimentState(run_id="R_checkpoint_input_contract"),
+        registry=Registry(),  # type: ignore[arg-type]
+        store=FileSystemCAS(tmp_path),
+        strict=True,
+    )
+    assert missing == expected
+
+
+def test_resume_requires_foundry_receipts_only_for_the_selected_branch(tmp_path: Path) -> None:
+    """A completed binder may omit unselected branches; a selected D2 branch is strict."""
+    from polisyos.scientist.nodes.builtins.data.bind_foundry_inputs import BindFoundryInputsNode
+    from polisyos.scientist.nodes.builtins.simulate.run_causal_evaluation import (
+        RunCausalEvaluationNode,
+    )
+    from polisyos.scientist.nodes.builtins.state_keys import (
+        INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF,
+        INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF,
+    )
+
+    store = FileSystemCAS(tmp_path)
+    binder = BindFoundryInputsNode()
+    consumer = RunCausalEvaluationNode()
+    bind_invocation = NodeInvocation(
+        alias="bind_foundry_inputs", node_id=binder.spec.metadata.component_id
+    )
+    causal_invocation = NodeInvocation(
+        alias="run_causal_evaluation",
+        node_id=consumer.spec.metadata.component_id,
+        depends_on=[bind_invocation.alias],
+    )
+    workflow = WorkflowSpec(
+        workflow_id="wf_checkpoint_conditional_foundry_inputs",
+        required_binds=["run_id"],
+        nodes=[bind_invocation, causal_invocation],
+    )
+
+    class Registry:
+        def get(self, node_id: ComponentId) -> Any:
+            by_id = {
+                str(binder.spec.metadata.component_id): binder,
+                str(consumer.spec.metadata.component_id): consumer,
+            }
+            return by_id[str(node_id)]
+
+    def artifact(kind: str) -> ArtifactRef:
+        return store.put_json(
+            {"kind": kind},
+            PutOptions(kind=f"test.{kind}", media_type="application/json"),
+            return_selected_profile=True,
+        )
+
+    receipt_ref = artifact("intake_receipt")
+    bundle_ref = artifact("method_bundle")
+    contract_ref = artifact("selected_contract")
+    selected_params = {
+        "ukraine_foundry_method_selection": {
+            "contract_key": "d2_panel_observational",
+            "method_fqn": "foundry.methods.causal.panel.StandardDifferenceInDifferences",
+        }
+    }
+
+    def preflight(state: ExperimentState) -> tuple[str, ...]:
+        return checkpoint_module._missing_completed_state_paths(
+            workflow,
+            workflow.model_copy(update={"nodes": [causal_invocation]}),
+            completed_nodes=[bind_invocation.alias],
+            state=state,
+            registry=Registry(),  # type: ignore[arg-type]
+            store=store,
+            strict=True,
+        )
+
+    # No selected Ukraine branch: static binder state_writes do not turn possible outputs into
+    # obligations, even though the causal node declares those paths as reads.
+    assert preflight(ExperimentState(run_id="R_unselected_foundry")) == ()
+    assert (
+        preflight(
+            ExperimentState(
+                run_id="R_intake_without_method_selection",
+                artifacts_index={"ukraine_foundry_intake_receipt_ref": receipt_ref},
+                inputs={INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF: bundle_ref},
+            )
+        )
+        == ()
+    )
+
+    complete = ExperimentState(
+        run_id="R_selected_d2_foundry",
+        params=selected_params,
+        artifacts_index={"ukraine_foundry_intake_receipt_ref": receipt_ref},
+        inputs={
+            INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF: bundle_ref,
+            INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF: contract_ref,
+        },
+        observational_data_ref=contract_ref,
+        causal_method_fqn=selected_params["ukraine_foundry_method_selection"]["method_fqn"],
+    )
+    assert preflight(complete) == ()
+
+    for path in (
+        f"inputs.{INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF}",
+        f"inputs.{INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF}",
+        "artifacts_index.ukraine_foundry_intake_receipt_ref",
+        "observational_data_ref",
+        "causal_method_fqn",
+    ):
+        incomplete = complete.model_copy(deep=True)
+        if path.startswith("inputs."):
+            incomplete.inputs.pop(path.removeprefix("inputs."))
+        elif path.startswith("artifacts_index."):
+            incomplete.artifacts_index.pop(path.removeprefix("artifacts_index."))
+        elif path == "observational_data_ref":
+            incomplete.observational_data_ref = None
+        else:
+            incomplete.causal_method_fqn = None
+        assert preflight(incomplete) == (path,)
+
+
+@pytest.mark.parametrize(
+    ("selector", "expected"),
+    [(True, ()), (1, ("inputs.selected",))],
+    ids=["bool-is-not-integer-one", "integer-one-matches"],
+)
+def test_resume_conditional_equals_requires_exact_json_scalar_type(
+    tmp_path: Path,
+    selector: bool | int,
+    expected: tuple[str, ...],
+) -> None:
+    node_id = ComponentId.parse("scientist.checkpoint_conditional_equals@1.0.0")
+    metadata = ComponentMetadata(
+        component_id=node_id,
+        kind=ComponentKind.SCIENTIST_NODE,
+        abi_targets={"world_abi": "1.x"},
+        display_name="Conditional equality input",
+        description="Checkpoint equality preserves JSON scalar types",
+        tags=["test"],
+        capabilities=Capability.SCIENTIST_NODE,
+    )
+    spec = InputAwareNodeSpec(
+        metadata=metadata,
+        state_reads=["params.selection", "inputs.selected"],
+        input_rules=(
+            NodeInputRule(path="params.selection", availability="optional", allow_null=True),
+            NodeInputRule(
+                path="inputs.selected",
+                availability="optional",
+                allow_null=True,
+                required_when=(
+                    NodeInputCondition(
+                        path="params.selection",
+                        operator="equals",
+                        value=1,
+                    ),
+                ),
+            ),
+        ),
+    )
+    invocation = NodeInvocation(alias="consume", node_id=node_id)
+    workflow = WorkflowSpec(
+        workflow_id="wf_checkpoint_conditional_equals",
+        required_binds=["run_id"],
+        nodes=[invocation],
+    )
+
+    class Registry:
+        def get(self, requested: ComponentId) -> Any:
+            assert requested == node_id
+            return type("Node", (), {"spec": spec})()
+
+    missing = checkpoint_module._missing_completed_state_paths(
+        workflow,
+        workflow,
+        completed_nodes=[],
+        state=ExperimentState(
+            run_id="R_checkpoint_conditional_equals",
+            params={"selection": selector},
+        ),
         registry=Registry(),  # type: ignore[arg-type]
         store=FileSystemCAS(tmp_path),
         strict=True,

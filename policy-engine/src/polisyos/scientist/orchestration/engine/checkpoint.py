@@ -2088,6 +2088,12 @@ def _missing_completed_state_paths(
             pending.extend(producer.depends_on)
         return False
 
+    def condition_matches(condition: Any) -> bool:
+        value = _get_path(state, tuple(condition.path.split(".")))
+        if condition.operator == "present":
+            return value is not _MISSING and value is not None
+        return type(value) is type(condition.value) and value == condition.value
+
     missing: set[str] = set()
     for invocation in resumed_workflow.nodes:
         node = registry.get(invocation.node_id)
@@ -2095,13 +2101,17 @@ def _missing_completed_state_paths(
         if isinstance(spec, InputAwareNodeSpec):
             for rule in spec.input_rules:
                 value = _get_path(state, tuple(rule.path.split(".")))
+                conditionally_required = bool(rule.required_when) and all(
+                    condition_matches(condition) for condition in rule.required_when
+                )
+                required = rule.availability == "required" or conditionally_required
                 if value is _MISSING:
-                    if rule.availability == "required" and not (
+                    if required and not (
                         has_unconditional_remaining_ancestor_writer(invocation.alias, rule.path)
                     ):
                         missing.add(rule.path)
                 elif value is None:
-                    if not rule.allow_null and not (
+                    if (conditionally_required or not rule.allow_null) and not (
                         has_unconditional_remaining_ancestor_writer(invocation.alias, rule.path)
                     ):
                         missing.add(rule.path)

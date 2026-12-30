@@ -98,6 +98,27 @@ class NodeSpec(BaseModel):
     produces: list[str] = Field(default_factory=list, description="Logical artifact keys")
 
 
+class NodeInputCondition(BaseModel):
+    """One declared state predicate that activates a conditional input obligation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    path: str = Field(min_length=1)
+    operator: Literal["present", "equals"]
+    value: str | int | bool | None = None
+
+    @model_validator(mode="after")
+    def _validate_condition(self) -> NodeInputCondition:
+        parts = self.path.split(".")
+        if any(not part for part in parts) or parts[0] not in ExperimentState.model_fields:
+            raise ValueError("input_contract_state_path_invalid")
+        if self.operator == "present" and self.value is not None:
+            raise ValueError("input_contract_presence_condition_has_value")
+        if self.operator == "equals" and self.value is None:
+            raise ValueError("input_contract_equality_condition_requires_value")
+        return self
+
+
 class NodeInputRule(BaseModel):
     """Presence and nullability of one explicitly declared state read.
 
@@ -111,6 +132,10 @@ class NodeInputRule(BaseModel):
     path: str = Field(min_length=1)
     availability: Literal["required", "optional"] = "required"
     allow_null: bool = False
+    required_when: tuple[NodeInputCondition, ...] = Field(
+        default_factory=tuple,
+        exclude_if=lambda value: not value,
+    )
 
     @model_validator(mode="after")
     def _validate_path(self) -> NodeInputRule:
@@ -132,6 +157,13 @@ class InputAwareNodeSpec(NodeSpec):
             raise ValueError("input_contract_duplicate_path")
         if set(paths) != set(self.state_reads):
             raise ValueError("input_contract_population_mismatch")
+        declared_paths = set(self.state_reads)
+        if any(
+            condition.path not in declared_paths
+            for rule in self.input_rules
+            for condition in rule.required_when
+        ):
+            raise ValueError("input_contract_condition_path_not_declared")
         return self
 
 
@@ -166,6 +198,10 @@ class OutputAwareNodeSpec(NodeSpec):
         if set(keys) != set(self.produces):
             raise ValueError("output_contract_population_mismatch")
         return self
+
+
+class InputOutputAwareNodeSpec(InputAwareNodeSpec, OutputAwareNodeSpec):
+    """Node contract that declares both conditional read obligations and output rules."""
 
 
 class NodeOutputDisposition(BaseModel):

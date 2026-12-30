@@ -50,6 +50,14 @@ _BINDING_LOAD_ERRORS = (TypeError, ValueError, ValidationError, FileNotFoundErro
 _UKRAINE_INTAKE_CONFIG_KEY = "ukraine_foundry_intake"
 _UKRAINE_INTAKE_RECEIPT_KEY = "ukraine_foundry_intake_receipt_ref"
 _UKRAINE_METHOD_SELECTION_CONFIG_KEY = "ukraine_foundry_method_selection"
+_UKRAINE_BRANCH_OUTPUT_PATHS = (
+    f"artifacts_index.{_UKRAINE_INTAKE_RECEIPT_KEY}",
+    f"inputs.{INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF}",
+    f"inputs.{INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF}",
+    "observational_data_ref",
+    "causal_method_fqn",
+    "params.proxy_identification_bundle",
+)
 
 _METADATA = ComponentMetadata(
     component_id=ComponentId.parse("scientist.node_bind_foundry_inputs@1.0.0"),
@@ -93,6 +101,36 @@ _SPEC = NodeSpec(
         INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF,
     ],
 )
+
+
+def _fresh_binding_state(
+    state: ExperimentState,
+    *,
+    extra_write_paths: tuple[str, ...] = (),
+) -> ExperimentState:
+    """Start a successful bind from clean Ukraine branch outputs and prior bind outputs."""
+    branched = branch_state(
+        state,
+        write_paths=(*_UKRAINE_BRANCH_OUTPUT_PATHS, *extra_write_paths),
+    ).state
+    branched.artifacts_index.pop(_UKRAINE_INTAKE_RECEIPT_KEY, None)
+    branched.inputs.pop(INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF, None)
+    branched.inputs.pop(INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF, None)
+    branched.params.pop("proxy_identification_bundle", None)
+
+    selection = state.params.get(_UKRAINE_METHOD_SELECTION_CONFIG_KEY)
+    selected_contract_ref = state.inputs.get(INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF)
+    clear_causal_selection = (
+        selection is not None
+        and (
+            not isinstance(selection, Mapping)
+            or selection.get("contract_key") != "d2_panel_observational"
+        )
+    ) or (selection is None and selected_contract_ref is not None)
+    if clear_causal_selection:
+        branched.observational_data_ref = None
+        branched.causal_method_fqn = None
+    return branched
 
 
 class _UkraineFoundryMethodSelection(BaseModel):
@@ -141,6 +179,17 @@ class BindFoundryInputsNode:
                 error=NodeError(
                     code=node_errors.ERROR_INVALID_STATE,
                     message="Registered SQL source cannot be combined with another intake",
+                ),
+            )
+        if selection_config is not None and intake_config is None:
+            return NodeOutcome(
+                status="fail",
+                state=state,
+                error=NodeError(
+                    code=node_errors.ERROR_INVALID_STATE,
+                    message=(
+                        "ukraine_foundry_method_selection requires a verified ukraine_foundry_intake"
+                    ),
                 ),
             )
         try:
@@ -223,7 +272,7 @@ class BindFoundryInputsNode:
                         details=mismatch,
                     )
                     return NodeOutcome(status="fail", state=state, error=error)
-            return NodeOutcome(status="ok", state=state)
+            return NodeOutcome(status="ok", state=_fresh_binding_state(state))
 
         data_snapshot_ref = state.inputs.get(INPUT_DATA_SNAPSHOT_REF)
         registry_bundle_ref = state.inputs.get(INPUT_REGISTRY_BUNDLE_REF)
@@ -325,27 +374,12 @@ class BindFoundryInputsNode:
 
         intake_receipt_ref = intake.receipt_ref if intake is not None else None
 
-        write_paths = [
+        write_paths = (
             f"inputs.{INPUT_INPUT_BINDINGS_REF}",
             f"artifacts_index.{ARTIFACT_STATE_SNAPSHOT_REF}",
             f"artifacts_index.{ARTIFACT_INPUT_BINDING_REPORT_REF}",
-        ]
-        if intake is not None:
-            write_paths.extend(
-                [
-                    f"artifacts_index.{_UKRAINE_INTAKE_RECEIPT_KEY}",
-                    f"inputs.{INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF}",
-                    "params.proxy_identification_bundle",
-                ]
-            )
-        if selected_contract_ref is not None:
-            write_paths.append(f"inputs.{INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF}")
-        if selected_contract_key == "d2_panel_observational":
-            write_paths.extend(["observational_data_ref", "causal_method_fqn"])
-        new_state = branch_state(
-            state,
-            write_paths=tuple(write_paths),
-        ).state
+        )
+        new_state = _fresh_binding_state(state, extra_write_paths=write_paths)
         new_state.inputs[INPUT_INPUT_BINDINGS_REF] = result.input_bindings_ref
         new_state.artifacts_index[ARTIFACT_STATE_SNAPSHOT_REF] = result.bound_state_snapshot_ref
         new_state.artifacts_index[ARTIFACT_INPUT_BINDING_REPORT_REF] = (

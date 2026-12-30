@@ -95,7 +95,9 @@ __all__ = [
     "NodeExecutionError",
     "NodeInvocation",
     "NodeInputRule",
+    "NodeInputCondition",
     "InputAwareNodeSpec",
+    "InputOutputAwareNodeSpec",
     "NodeOutcome",
     "NodeOutputRule",
     "OutputAwareNodeSpec",
@@ -208,9 +210,17 @@ _EXPORTS = {
         "polisyos.scientist.orchestration.engine.protocol",
         "NodeInputRule",
     ),
+    "NodeInputCondition": (
+        "polisyos.scientist.orchestration.engine.protocol",
+        "NodeInputCondition",
+    ),
     "InputAwareNodeSpec": (
         "polisyos.scientist.orchestration.engine.protocol",
         "InputAwareNodeSpec",
+    ),
+    "InputOutputAwareNodeSpec": (
+        "polisyos.scientist.orchestration.engine.protocol",
+        "InputOutputAwareNodeSpec",
     ),
     "NodeOutputRule": (
         "polisyos.scientist.orchestration.engine.protocol",

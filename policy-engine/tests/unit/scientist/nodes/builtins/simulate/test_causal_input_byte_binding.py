@@ -124,6 +124,167 @@ def test_complete_optional_source_set_resolves_all_refs(execution_context, minim
             _actual_causal_input_identities(partial, store=store)
 
 
+def test_selected_foundry_branch_cannot_be_silently_skipped_when_inputs_are_missing(
+    execution_context, minimal_state
+):
+    node = RunCausalEvaluationNode()
+
+    unselected = node.execute(execution_context, minimal_state)
+    assert unselected.status == "skip"
+    ordinary_observation = node.execute(
+        execution_context,
+        minimal_state.model_copy(
+            update={"observational_data_ref": _persist(execution_context.store)}
+        ),
+    )
+    assert ordinary_observation.status == "fail"
+    assert ordinary_observation.error is not None
+    assert ordinary_observation.error.details["blocker_codes"] == [
+        "polisyos.eval_safety.execution_context_missing@1.0.0"
+    ]
+
+    selected_d2 = minimal_state.model_copy(
+        update={
+            "params": {
+                "ukraine_foundry_method_selection": {
+                    "contract_key": "d2_panel_observational",
+                    "method_fqn": "causal.inference.did.standard@1.0.0",
+                }
+            }
+        }
+    )
+    refusal = node.execute(execution_context, selected_d2)
+    assert refusal.status == "fail"
+    assert refusal.error is not None
+    assert refusal.error.details["input_binding_issues"] == [
+        f"inputs.{INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF}",
+        f"inputs.{INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF}",
+        "artifacts_index.ukraine_foundry_intake_receipt_ref",
+        "observational_data_ref",
+        "causal_method_fqn",
+    ]
+
+    store = execution_context.store
+    selected_contract_ref = _persist(store, "foundry.ukraine_method_input", 4)
+    bundle_ref = _persist(store, "foundry.ukraine_method_input_bundle", 5)
+    receipt_ref = _persist(store, "foundry.ukraine_intake_receipt", 6)
+    selected_method_fqn = "causal.inference.did.standard@1.0.0"
+    selected_inputs = {
+        INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF: selected_contract_ref,
+        INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF: bundle_ref,
+    }
+    selected_artifacts = {"ukraine_foundry_intake_receipt_ref": receipt_ref}
+    selected_params = {
+        "ukraine_foundry_method_selection": {
+            "contract_key": "d2_panel_observational",
+            "method_fqn": selected_method_fqn,
+        }
+    }
+    ref_mismatch = node.execute(
+        execution_context,
+        minimal_state.model_copy(
+            update={
+                "params": selected_params,
+                "inputs": selected_inputs,
+                "artifacts_index": selected_artifacts,
+                "observational_data_ref": _persist(store, "ir.observational_data", 7),
+                "causal_method_fqn": selected_method_fqn,
+            }
+        ),
+    )
+    assert ref_mismatch.status == "fail"
+    assert ref_mismatch.error is not None
+    assert ref_mismatch.error.details["input_binding_issues"] == [
+        "observational_data_ref:selected_contract_ref_mismatch"
+    ]
+
+    method_mismatch = node.execute(
+        execution_context,
+        minimal_state.model_copy(
+            update={
+                "params": selected_params,
+                "inputs": selected_inputs,
+                "artifacts_index": selected_artifacts,
+                "observational_data_ref": selected_contract_ref,
+                "causal_method_fqn": "causal.inference.did.standard@2.0.0",
+            }
+        ),
+    )
+    assert method_mismatch.status == "fail"
+    assert method_mismatch.error is not None
+    assert method_mismatch.error.details["input_binding_issues"] == [
+        "causal_method_fqn:selection_mismatch"
+    ]
+
+    selected_other = minimal_state.model_copy(
+        update={
+            "params": {
+                "ukraine_foundry_method_selection": {
+                    "contract_key": "other_selected_contract",
+                    "method_fqn": "foundry.methods.example",
+                }
+            },
+            "inputs": {
+                INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF: _persist(
+                    store, "foundry.ukraine_method_input", 1
+                ),
+                INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF: _persist(
+                    store, "foundry.ukraine_method_input_bundle", 2
+                ),
+            },
+            "artifacts_index": {
+                "ukraine_foundry_intake_receipt_ref": _persist(
+                    store, "foundry.ukraine_intake_receipt", 3
+                ),
+            },
+        }
+    )
+    assert node.execute(execution_context, selected_other).status == "skip"
+    stale_selected_other = selected_other.model_copy(
+        update={
+            "observational_data_ref": _persist(store, "ir.observational_data", 8),
+            "causal_method_fqn": "causal.inference.did.standard@1.0.0",
+        }
+    )
+    stale_refusal = node.execute(execution_context, stale_selected_other)
+    assert stale_refusal.status == "fail"
+    assert stale_refusal.error is not None
+    assert stale_refusal.error.details["input_binding_issues"] == [
+        "observational_data_ref:stale_for_non_observational_selection",
+        "causal_method_fqn:stale_for_non_observational_selection",
+    ]
+
+    removed_selection = minimal_state.model_copy(
+        update={
+            "inputs": {INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF: selected_contract_ref},
+            "observational_data_ref": selected_contract_ref,
+            "causal_method_fqn": selected_method_fqn,
+        }
+    )
+    removed_selection_refusal = node.execute(execution_context, removed_selection)
+    assert removed_selection_refusal.status == "fail"
+    assert removed_selection_refusal.error is not None
+    assert removed_selection_refusal.error.details["input_binding_issues"] == [
+        "params.ukraine_foundry_method_selection:missing_for_selected_contract"
+    ]
+    removed_selection_crossed = node.execute(
+        execution_context,
+        minimal_state.model_copy(
+            update={
+                "inputs": selected_inputs,
+                "artifacts_index": selected_artifacts,
+                "observational_data_ref": _persist(store, "ir.observational_data", 9),
+                "causal_method_fqn": selected_method_fqn,
+            }
+        ),
+    )
+    assert removed_selection_crossed.status == "fail"
+    assert removed_selection_crossed.error is not None
+    assert removed_selection_crossed.error.details["input_binding_issues"] == [
+        "params.ukraine_foundry_method_selection:missing_for_selected_contract"
+    ]
+
+
 @pytest.mark.parametrize("mutation", ["ghost", "kind", "media_type", "bytes", "size", "integrity"])
 def test_invalid_source_refuses_before_verifier_load_or_job(
     execution_context, minimal_state, monkeypatch, mutation

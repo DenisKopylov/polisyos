@@ -52,6 +52,8 @@ from polisyos.scientist.nodes.builtins.state_keys import (
     INPUT_INPUT_BINDINGS_REF,
     INPUT_REGISTRY_BUNDLE_REF,
     INPUT_TRINITY_BUNDLE_REF,
+    INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF,
+    INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF,
 )
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.state import ExperimentState
@@ -254,12 +256,20 @@ def test_bind_foundry_inputs_node_consumes_intake_and_persists_inspectable_recei
         inputs={
             INPUT_REGISTRY_BUNDLE_REF: registry_bundle_ref,
             INPUT_DATA_SNAPSHOT_REF: data_snapshot_ref,
+            INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF: intake.method_input_bundle_ref,
+            INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF: intake.method_contract_refs[
+                "d2_panel_observational"
+            ],
         },
+        artifacts_index={"ukraine_foundry_intake_receipt_ref": intake.receipt_ref},
+        observational_data_ref=intake.method_contract_refs["d2_panel_observational"],
+        causal_method_fqn="causal.inference.did.standard@1.0.0",
         params={
+            "proxy_identification_bundle": {"stale": True},
             "ukraine_foundry_intake": {
                 "allowed_root": str(tmp_path),
                 "stage_manifests": {"d0_p0": "unused"},
-            }
+            },
         },
     )
 
@@ -282,6 +292,50 @@ def test_bind_foundry_inputs_node_consumes_intake_and_persists_inspectable_recei
     )
 
     assert "ukraine_selected_foundry_method_contract_ref" not in outcome.state.inputs
+    assert outcome.state.observational_data_ref is None
+    assert outcome.state.causal_method_fqn is None
+
+
+def test_bind_foundry_inputs_node_clears_prior_d2_fields_for_other_selection(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path)
+    ctx, registry_bundle_ref = _setup_ctx(store)
+    data_snapshot_ref = _put_data_snapshot(store)
+    intake = _verified_ukraine_intake(store, data_snapshot_ref)
+    panel_ref = intake.method_contract_refs["d2_panel_observational"]
+    state = ExperimentState(
+        run_id="R_bind_ukraine_other_selection",
+        inputs={
+            INPUT_REGISTRY_BUNDLE_REF: registry_bundle_ref,
+            INPUT_DATA_SNAPSHOT_REF: data_snapshot_ref,
+            INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF: intake.method_input_bundle_ref,
+            INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF: panel_ref,
+        },
+        artifacts_index={"ukraine_foundry_intake_receipt_ref": intake.receipt_ref},
+        observational_data_ref=panel_ref,
+        causal_method_fqn="causal.inference.did.standard@1.0.0",
+        params={
+            "ukraine_foundry_intake": {
+                "allowed_root": str(tmp_path),
+                "stage_manifests": {"d0_p0": "unused"},
+            },
+            "ukraine_foundry_method_selection": {
+                "contract_key": "d2_dynamic_treatment",
+                "method_fqn": "causal.dynamic.g_computation.parametric_g_formula@1.0.0",
+            },
+        },
+    )
+
+    with patch(
+        "polisyos.scientist.nodes.builtins.data.bind_foundry_inputs.load_ukraine_foundry_intake",
+        return_value=intake,
+    ):
+        outcome = BindFoundryInputsNode().execute(ctx, state)
+
+    assert outcome.status == "ok", outcome.error
+    assert (
+        outcome.state.inputs[INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF].artifact_id
+        == intake.method_contract_refs["d2_dynamic_treatment"].artifact_id
+    )
     assert outcome.state.observational_data_ref is None
     assert outcome.state.causal_method_fqn is None
 
@@ -507,6 +561,51 @@ def _produce_selected_regular_bindings(tmp_path):
     )
     assert outcome.status == "ok", outcome.error
     return store, outcome.state, snapshot_ref, registry_ref
+
+
+def test_prebuilt_bindings_clear_only_stale_ukraine_branch_state(tmp_path) -> None:
+    store, base_state, _, _ = _produce_selected_regular_bindings(tmp_path)
+    ctx, _ = _setup_ctx(store, run_id="R_prebuilt_clear_ukraine_branch")
+    ordinary_observation_ref = store.put_json(
+        {"source": "ordinary"},
+        PutOptions(kind="ir.observational_data", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    receipt_ref = store.put_json(
+        {"source": "stale receipt"},
+        PutOptions(kind="foundry.ukraine_intake_receipt", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    bundle_ref = store.put_json(
+        {"source": "stale bundle"},
+        PutOptions(kind="foundry.ukraine_method_input_bundle", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    ordinary_state = base_state.model_copy(deep=True)
+    ordinary_state.inputs[INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF] = bundle_ref
+    ordinary_state.artifacts_index["ukraine_foundry_intake_receipt_ref"] = receipt_ref
+    ordinary_state.observational_data_ref = ordinary_observation_ref
+    ordinary_state.causal_method_fqn = "causal.inference.did.standard@1.0.0"
+    ordinary_state.params["proxy_identification_bundle"] = {"stale": True}
+
+    ordinary = BindFoundryInputsNode().execute(ctx, ordinary_state)
+    assert ordinary.status == "ok", ordinary.error
+    assert INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF not in ordinary.state.inputs
+    assert "ukraine_foundry_intake_receipt_ref" not in ordinary.state.artifacts_index
+    assert ordinary.state.observational_data_ref == ordinary_observation_ref
+    assert ordinary.state.causal_method_fqn == "causal.inference.did.standard@1.0.0"
+    assert "proxy_identification_bundle" not in ordinary.state.params
+
+    stale_d2_state = ordinary_state.model_copy(deep=True)
+    stale_d2_state.inputs[INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF] = ordinary_observation_ref
+    stale_d2_state.observational_data_ref = ordinary_observation_ref
+    transitioned = BindFoundryInputsNode().execute(ctx, stale_d2_state)
+    assert transitioned.status == "ok", transitioned.error
+    assert INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF not in transitioned.state.inputs
+    assert INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF not in transitioned.state.inputs
+    assert "ukraine_foundry_intake_receipt_ref" not in transitioned.state.artifacts_index
+    assert transitioned.state.observational_data_ref is None
+    assert transitioned.state.causal_method_fqn is None
 
 
 @pytest.mark.parametrize("include_snapshot_input", [True, False])

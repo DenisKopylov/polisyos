@@ -6,10 +6,15 @@ import pytest
 from pydantic import ValidationError
 
 from polisyos.core.components import Capability, ComponentId, ComponentKind, ComponentMetadata
+from polisyos.scientist.orchestration.engine.idempotency import compute_idempotency_key
 from polisyos.scientist.orchestration.engine.protocol import (
     InputAwareNodeSpec,
+    InputOutputAwareNodeSpec,
+    NodeInputCondition,
     NodeInputRule,
+    NodeOutputRule,
     NodeSpec,
+    OutputAwareNodeSpec,
 )
 from polisyos.scientist.orchestration.engine.state import ExperimentState
 from polisyos.scientist.orchestration.engine.state_merge import _MISSING, _get_path
@@ -51,6 +56,86 @@ def test_input_contract_is_explicit_and_survives_spec_roundtrip() -> None:
     assert InputAwareNodeSpec.model_validate(spec.model_dump(mode="python")) == spec
     assert spec.input_rules[0].availability == "required"
     assert spec.input_rules[1].allow_null
+
+
+def test_conditional_input_obligation_is_explicit_and_paired_with_outputs() -> None:
+    condition = NodeInputCondition(path="params.selection", operator="present")
+    spec = InputOutputAwareNodeSpec(
+        metadata=_metadata(),
+        state_reads=["params", "params.selection", "inputs.selected"],
+        input_rules=(
+            NodeInputRule(path="params"),
+            NodeInputRule(path="params.selection", availability="optional", allow_null=True),
+            NodeInputRule(
+                path="inputs.selected",
+                availability="optional",
+                allow_null=True,
+                required_when=(condition,),
+            ),
+        ),
+        produces=["result"],
+        output_rules=(NodeOutputRule(output_key="result"),),
+    )
+    assert isinstance(spec, InputAwareNodeSpec)
+    assert isinstance(spec, OutputAwareNodeSpec)
+    assert InputOutputAwareNodeSpec.model_validate(spec.model_dump(mode="python")) == spec
+
+
+def test_conditional_input_contract_requires_declared_selector_path() -> None:
+    with pytest.raises(ValidationError, match="input_contract_condition_path_not_declared"):
+        InputAwareNodeSpec(
+            metadata=_metadata(),
+            state_reads=["inputs.selected"],
+            input_rules=(
+                NodeInputRule(
+                    path="inputs.selected",
+                    availability="optional",
+                    allow_null=True,
+                    required_when=(
+                        NodeInputCondition(path="params.selection", operator="present"),
+                    ),
+                ),
+            ),
+        )
+
+
+def test_empty_conditional_input_rule_keeps_legacy_serialized_bytes() -> None:
+    rule = NodeInputRule(path="params.value")
+
+    assert rule.model_dump(mode="json") == {
+        "path": "params.value",
+        "availability": "required",
+        "allow_null": False,
+    }
+
+
+def test_nonempty_conditional_predicate_changes_idempotency_identity() -> None:
+    def key_for(selection: str) -> str:
+        spec = InputAwareNodeSpec(
+            metadata=_metadata(),
+            state_reads=["params.selection", "inputs.selected"],
+            input_rules=(
+                NodeInputRule(path="params.selection", availability="optional", allow_null=True),
+                NodeInputRule(
+                    path="inputs.selected",
+                    availability="optional",
+                    allow_null=True,
+                    required_when=(
+                        NodeInputCondition(
+                            path="params.selection",
+                            operator="equals",
+                            value=selection,
+                        ),
+                    ),
+                ),
+            ),
+        )
+        return compute_idempotency_key(
+            spec,
+            ExperimentState(run_id="R_conditional_input_identity", params={"selection": "d2"}),
+        )
+
+    assert key_for("d2") != key_for("another")
 
 
 @pytest.mark.parametrize(

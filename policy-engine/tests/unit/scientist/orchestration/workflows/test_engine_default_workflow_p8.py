@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+import pytest
+
 from polisyos.core.artifacts import ensure_ir_artifact_store, input_ref_from_artifact_ref
 from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
@@ -21,9 +23,16 @@ from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_SIMULATION_RESULT_REF,
     INPUT_INPUT_BINDINGS_REF,
 )
-from polisyos.scientist.orchestration.engine.checkpoint import resolve_latest_checkpoint
+from polisyos.scientist.orchestration.engine.checkpoint import (
+    CheckpointError,
+    iter_verified_checkpoint_history,
+    load_checkpoint,
+    resolve_latest_checkpoint,
+    resume_from_checkpoint,
+)
 from polisyos.scientist.orchestration.engine.state import ExperimentState
 from polisyos.scientist.orchestration.workflows.builder import run_default_workflow
+from polisyos.scientist.orchestration.workflows.default import default_workflow_spec
 
 
 def _put_data_snapshot(
@@ -83,9 +92,9 @@ def test_engine_default_workflow_p8_wires_bindings_and_pre_sim_gate(tmp_path) ->
         ),
     )
     trinity_ref_payload = ArtifactRef.model_validate(
-        persist_trinity_bundle_artifact(
-            ensure_ir_artifact_store(store), trinity_bundle
-        ).model_dump(mode="python")
+        persist_trinity_bundle_artifact(ensure_ir_artifact_store(store), trinity_bundle).model_dump(
+            mode="python"
+        )
     )
 
     state = ExperimentState(
@@ -114,8 +123,42 @@ def test_engine_default_workflow_p8_wires_bindings_and_pre_sim_gate(tmp_path) ->
     assert "input.input_bindings_ref" in roles
     resolved = resolve_latest_checkpoint(store, state.run_id)
     assert resolved is not None
+    head, checkpoint = resolved
     expected_inputs = {
         key: ArtifactRef.model_validate(value.model_dump(mode="python"))
         for key, value in state.inputs.items()
     }
-    assert resolved[1].metadata.selected_input_refs == expected_inputs
+    assert checkpoint.metadata.selected_input_refs == expected_inputs
+
+    history = list(
+        iter_verified_checkpoint_history(
+            tmp_path / "runs" / state.run_id,
+            head=head,
+            verify_store=store,
+        )
+    )
+    first_two_saves = list(reversed(history))[:2]
+    assert len(first_two_saves) == 2
+    first_saved, next_saved = (
+        load_checkpoint(store, entry.checkpoint_ref) for entry in first_two_saves
+    )
+    assert first_saved.metadata.sequence_number < next_saved.metadata.sequence_number
+    assert first_saved.metadata.selected_input_refs == expected_inputs
+    assert next_saved.metadata.selected_input_refs == expected_inputs
+
+    resumed = resume_from_checkpoint(
+        store,
+        state.run_id,
+        workflow=default_workflow_spec(),
+    )
+    assert resumed.report.status == "ok"
+    assert resumed.report.nodes == []
+    assert resumed.state.inputs == result.state.inputs
+
+    with pytest.raises(CheckpointError, match="checkpoint resume registry bundle ref mismatch"):
+        resume_from_checkpoint(
+            store,
+            state.run_id,
+            workflow=default_workflow_spec(),
+            registry_bundle_ref=trinity_ref_payload,
+        )

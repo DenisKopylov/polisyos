@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from hashlib import sha256
 from math import isclose
@@ -83,15 +84,17 @@ from polisyos.scientist.nodes.builtins.state_keys import (
 )
 from polisyos.scientist.orchestration.engine.context import ClaimCapableExecutionContext
 from polisyos.scientist.orchestration.engine.protocol import (
+    InputOutputAwareNodeSpec,
     NodeError,
     NodeEvent,
+    NodeInputCondition,
+    NodeInputRule,
     NodeOutcome,
     NodeOutputDisposition,
     NodeOutputRefusal,
     NodeOutputRule,
     NodeSpec,
     OutputAwareNodeOutcome,
-    OutputAwareNodeSpec,
 )
 from polisyos.scientist.orchestration.engine.state_branching import branch_state
 
@@ -128,7 +131,22 @@ _REQUIRED_CAUSAL_OUTPUT_KEYS = frozenset(
     }
 )
 
-_SPEC = OutputAwareNodeSpec(
+_UKRAINE_METHOD_SELECTION_CONFIG_KEY = "ukraine_foundry_method_selection"
+_UKRAINE_METHOD_SELECTION_PATH = f"params.{_UKRAINE_METHOD_SELECTION_CONFIG_KEY}"
+_UKRAINE_METHOD_SELECTION_CONTRACT_KEY_PATH = f"{_UKRAINE_METHOD_SELECTION_PATH}.contract_key"
+_UKRAINE_METHOD_SELECTION_FQN_PATH = f"{_UKRAINE_METHOD_SELECTION_PATH}.method_fqn"
+_UKRAINE_METHOD_SELECTED = (
+    NodeInputCondition(path=_UKRAINE_METHOD_SELECTION_PATH, operator="present"),
+)
+_UKRAINE_D2_PANEL_SELECTED = (
+    NodeInputCondition(
+        path=_UKRAINE_METHOD_SELECTION_CONTRACT_KEY_PATH,
+        operator="equals",
+        value="d2_panel_observational",
+    ),
+)
+
+_SPEC = InputOutputAwareNodeSpec(
     metadata=_METADATA,
     state_reads=[
         "run_id",
@@ -145,10 +163,79 @@ _SPEC = OutputAwareNodeSpec(
         "params.enable_causal_sensitivity",
         "params.causal_sensitivity_params",
         "params.causal_validity",
+        _UKRAINE_METHOD_SELECTION_PATH,
+        _UKRAINE_METHOD_SELECTION_CONTRACT_KEY_PATH,
+        _UKRAINE_METHOD_SELECTION_FQN_PATH,
         f"inputs.{INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF}",
         f"inputs.{INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF}",
         "artifacts_index.ukraine_foundry_intake_receipt_ref",
     ],
+    input_rules=(
+        NodeInputRule(path="run_id"),
+        NodeInputRule(
+            path="observational_data_ref",
+            availability="optional",
+            allow_null=True,
+            required_when=_UKRAINE_D2_PANEL_SELECTED,
+        ),
+        NodeInputRule(
+            path="causal_method_fqn",
+            availability="optional",
+            allow_null=True,
+            required_when=_UKRAINE_D2_PANEL_SELECTED,
+        ),
+        NodeInputRule(path="causal_method_params", availability="optional", allow_null=True),
+        NodeInputRule(path="params.random_seed", availability="optional", allow_null=True),
+        NodeInputRule(path="params"),
+        NodeInputRule(path="params.causal_method_fqn", availability="optional", allow_null=True),
+        NodeInputRule(path="params.causal_method_params", availability="optional", allow_null=True),
+        NodeInputRule(
+            path="params.enable_causal_refutation", availability="optional", allow_null=True
+        ),
+        NodeInputRule(
+            path="params.causal_refutation_params", availability="optional", allow_null=True
+        ),
+        NodeInputRule(
+            path="params.enable_causal_sensitivity", availability="optional", allow_null=True
+        ),
+        NodeInputRule(
+            path="params.causal_sensitivity_params", availability="optional", allow_null=True
+        ),
+        NodeInputRule(path="params.causal_validity", availability="optional", allow_null=True),
+        NodeInputRule(
+            path=_UKRAINE_METHOD_SELECTION_PATH, availability="optional", allow_null=True
+        ),
+        NodeInputRule(
+            path=_UKRAINE_METHOD_SELECTION_CONTRACT_KEY_PATH,
+            availability="optional",
+            allow_null=True,
+            required_when=_UKRAINE_METHOD_SELECTED,
+        ),
+        NodeInputRule(
+            path=_UKRAINE_METHOD_SELECTION_FQN_PATH,
+            availability="optional",
+            allow_null=True,
+            required_when=_UKRAINE_METHOD_SELECTED,
+        ),
+        NodeInputRule(
+            path=f"inputs.{INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF}",
+            availability="optional",
+            allow_null=True,
+            required_when=_UKRAINE_METHOD_SELECTED,
+        ),
+        NodeInputRule(
+            path=f"inputs.{INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF}",
+            availability="optional",
+            allow_null=True,
+            required_when=_UKRAINE_METHOD_SELECTED,
+        ),
+        NodeInputRule(
+            path="artifacts_index.ukraine_foundry_intake_receipt_ref",
+            availability="optional",
+            allow_null=True,
+            required_when=_UKRAINE_METHOD_SELECTED,
+        ),
+    ),
     state_writes=[
         "params.query_treatment",
         "params.claim_ledger_status",
@@ -259,6 +346,85 @@ def _actual_causal_input_identities(
     if len(resolved) != len({identity for identity, _ in resolved}):
         raise ValueError("causal input references duplicated")
     return tuple(resolved)
+
+
+def _selected_foundry_input_issues(state: ExperimentState) -> tuple[str, ...]:
+    """Return missing or mismatched paths in an explicit Ukraine method selection."""
+    selection = state.params.get(_UKRAINE_METHOD_SELECTION_CONFIG_KEY)
+    if selection is None:
+        selected_contract_ref = state.inputs.get(INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF)
+        foundry_refs_present = any(
+            (
+                selected_contract_ref,
+                state.inputs.get(INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF),
+                state.artifacts_index.get(_UKRAINE_INTAKE_RECEIPT_KEY),
+            )
+        )
+        if selected_contract_ref is not None:
+            return ("params.ukraine_foundry_method_selection:missing_for_selected_contract",)
+        if foundry_refs_present and state.observational_data_ref is not None:
+            return ("params.ukraine_foundry_method_selection:missing_for_mixed_inputs",)
+        return ()
+    selection_path = f"params.{_UKRAINE_METHOD_SELECTION_CONFIG_KEY}"
+    if not isinstance(selection, Mapping):
+        return (f"{selection_path}:invalid_mapping",)
+
+    required_paths = [
+        f"inputs.{INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF}",
+        f"inputs.{INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF}",
+        f"artifacts_index.{_UKRAINE_INTAKE_RECEIPT_KEY}",
+    ]
+    issues: list[str] = []
+    contract_key = selection.get("contract_key")
+    selected_method_fqn = selection.get("method_fqn")
+    if not isinstance(contract_key, str) or not contract_key:
+        issues.append(f"{selection_path}.contract_key:required")
+    if not isinstance(selected_method_fqn, str) or not selected_method_fqn:
+        issues.append(f"{selection_path}.method_fqn:required")
+
+    for path in required_paths:
+        if path.startswith("inputs."):
+            value = state.inputs.get(path.removeprefix("inputs."))
+        elif path.startswith("artifacts_index."):
+            value = state.artifacts_index.get(path.removeprefix("artifacts_index."))
+        else:
+            value = getattr(state, path)
+        if value is None:
+            issues.append(path)
+
+    branch_fields = (
+        "observational_data_ref",
+        "causal_method_fqn",
+    )
+    if contract_key == "d2_panel_observational":
+        for path in branch_fields:
+            if getattr(state, path) is None:
+                issues.append(path)
+        selected_contract_ref = state.inputs.get(INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF)
+        if selected_contract_ref is not None and state.observational_data_ref is not None:
+            try:
+                selected_identity = core_artifacts.artifact_ref_identity_key(
+                    _revalidate_causal_artifact_ref(selected_contract_ref)
+                )
+                observation_identity = core_artifacts.artifact_ref_identity_key(
+                    _revalidate_causal_artifact_ref(state.observational_data_ref)
+                )
+            except _CAUSAL_EVALUATION_LOAD_ERRORS:
+                issues.append("observational_data_ref:selected_contract_ref_invalid")
+            else:
+                if observation_identity != selected_identity:
+                    issues.append("observational_data_ref:selected_contract_ref_mismatch")
+        if (
+            isinstance(selected_method_fqn, str)
+            and state.causal_method_fqn is not None
+            and state.causal_method_fqn != selected_method_fqn
+        ):
+            issues.append("causal_method_fqn:selection_mismatch")
+    elif contract_key:
+        for path in branch_fields:
+            if getattr(state, path) is not None:
+                issues.append(f"{path}:stale_for_non_observational_selection")
+    return tuple(dict.fromkeys(issues))
 
 
 def _causal_evaluation_safety_blockers(
@@ -1369,6 +1535,17 @@ class RunCausalEvaluationNode:
                 raise ValueError(f"causal_output_refusal_lineage_mismatch:{key}")
 
     def execute(self, ctx: ExecutionContext, state: ExperimentState) -> NodeOutcome:
+        selected_issues = _selected_foundry_input_issues(state)
+        if selected_issues:
+            return NodeOutcome(
+                status="fail",
+                state=state,
+                error=NodeError(
+                    code=node_errors.ERROR_MISSING_INPUT,
+                    message="Selected Ukraine Foundry method bindings are incomplete or mismatched.",
+                    details={"input_binding_issues": list(selected_issues)},
+                ),
+            )
         if state.observational_data_ref is None:
             return NodeOutcome(
                 status="skip",

@@ -61,11 +61,25 @@ async def test_actual_gateway_fault_is_persisted_as_exact_n7_cycle_refusal(
             ),
             "objectives": [
                 problem.objectives[0].model_copy(
-                    update={"objective_id": "government.balance", "metric_id": "government.balance"}
+                    update={
+                        "objective_id": "government_balance",
+                        "metric_id": "government_balance",
+                    }
                 )
             ],
+            "runtime_hints": {
+                **problem.runtime_hints,
+                "n7_scope_profile": {
+                    "profile_id": "fixture:actual-n7-source-fault",
+                    "jurisdiction": "UKR",
+                    "time_window": {"start": "2024", "end": "2024"},
+                    "time_role": "observation_time",
+                    "granularity": "annual",
+                },
+            },
         }
     )
+    problem = type(problem).model_validate(problem.model_dump(mode="python"))
     store_root = tmp_path / "runtime-cas"
     store = FileSystemCAS(store_root)
     install_fixture_wdi_cost_basis(monkeypatch)
@@ -126,9 +140,11 @@ async def test_actual_gateway_fault_is_persisted_as_exact_n7_cycle_refusal(
     monkeypatch.setattr(RetrievalService, "resolve", transient_actual_source_failure)
     native_graphs = []
 
-    def graph_factory(database_path: Path, index_dir: Path):
+    def graph_factory(_database_path: Path, _index_dir: Path):
         graph = catalog_api.DatasetCatalogGraph(
-            database_path, index_dir, overlay_path=source.overlay_path
+            source.database_path,
+            source.database_path.parent,
+            overlay_path=source.overlay_path,
         )
         native_graphs.append(graph)
         return graph
@@ -222,7 +238,9 @@ async def test_actual_gateway_fault_is_persisted_as_exact_n7_cycle_refusal(
     assert cycle.acquisition_routing_report_ref is not None
     assert cycle.acquisition_receipt is None
     assert cycle.value_port.acquisition_requirement is not None
-    assert cycle.value_port.acquisition_requirement.metadata["availability"] == actual_gaps[
-        0
-    ].model_dump(mode="json")
+    availability_payload = actual_gaps[0].model_dump(mode="json")
+    assert cycle.value_port.acquisition_requirement.metadata["availability"] == {
+        **availability_payload,
+        "availability_content_hash": gy_content_hash(availability_payload),
+    }
     assert gateway.network_counter.network_calls == 0

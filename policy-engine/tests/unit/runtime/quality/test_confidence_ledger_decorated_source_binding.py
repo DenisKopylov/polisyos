@@ -21,6 +21,7 @@ from itertools import pairwise
 from pathlib import Path
 
 import pytest
+from defusedxml import ElementTree
 
 from polisyos.runtime.quality import confidence_ledger as ledger
 
@@ -3443,7 +3444,7 @@ assert capture.failure_reason == "retained_export_changed"
 
 @pytest.mark.integration
 def test_retained_linear_migration_dataclass_inline_parameters(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Bind the selected inline-generic class and run a real migration with it."""
     host = sys.modules.get("_polisyos_early_host")
@@ -3516,21 +3517,115 @@ def test_retained_linear_migration_dataclass_inline_parameters(
             route(observed)
     assert route(observed) == expected
 
-    # Even another dataclass with the same field contract is not the retained class.
-    substitute = engine.dataclass(frozen=True)(
-        type(
-            selected.__name__,
-            (),
-            {"__module__": engine.__name__, "__annotations__": dict(selected.__annotations__)},
+    session = sys.__dict__["_polisyos_loaded_host_v1"]
+    selector = session["external_source_selector"]
+    wheel_directory = selector._wheel_directory
+    read_limit_bytes = selector._read_limit_bytes
+    native_profile = session["native_capture_profile"]
+    mib = 1024 * 1024
+    assert (
+        wheel_directory is not None
+        and native_profile == "locked_wheel_providers"
+        and type(read_limit_bytes) is int
+        and read_limit_bytes > 0
+        and read_limit_bytes % mib == 0
+    ), "isolated negative probe requires the admitted retained-wheel host profile"
+    child_report = tmp_path / "retained-linear-migration-negative.xml"
+    isolated = subprocess.run(
+        [
+            str(root / "tools/authority"),
+            "--wheel-dir",
+            str(wheel_directory),
+            "--native-profile",
+            native_profile.replace("_", "-"),
+            "--local-wheel-read-mib",
+            str(read_limit_bytes // mib),
+            "test",
+            f"{Path(__file__).resolve()}::test_retained_linear_migration_rejects_replacement_in_isolated_process",
+            "--junitxml",
+            str(child_report),
+        ],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=300,
+    )
+    report = ElementTree.parse(child_report).getroot() if child_report.is_file() else None
+    suite = (
+        report
+        if report is not None and report.tag == "testsuite"
+        else report.find(".//testsuite")
+        if report is not None
+        else None
+    )
+    cases = [] if report is None else report.findall(".//testcase")
+    assert (
+        isolated.returncode == 0
+        and report is not None
+        and suite is not None
+        and suite.get("tests") == "1"
+        and suite.get("failures") == "0"
+        and suite.get("errors") == "0"
+        and suite.get("skipped") == "0"
+        and len(cases) == 1
+        and cases[0].get("name")
+        == "test_retained_linear_migration_rejects_replacement_in_isolated_process"
+        and all(cases[0].find(kind) is None for kind in ("failure", "error", "skipped"))
+    ), (
+        "isolated retained-wheel negative probe did not complete exactly once without skips:\n"
+        f"rc={isolated.returncode}\n"
+        f"report={ElementTree.tostring(report, encoding='unicode') if report is not None else 'missing'}\n"
+        f"stdout:\n{isolated.stdout}\nstderr:\n{isolated.stderr}"
+    )
+    assert observed.capture.failure_reason is None
+
+
+@pytest.mark.integration
+def test_retained_linear_migration_rejects_replacement_in_isolated_process(
+    request: pytest.FixtureRequest,
+) -> None:
+    """Latch an irreversible source-binding refusal in its own authority process."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    if len(request.session.items) != 1:
+        pytest.skip("destructive source-replacement probe requires its own process")
+
+    engine = importlib.import_module("polisyos.common.migrations._engine")
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None, sys.__dict__["_polisyos_loaded_host_v1"]["last_owner_diagnostic"]
+    selected = engine.LinearMigrationProfile
+    refusal = r"decorated direct source binding is unresolved: .*\.LinearMigrationProfile"
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        # A different dataclass with the same visible fields must still be refused.
+        substitute = engine.dataclass(frozen=True)(
+            type(
+                selected.__name__,
+                (),
+                {"__module__": engine.__name__, "__annotations__": dict(selected.__annotations__)},
+            )
         )
-    )
-    assert tuple(item.name for item in fields(substitute)) == tuple(
-        item.name for item in fields(selected)
-    )
-    with monkeypatch.context() as mutation:
-        mutation.setattr(engine, "LinearMigrationProfile", substitute)
+        assert tuple(item.name for item in fields(substitute)) == tuple(
+            item.name for item in fields(selected)
+        )
+        engine.LinearMigrationProfile = substitute
         with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
-            route(observed)
+            ledger._source_module_import_route(
+                root,
+                engine.__name__,
+                "LinearMigrationProfile",
+                directory_entries={},
+                source_index=ledger._AuthorityImportClosureSourceIndex(
+                    {}, {}, n5_recorded_optional_imports=observed
+                ),
+            )
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
     assert observed.capture.failure_reason == "retained_export_changed"
 
 

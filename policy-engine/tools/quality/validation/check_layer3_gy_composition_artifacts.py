@@ -403,6 +403,7 @@ def build_live_composition_artifacts(repo_root: Path) -> dict[str, dict[str, Any
         subdesigns=independent_children,
         graph=independent_graph,
         claims=(),
+        authority_scope="contract_testing",
     )
     feedback_edge = CouplingEdge(
         boundary_ref="boundary://gyg/feedback",

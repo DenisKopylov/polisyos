@@ -895,6 +895,7 @@ def _artifact_fragment(
         selector.rstrip("/").rsplit("/", 1)[-1],
         ref,
     }
+    selected: Mapping[str, object] | None = None
     for key in (
         "certificates",
         "composition_receipts",
@@ -928,11 +929,15 @@ def _artifact_fragment(
                 values.add(str(gate.get("composition_receipt_ref") or ""))
             values.discard("")
             if values & selectors:
-                return row
+                if selected is not None:
+                    # Either row could supersede the other. No ordering in
+                    # this artifact establishes which one is current.
+                    return None
+                selected = row
     direct = payload.get(selector)
     if isinstance(direct, Mapping):
-        return direct
-    return None
+        return direct if selected is None else None
+    return selected
 
 
 def _artifact_has_verifier_provenance(
@@ -1021,6 +1026,7 @@ def _artifact_content_binds(
             bool(expected)
             and artifact_payload.get("schema_version") == _COUPLING_VERIFICATION_SCHEMA
             and artifact_payload.get("authority_scope") == "contract_testing"
+            and context.get("authority_scope") == "contract_testing"
             and fragment_payload.get("binding") == expected
             and _verified_boundary_observations(
                 fragment_payload,
@@ -1202,9 +1208,11 @@ def _composition_certificate_binds(
     *,
     context: Mapping[str, object],
 ) -> bool:
-    if (
-        artifact_payload.get("authority_scope") == "contract_testing"
-        and context.get("authority_scope") != "contract_testing"
+    authority_scope: Literal["production", "contract_testing"] = (
+        "contract_testing" if context.get("authority_scope") == "contract_testing" else "production"
+    )
+    if (artifact_payload.get("authority_scope") == "contract_testing") != (
+        authority_scope == "contract_testing"
     ):
         return False
     try:
@@ -1254,7 +1262,9 @@ def _composition_certificate_binds(
     expected_claims = set(_string_values(context.get("claim_refs")))
     if expected_claims and not expected_claims <= set(certificate.claim_refs):
         return False
-    current = _replay_composition_certificate(artifact_payload, certificate)
+    current = _replay_composition_certificate(
+        artifact_payload, certificate, authority_scope=authority_scope
+    )
     return current == certificate
 
 
@@ -1265,7 +1275,10 @@ class _CompositionReplayInputs(Layer2ReadinessModel):
 
 
 def _replay_composition_certificate(
-    artifact_payload: Mapping[str, object], certificate: CompositionCertificate
+    artifact_payload: Mapping[str, object],
+    certificate: CompositionCertificate,
+    *,
+    authority_scope: Literal["production", "contract_testing"],
 ) -> CompositionCertificate | None:
     replay_records = _mapping_value(artifact_payload.get("composition_replay_inputs"))
     try:
@@ -1290,6 +1303,7 @@ def _replay_composition_certificate(
             subdesigns=children,
             claims=inputs.claims,
             parent_workspace_id=certificate.parent_workspace_id,
+            authority_scope=authority_scope,
         )
     except (TypeError, ValueError):
         return None
@@ -1365,6 +1379,7 @@ def compose_subdesigns(
     graph: CouplingGraph | None,
     parent_workspace_id: str,
     rule_version_ref: str | None = None,
+    authority_scope: Literal["production", "contract_testing"] = "production",
 ) -> CompositionCertificate:
     """Compose child sub-designs through the D3 three-stage operator.
 
@@ -1373,6 +1388,9 @@ def compose_subdesigns(
     independence with slice-local logic; it delegates those parts to
     ``classify_coupling``/``build_composition_receipt``, ``AuthorityBoundary.meet``,
     and the runtime-quality P14 independence validator.
+
+    Contract-testing observations require an explicitly selected test scope
+    at both calculation and readback.
     """
 
     child_contracts = tuple(subdesigns)
@@ -1590,7 +1608,10 @@ def compose_subdesigns(
     )
     if authority_flow:
         boundary_deficit = _composition_boundary_deficit(
-            graph, subdesigns=child_contracts, parent_workspace_id=parent_workspace_id
+            graph,
+            subdesigns=child_contracts,
+            parent_workspace_id=parent_workspace_id,
+            authority_scope=authority_scope,
         )
         if boundary_deficit is not None:
             reason, description = boundary_deficit
@@ -1804,6 +1825,7 @@ def _composition_boundary_deficit(
     *,
     subdesigns: Sequence[SubDesignContract],
     parent_workspace_id: str,
+    authority_scope: Literal["production", "contract_testing"],
 ) -> tuple[str, str] | None:
     children_by_ref = _subdesigns_by_ref(subdesigns)
     expected_children = {child.subdesign_id for child in subdesigns}
@@ -1850,6 +1872,7 @@ def _composition_boundary_deficit(
                 ref,
                 context={
                     "purpose": "composition_boundary",
+                    "authority_scope": authority_scope,
                     "independent": edge.interaction_strength == "none",
                     "binding": _composition_boundary_binding(
                         graph_hash, edge, scope_digest=scope_digest

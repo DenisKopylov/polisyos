@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +29,6 @@ from polisyos.runtime.quality.design_axes import coupling_composition as composi
 from polisyos.runtime.quality.design_axes.coupling_composition import (
     CouplingEdge,
     CouplingGraph,
-    compose_subdesigns,
 )
 from polisyos.runtime.quality.evidence_independence import build_evidence_independence_map
 from tests._helpers.hds_quality import sha
@@ -59,6 +59,10 @@ GROUNDING_VERIFICATION_REF = (
 SIMULATION_GROUNDING_VERIFICATION_REF = (
     "repo://architecture/policy_design_case/layer3_gy_composition_certificates.json"
     "#emergent-grounding-simulation-test"
+)
+
+compose_subdesigns = partial(
+    composition_owner.compose_subdesigns, authority_scope="contract_testing"
 )
 
 
@@ -904,17 +908,7 @@ def test_boundary_proof_does_not_extend_to_unobserved_children() -> None:
 def test_joint_claim_closes_only_after_matching_evidence_and_reopens_on_removal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo_root = composition_owner.REPO_ROOT
-    # Use the real repo-ref reader against independently copied inputs. No
-    # resolver override or inline grant takes the place of reading the bytes.
-    for relative in (
-        "architecture/generated_artifacts.toml",
-        CERTIFICATES_PATH,
-        BOUNDARY_EVIDENCE_PATH,
-    ):
-        copied = tmp_path / relative
-        copied.parent.mkdir(parents=True, exist_ok=True)
-        copied.write_bytes((repo_root / relative).read_bytes())
+    _copy_composition_evidence(composition_owner.REPO_ROOT, tmp_path)
     monkeypatch.setattr(composition_owner, "REPO_ROOT", tmp_path)
     graph = _verified_graph()
     edge = graph.interaction_edges[0]
@@ -1013,6 +1007,160 @@ def test_joint_claim_closes_only_after_matching_evidence_and_reopens_on_removal(
     }
     assert withdrawn.coupling_gate.invalid_reason == "unknown_coupling_requires_discovery"
     assert removed.coupling_gate.invalid_reason == "unknown_coupling_requires_discovery"
+
+
+def _copy_composition_evidence(source: Path, destination: Path) -> None:
+    """Retain independent files for the real registered-artifact reader."""
+    for relative in (
+        "architecture/generated_artifacts.toml",
+        CERTIFICATES_PATH,
+        BOUNDARY_EVIDENCE_PATH,
+    ):
+        copied = destination / relative
+        copied.parent.mkdir(parents=True, exist_ok=True)
+        copied.write_bytes((source / relative).read_bytes())
+
+
+def test_governed_composition_and_export_stay_blocked_through_evidence_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hold one joint effect fixed as its separately owned evidence changes."""
+    from polisyos.runtime.quality.proving_ground import governed_promotion_gate as g4
+
+    repo_root = composition_owner.REPO_ROOT
+    _copy_composition_evidence(repo_root, tmp_path)
+    monkeypatch.setattr(composition_owner, "REPO_ROOT", tmp_path)
+    graph = _verified_graph()
+    children = [_subdesign("chapter-a"), _subdesign("chapter-b")]
+    claim = _claim(
+        grounding_authority=_authority("four-stage-joint-effect"),
+        independence_map=_bound_independence_map("composition-export-evidence"),
+    )
+    request_path = repo_root / "tests/fixtures/layer3/g4/valid_source_only_promotion_input.json"
+    request = json.loads(request_path.read_bytes())["payload"]["promotion_requests"][0]
+    claim["candidate_ref"] = request["candidate_ref"]
+    request["claim_refs"] = [CLAIM_REF]
+    request["promotion_scope"].update(
+        target_artifact_type="PolicyProgram",
+        target_policy_program_ref=graph.design_ref,
+    )
+    certificate_path = tmp_path / CERTIFICATES_PATH
+    stored = json.loads(certificate_path.read_bytes())
+    grounds = stored["emergent_grounding_verifications"]
+    marker = next(row for row in grounds if row["grounding_ref"] == GROUNDING_VERIFICATION_REF)
+    marker["binding"]["claim_content_sha256"] = composition_owner._composition_claim_digest(claim)
+    boundary_path = tmp_path / BOUNDARY_EVIDENCE_PATH
+    boundaries = json.loads(boundary_path.read_bytes())
+    boundary_ref = graph.interaction_edges[0].independence_consistency_ref
+    assert boundary_ref is not None
+    boundary_id = boundary_ref.rsplit("#", 1)[1]
+    boundary = next(
+        row
+        for row in boundaries["coupling_boundary_verifications"]
+        if row["verification_id"] == boundary_id
+    )
+    other_boundaries = [
+        row for row in boundaries["coupling_boundary_verifications"] if row is not boundary
+    ]
+    observed = {tuple(row["input"]): sum(row["output"]) for row in boundary["observations"]}
+    assert observed[(1, 1)] - observed[(0, 0)] == claim["numeric_effect"]
+    composition_blocker = "layer3_g4_policy_program_composition_certificate_missing"
+    test_scope = {"purpose": "composition_certificate", "authority_scope": "contract_testing"}
+    complete: tuple[str, str] | None = None
+
+    def write_boundaries(proofs: list[dict[str, Any]]) -> None:
+        boundary_path.write_text(
+            json.dumps(
+                {**boundaries, "coupling_boundary_verifications": [*other_boundaries, *proofs]}
+            ),
+            encoding="utf-8",
+        )
+
+    for case, boundary_status, grounded, expected_reason in (
+        ("parts", None, False, "unknown_coupling_requires_discovery"),
+        ("boundaries", "verified", False, "emergent_grounding_unresolved"),
+        ("joint", "verified", True, None),
+        ("withdrawal", "withdrawn", True, "unknown_coupling_requires_discovery"),
+    ):
+        proofs = [] if boundary_status is None else [{**boundary, "status": boundary_status}]
+        write_boundaries(proofs)
+        if case == "withdrawal":
+            assert complete is not None
+            selected_ref, retained_json = complete
+            assert certificate_path.read_text(encoding="utf-8") == retained_json
+            for contradictory in ([boundary, *proofs], [*proofs, boundary]):
+                write_boundaries(contradictory)
+                assert (
+                    composition_owner.resolve_bind_verify(selected_ref, context=test_scope) is None
+                )
+            write_boundaries(proofs)
+            assert composition_owner.resolve_bind_verify(selected_ref, context=test_scope) is None
+        payload = {
+            **stored,
+            "emergent_grounding_verifications": [
+                row for row in grounds if row is not marker or grounded
+            ],
+        }
+        certificate_path.write_text(json.dumps(payload), encoding="utf-8")
+        result = compose_subdesigns(
+            parent_workspace_id="ws-parent",
+            graph=graph,
+            subdesigns=children,
+            claims=[claim],
+        )
+        expected_verdict = "composable" if case == "joint" else "not_composable"
+        assert result.verdict == expected_verdict, (case, result)
+        if expected_reason:
+            assert expected_reason in {row.obligation_type for row in result.unresolved_obligations}
+            assert not result.authority_flow
+
+        payload["certificates"] = [result.model_dump(mode="json")]
+        payload["composition_replay_inputs"] = {
+            result.certificate_id: {
+                "graph": graph.model_dump(mode="json"),
+                "subdesign_refs": [child.internal_trace_ref for child in children],
+                "claims": [claim],
+            }
+        }
+        certificate_path.write_text(json.dumps(payload), encoding="utf-8")
+        ref = f"{COMPOSITION_CERTIFICATES_REF}#{result.certificate_id}"
+        request["promotion_scope"]["composition_certificate_ref"] = ref
+        current = composition_owner.resolve_bind_verify(ref, context=test_scope)
+        if case == "joint":
+            assert current == result.model_dump(mode="json")
+            production = composition_owner.compose_subdesigns(
+                parent_workspace_id="ws-parent",
+                graph=graph,
+                subdesigns=children,
+                claims=[claim],
+            )
+            assert production.verdict == "not_composable"
+            assert not production.authority_flow
+            assert "coupling_boundary_evidence_unverified" in {
+                row.obligation_type for row in production.unresolved_obligations
+            }
+            complete = (ref, certificate_path.read_text(encoding="utf-8"))
+            # A publication reader must derive scope from the underlying evidence.
+            # The containing file can lack a scope tag.
+            payload.pop("authority_scope")
+            certificate_path.write_text(json.dumps(payload), encoding="utf-8")
+        else:
+            assert current is None
+
+        inputs = g4.build_g4_promotion_input_set(repo_root, [request])
+        weakest = g4.build_g4_weakest_boundary_composition(inputs)
+        assert composition_blocker in weakest.issue_codes, case
+        records = g4.build_g4_promotion_records(inputs, weakest_boundary_composition=weakest)
+        assert [row.promotion_state for row in records] == ["promotion_blocked"]
+        assert records[0].candidate_ref == request["candidate_ref"]
+        export = g4.build_g4_public_export_projection_refs(records)
+        assert export.PUBLIC["blocker_codes"] == sorted(set(records[0].blocker_refs))
+        assert export.PUBLIC["promotion_states"] == ["promotion_blocked"]
+        assert export.PUBLIC["promotion_scopes"][0]["target_policy_program_ref"] == graph.design_ref
+        assert "publication_authority" in export.PUBLIC["may_not_use_for"]
+        assert export.public_export_hook_status == "out_of_scope_reference_only"
+        if case == "joint" and complete:
+            certificate_path.write_text(complete[1], encoding="utf-8")
 
 
 def test_missing_registered_subdesign_fragment_does_not_self_verify() -> None:

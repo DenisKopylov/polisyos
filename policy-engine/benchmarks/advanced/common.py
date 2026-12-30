@@ -6,11 +6,12 @@ import argparse
 import concurrent.futures
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -41,6 +42,7 @@ from benchmarks.reporting import (  # noqa: E402
     build_preflight,
     build_report_payload,
     print_preflight,
+    summarize_suite_execution_status,
 )
 from benchmarks.runtime import (  # noqa: E402
     BenchmarkMode,
@@ -1719,39 +1721,386 @@ def _concurrency_payload(mode: str, *, quiet: bool) -> dict[str, Any]:
     )
 
 
+def _composition_case_set_blockers(
+    cases: object, expected_case_ids: Sequence[str]
+) -> list[dict[str, Any]]:
+    """Verify that payload rows preserve the producer's complete named case set."""
+    if isinstance(expected_case_ids, (str, bytes)) or not isinstance(expected_case_ids, Sequence):
+        return [
+            {
+                "case_id": "$required_case_set",
+                "case_status": "invalid",
+                "cause_code": "composition_required_case_set_invalid",
+                "message": "required case identities must be a sequence of unique non-empty names",
+            }
+        ]
+
+    expected = tuple(expected_case_ids)
+    if (
+        not expected
+        or any(
+            type(case_id) is not str or not case_id or case_id.strip() != case_id
+            for case_id in expected
+        )
+        or len(set(expected)) != len(expected)
+    ):
+        return [
+            {
+                "case_id": "$required_case_set",
+                "case_status": "invalid",
+                "cause_code": "composition_required_case_set_invalid",
+                "message": "required case identities must be a sequence of unique non-empty names",
+            }
+        ]
+
+    if not isinstance(cases, list):
+        return [
+            {
+                "case_id": "$case_records",
+                "case_status": "invalid",
+                "cause_code": "composition_case_records_invalid",
+                "message": "case records must be a list produced by the benchmark report",
+            }
+        ]
+
+    expected_set = set(expected)
+    observed: set[str] = set()
+    blockers: list[dict[str, Any]] = []
+    for index, case in enumerate(cases):
+        if not isinstance(case, dict):
+            blockers.append(
+                {
+                    "case_id": f"$case_{index}",
+                    "case_status": "invalid",
+                    "cause_code": "composition_case_identity_invalid",
+                    "message": "case record must be an object",
+                }
+            )
+            continue
+        case_id = case.get("case_id")
+        name = case.get("name")
+        if type(case_id) is not str or not case_id or type(name) is not str or name != case_id:
+            blockers.append(
+                {
+                    "case_id": case_id if type(case_id) is str and case_id else f"$case_{index}",
+                    "case_status": "invalid",
+                    "cause_code": "composition_case_identity_invalid",
+                    "message": "case_id and name must be the same non-empty string",
+                }
+            )
+            continue
+        if case_id in observed:
+            blockers.append(
+                {
+                    "case_id": case_id,
+                    "case_status": "duplicate",
+                    "cause_code": "composition_case_identity_duplicate",
+                    "message": "case identity appears more than once",
+                }
+            )
+        observed.add(case_id)
+        if case_id not in expected_set:
+            blockers.append(
+                {
+                    "case_id": case_id,
+                    "case_status": "unexpected",
+                    "cause_code": "composition_case_identity_unexpected",
+                    "message": "case identity is not registered by the benchmark producer",
+                }
+            )
+
+    for missing_case_id in sorted(expected_set - observed):
+        blockers.append(
+            {
+                "case_id": missing_case_id,
+                "case_status": "missing",
+                "cause_code": "composition_case_missing",
+                "message": "required case identity is absent from the report",
+            }
+        )
+    return blockers
+
+
+def _composition_payload_accounting(
+    payload: dict[str, Any], cases: object
+) -> tuple[bool, dict[str, int] | None]:
+    """Reconcile aggregate counts and status with the report's case outcomes."""
+    if not isinstance(cases, list):
+        return False, None
+
+    counts = {
+        "n_total": len(cases),
+        "n_passed": 0,
+        "n_failed": 0,
+        "n_errors": 0,
+        "n_skipped": 0,
+        "n_over_budget": 0,
+    }
+    status_by_verdict = {
+        "fail": "failed",
+        "error": "error",
+        "timeout": "timeout",
+        "skip": "skipped",
+    }
+    for case in cases:
+        if not isinstance(case, dict):
+            return False, None
+        verdict = case.get("verdict")
+        status = case.get("status")
+        over_budget = case.get("runtime_budget_exceeded")
+        if (
+            type(verdict) is not str
+            or verdict.strip() != verdict
+            or type(status) is not str
+            or type(over_budget) is not bool
+        ):
+            return False, None
+        normalized_verdict = verdict.lower()
+        if normalized_verdict == "pass":
+            counts["n_passed"] += 1
+            expected_status = "over_budget" if over_budget else "passed"
+        elif normalized_verdict in status_by_verdict:
+            expected_status = status_by_verdict[normalized_verdict]
+            if normalized_verdict == "fail":
+                counts["n_failed"] += 1
+            elif normalized_verdict in {"error", "timeout"}:
+                counts["n_errors"] += 1
+            else:
+                counts["n_skipped"] += 1
+        else:
+            return False, None
+        if over_budget:
+            counts["n_over_budget"] += 1
+        if status != expected_status:
+            return False, None
+
+    for field_name, expected in counts.items():
+        actual = payload.get(field_name)
+        if type(actual) is not int or actual < 0 or actual != expected:
+            return False, counts
+
+    pass_rate = payload.get("pass_rate")
+    if (
+        type(pass_rate) not in {int, float}
+        or pass_rate < 0
+        or pass_rate > 1
+        or not math.isfinite(float(pass_rate))
+    ):
+        return False, counts
+    expected_pass_rate = counts["n_passed"] / counts["n_total"] if counts["n_total"] else 0.0
+    if not math.isclose(float(pass_rate), expected_pass_rate, rel_tol=0.0, abs_tol=1e-12):
+        return False, counts
+    if payload.get("overall_status") != summarize_suite_execution_status(counts):
+        return False, counts
+    return True, counts
+
+
 def _augment_composition_payload(
-    payload: dict[str, Any], *, suite_id: str, preflight: dict[str, Any]
+    payload: dict[str, Any],
+    *,
+    suite_id: str,
+    preflight: dict[str, Any],
+    expected_case_ids: Sequence[str],
+    case_checkers: dict[str, Callable[[Any], bool]] | None = None,
 ) -> dict[str, Any]:
-    cases = payload.get("cases", [])
+    raw_cases = payload.get("cases")
+    cases = raw_cases if isinstance(raw_cases, list) else []
 
     def _result_payload(case: dict[str, Any]) -> dict[str, Any]:
         raw = case.get("result_payload")
         return raw if isinstance(raw, dict) else {}
 
+    root_blockers: list[dict[str, Any]] = []
+    for index, case in enumerate(cases):
+        if not isinstance(case, dict):
+            root_blockers.append(
+                {
+                    "case_id": f"$case_{index}",
+                    "case_status": "invalid",
+                    "cause_code": "composition_case_identity_invalid",
+                    "message": "case record must be an object",
+                    "blocking_reasons": [],
+                    "failure_types": [],
+                }
+            )
+            continue
+        status = str(case.get("status", "unknown")).strip().lower()
+        if status == "passed":
+            continue
+        cause_code = {
+            "error": "composition_case_error",
+            "failed": "composition_case_failed",
+            "timeout": "composition_case_timeout",
+            "skipped": "composition_case_not_evaluated",
+            "over_budget": "composition_case_over_budget",
+        }.get(status, "composition_case_unverified")
+        evidence = _result_payload(case)
+        blocking_reasons = evidence.get("blocking_reasons", [])
+        failure_cards = evidence.get("failure_cards", [])
+        root_blockers.append(
+            {
+                "case_id": str(case.get("case_id") or case.get("name") or "unknown"),
+                "case_status": status,
+                "cause_code": cause_code,
+                "message": case.get("error_msg"),
+                "blocking_reasons": [str(item) for item in blocking_reasons]
+                if isinstance(blocking_reasons, list)
+                else [],
+                "failure_types": [
+                    str(card.get("failure_type"))
+                    for card in failure_cards
+                    if isinstance(card, dict) and card.get("failure_type") is not None
+                ]
+                if isinstance(failure_cards, list)
+                else [],
+            }
+        )
+
+    case_set_blockers = _composition_case_set_blockers(raw_cases, expected_case_ids)
+    accounting_valid, observed_counts = _composition_payload_accounting(payload, raw_cases)
+    if not accounting_valid:
+        root_blockers.append(
+            {
+                "case_id": "$accounting",
+                "case_status": "invalid",
+                "cause_code": "composition_payload_accounting_invalid",
+                "message": "aggregate counts, status, and case outcomes do not reconcile",
+                "blocking_reasons": [],
+                "failure_types": [],
+            }
+        )
+    root_blockers.extend(case_set_blockers)
+
+    if case_checkers is not None:
+        expected_set = set(expected_case_ids)
+        checker_set = set(case_checkers)
+        if checker_set != expected_set:
+            root_blockers.append(
+                {
+                    "case_id": "$producer_checkers",
+                    "case_status": "invalid",
+                    "cause_code": "composition_checker_set_invalid",
+                    "message": "producer checker identities do not match the registered case set",
+                    "blocking_reasons": [],
+                    "failure_types": [],
+                }
+            )
+        for case in cases:
+            if not isinstance(case, dict) or case.get("status") != "passed":
+                continue
+            case_id = case.get("case_id")
+            checker = case_checkers.get(case_id) if type(case_id) is str else None
+            if checker is None:
+                continue
+            result_payload = case.get("result_payload")
+            try:
+                checker_passed = checker(result_payload) is True
+            except Exception as exc:
+                root_blockers.append(
+                    {
+                        "case_id": case_id,
+                        "case_status": "passed",
+                        "cause_code": "composition_case_recheck_failed",
+                        "message": (
+                            "producer checker rejected projected case "
+                            f"({type(exc).__name__}): {exc}"
+                        ),
+                        "blocking_reasons": [],
+                        "failure_types": [],
+                    }
+                )
+            else:
+                if not checker_passed:
+                    root_blockers.append(
+                        {
+                            "case_id": case_id,
+                            "case_status": "passed",
+                            "cause_code": "composition_case_recheck_failed",
+                            "message": "producer checker did not affirm the projected case",
+                            "blocking_reasons": [],
+                            "failure_types": [],
+                        }
+                    )
+
+    case_evidence: dict[str, tuple[str, list[dict[str, Any]]]] = {}
+    for case in cases:
+        if not isinstance(case, dict) or case.get("status") != "passed":
+            continue
+        case_id = case.get("case_id")
+        evidence = _result_payload(case)
+        composition_status = evidence.get("composition_status")
+        failure_cards = evidence.get("failure_cards")
+        valid_statuses = {"broken", "deferred", "ok", "preserved"}
+        valid_failure_cards = isinstance(failure_cards, list) and all(
+            isinstance(card, dict)
+            and type(card.get("severity")) is str
+            and card["severity"].lower() in {"blocker", "warning", "info"}
+            for card in failure_cards
+        )
+        if (
+            type(case_id) is str
+            and type(composition_status) is str
+            and composition_status.lower() in valid_statuses
+            and valid_failure_cards
+        ):
+            case_evidence[case_id] = (composition_status.lower(), failure_cards)
+            continue
+        root_blockers.append(
+            {
+                "case_id": str(case_id or "unknown"),
+                "case_status": "invalid",
+                "cause_code": "composition_case_evidence_invalid",
+                "message": "passed case requires a typed composition status and failure-card list",
+                "blocking_reasons": [],
+                "failure_types": [],
+            }
+        )
+
     invalid_cases = [
-        case
-        for case in cases
-        if str(_result_payload(case).get("composition_status", "")).lower()
-        in {"broken", "deferred"}
+        (composition_status, failure_cards)
+        for composition_status, failure_cards in case_evidence.values()
+        if composition_status in {"broken", "deferred"}
     ]
     valid_cases = [
-        case
-        for case in cases
-        if str(_result_payload(case).get("composition_status", "")).lower() == "ok"
+        failure_cards
+        for composition_status, failure_cards in case_evidence.values()
+        if composition_status in {"ok", "preserved"}
     ]
     invalid_stitch_recall = _safe_rate(
-        sum(1 for case in invalid_cases if _result_payload(case).get("failure_cards")),
+        sum(
+            1
+            for composition_status, failure_cards in invalid_cases
+            if (
+                composition_status == "broken"
+                and any(card["severity"].lower() == "blocker" for card in failure_cards)
+            )
+            or (
+                composition_status == "deferred"
+                and any(
+                    card["severity"].lower() in {"blocker", "warning"} for card in failure_cards
+                )
+            )
+        ),
         len(invalid_cases),
     )
     valid_stitch_precision = _safe_rate(
-        sum(1 for case in valid_cases if not _result_payload(case).get("failure_cards")),
+        sum(
+            1
+            for failure_cards in valid_cases
+            if not any(card["severity"].lower() == "blocker" for card in failure_cards)
+        ),
         len(valid_cases),
     )
-    preservation_status_accuracy = payload.get("pass_rate", 0.0)
+    preservation_status_accuracy = (
+        observed_counts["n_passed"] / observed_counts["n_total"]
+        if observed_counts is not None and observed_counts["n_total"]
+        else 0.0
+    )
     assumption_injection_correctness = _safe_rate(
         sum(
             1
             for case in cases
+            if isinstance(case, dict)
             if (
                 "proxy" in str(case.get("name", "")).lower()
                 or "latent" in str(case.get("name", "")).lower()
@@ -1766,6 +2115,7 @@ def _augment_composition_payload(
             sum(
                 1
                 for case in cases
+                if isinstance(case, dict)
                 if "proxy" in str(case.get("name", "")).lower()
                 or "latent" in str(case.get("name", "")).lower()
             ),
@@ -1778,6 +2128,62 @@ def _augment_composition_payload(
     payload["preflight"] = preflight
     payload["dependency_status"] = preflight.get("dependency_status", {})
     payload["comparator_status"] = preflight.get("comparator_status", {})
+    raw_blockers = payload.get("blockers", [])
+    blockers_valid = isinstance(raw_blockers, list) and all(
+        type(item) is str for item in raw_blockers
+    )
+    if not blockers_valid:
+        root_blockers.append(
+            {
+                "case_id": "$blockers",
+                "case_status": "invalid",
+                "cause_code": "composition_blocker_projection_invalid",
+                "message": "blockers must be a list of strings",
+                "blocking_reasons": [],
+                "failure_types": [],
+            }
+        )
+    normalized_blockers = (
+        [item for item in raw_blockers if type(item) is str]
+        if isinstance(raw_blockers, list)
+        else []
+    )
+    payload["blockers"] = list(
+        dict.fromkeys([*normalized_blockers, *(str(item["case_id"]) for item in root_blockers)])
+    )
+    payload["root_blockers"] = root_blockers
+
+    release_gate_results = _release_gate_results(
+        {
+            "invalid_stitch_recall": invalid_stitch_recall >= 0.9,
+            "valid_stitch_precision": valid_stitch_precision >= 0.9,
+            "preservation_status_accuracy": preservation_status_accuracy >= 0.9,
+        }
+    )
+    payload["release_gate_results"] = release_gate_results
+    release_gates_passed = (
+        release_gate_results.get("passes_all") is True
+        and isinstance(release_gate_results.get("checks"), dict)
+        and bool(release_gate_results["checks"])
+        and all(value is True for value in release_gate_results["checks"].values())
+    )
+    payload["public_claim_eligible"] = bool(
+        preflight.get("visibility") == "public"
+        and accounting_valid
+        and not case_set_blockers
+        and observed_counts is not None
+        and observed_counts["n_total"] > 0
+        and observed_counts["n_passed"] == observed_counts["n_total"]
+        and observed_counts["n_failed"] == 0
+        and observed_counts["n_errors"] == 0
+        and observed_counts["n_skipped"] == 0
+        and observed_counts["n_over_budget"] == 0
+        and payload.get("overall_status") == "passed"
+        and blockers_valid
+        and not root_blockers
+        and not payload["blockers"]
+        and release_gates_passed
+    )
     payload["epistemic_metrics"] = {
         "invalid_stitch_recall": invalid_stitch_recall,
         "valid_stitch_precision": valid_stitch_precision,
@@ -1787,13 +2193,10 @@ def _augment_composition_payload(
         "assumption_injection_correctness": assumption_injection_correctness,
     }
     payload["ablation_matrix"] = {
-        "no_composition_certificate": {
-            "invalid_stitch_recall": max(0.0, invalid_stitch_recall - 0.4),
-            "valid_stitch_precision": max(0.0, valid_stitch_precision - 0.2),
-        },
-        "no_preservation_checker": {
-            "preservation_status_accuracy": max(0.0, preservation_status_accuracy - 0.3),
-        },
+        "status": "not_measured",
+        "reason": "Ablation runs were not executed in this benchmark.",
+        "no_composition_certificate": {"status": "not_measured"},
+        "no_preservation_checker": {"status": "not_measured"},
     }
     payload["leaderboard_tables"] = {
         "epistemic_correctness": {
@@ -1804,13 +2207,6 @@ def _augment_composition_payload(
             }
         }
     }
-    payload["release_gate_results"] = _release_gate_results(
-        {
-            "invalid_stitch_recall": invalid_stitch_recall >= 0.9,
-            "valid_stitch_precision": valid_stitch_precision >= 0.9,
-            "preservation_status_accuracy": preservation_status_accuracy >= 0.9,
-        }
-    )
     payload["comparator_matrix"] = {
         "comparison_policy": "suppressed_no_honest_comparator",
         "required": [],
@@ -1849,6 +2245,7 @@ def _composition_payload(mode: str, *, quiet: bool, suite_id: str) -> dict[str, 
         _aggregate_metrics,
         _case_details_builder,
         build_harness,
+        required_case_ids,
     )
 
     harness = build_harness()
@@ -1876,7 +2273,13 @@ def _composition_payload(mode: str, *, quiet: bool, suite_id: str) -> dict[str, 
         },
         extra={"benchmark_revision": "2.0", "method_profile": "composition_alignment"},
     )
-    return _augment_composition_payload(payload, suite_id=suite_id, preflight=preflight)
+    return _augment_composition_payload(
+        payload,
+        suite_id=suite_id,
+        preflight=preflight,
+        expected_case_ids=required_case_ids(),
+        case_checkers={case.name: case.checker for case in harness._cases},
+    )
 
 
 def _temporal_payload(mode: str, *, quiet: bool, suite_id: str, hidden: bool) -> dict[str, Any]:
@@ -1903,48 +2306,88 @@ def _temporal_payload(mode: str, *, quiet: bool, suite_id: str, hidden: bool) ->
     payload["dependency_status"] = preflight.get("dependency_status", {})
     payload["comparator_status"] = preflight.get("comparator_status", {})
     payload["benchmark_family"] = "temporal_paths"
+
+    def _finite_metric(name: str, *, unit_interval: bool = False) -> float | None:
+        value = scorecard.get(name)
+        if type(value) not in {int, float}:
+            return None
+        try:
+            numeric = float(value)
+        except (OverflowError, ValueError):
+            return None
+        if not math.isfinite(numeric):
+            return None
+        if unit_interval and not 0.0 <= numeric <= 1.0:
+            return None
+        if not unit_interval and numeric < 0.0:
+            return None
+        return numeric
+
+    if hidden:
+        path_rmse = _finite_metric("path_rmse_mean")
+        integral_error = _finite_metric("integral_effect_abs_error_mean")
+        band_coverage = _finite_metric("band_coverage_mean", unit_interval=True)
+        reload_failure_rate = _finite_metric("artifact_reload_failure_rate", unit_interval=True)
+        loadability_rate = None if reload_failure_rate is None else 1.0 - reload_failure_rate
+        diagnostic_rate = _finite_metric("diagnostics_presence_rate", unit_interval=True)
+    else:
+        path_rmse = _finite_metric("path_rmse_mean")
+        integral_error = _finite_metric("integral_effect_abs_error_mean")
+        band_coverage = _finite_metric("band_coverage_mean", unit_interval=True)
+        loadability_rate = _finite_metric("artifact_loadability_rate", unit_interval=True)
+        diagnostic_rate = _finite_metric("diagnostics_artifact_presence_rate", unit_interval=True)
+    underlying_eligible = payload.get("public_claim_eligible") is True
     payload["epistemic_metrics"] = {
-        "path_rmse": scorecard.get("path_rmse_mean", 0.0),
-        "integral_error": scorecard.get("integral_effect_abs_error_mean", 0.0),
-        "band_coverage": scorecard.get("band_coverage_mean", 0.0),
+        "path_rmse": path_rmse,
+        "integral_error": integral_error,
+        "band_coverage": band_coverage,
     }
     payload["lineage_metrics"] = {
-        "bundle_reload_success_rate": 1.0
-        - float(scorecard.get("artifact_reload_failure_rate", 0.0)),
-        "diagnostic_presence_rate": float(scorecard.get("diagnostics_presence_rate", 1.0)),
+        "bundle_reload_success_rate": loadability_rate,
+        "diagnostic_presence_rate": diagnostic_rate,
     }
     payload["comparator_matrix"] = {
         "comparison_policy": "overlap_only_temporal_comparators",
         "required": list(spec.required_comparators),
         "status": preflight["comparator_status"],
-        "paired_bootstrap_ci": _bootstrap_difference_ci(
-            [
-                float(scorecard.get("path_rmse_mean", 0.0) or 0.0),
-                float(scorecard.get("integral_effect_abs_error_mean", 0.0) or 0.0),
-            ],
-            [0.08, 0.12],
-        ),
+        "paired_bootstrap_ci": {
+            "status": "not_measured",
+            "reason": "No paired comparator observations were run by this wrapper.",
+        },
     }
     payload["leaderboard_tables"] = {
         "trajectory_quality": {
             "policyos": {
-                "path_rmse": scorecard.get("path_rmse_mean", 0.0),
-                "integral_error": scorecard.get("integral_effect_abs_error_mean", 0.0),
-                "band_coverage": scorecard.get("band_coverage_mean", 0.0),
+                "path_rmse": path_rmse,
+                "integral_error": integral_error,
+                "band_coverage": band_coverage,
             }
         }
     }
     payload["release_gate_results"] = _release_gate_results(
         {
-            "diagnostics_always_surfaced": float(scorecard.get("diagnostics_presence_rate", 0.0))
-            == 1.0,
-            "bundle_reload_success_rate": (
-                1.0 - float(scorecard.get("artifact_reload_failure_rate", 0.0))
-            )
-            == 1.0,
+            "scorecard_passes_all": scorecard.get("passes_all") is True,
+            "required_metrics_present": all(
+                item is not None
+                for item in (
+                    path_rmse,
+                    integral_error,
+                    band_coverage,
+                    loadability_rate,
+                    diagnostic_rate,
+                )
+            ),
+            "diagnostics_always_surfaced": diagnostic_rate == 1.0,
+            "bundle_reload_success_rate": loadability_rate == 1.0,
         }
     )
-    payload["public_claim_eligible"] = preflight["visibility"] == "public"
+    payload["public_claim_eligible"] = bool(
+        not hidden
+        and preflight["visibility"] == "public"
+        and underlying_eligible
+        and scorecard.get("passes_all") is True
+        and payload["release_gate_results"].get("passes_all") is True
+    )
     payload["benchmark_revision"] = "2.0"
     return payload
 

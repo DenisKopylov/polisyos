@@ -9,7 +9,10 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
+    from polisyos.ir.analytics.causal import DataReadinessReport
+
 from benchmarks.harness import BenchmarkCase, BenchmarkCircuit, BenchmarkReport, CaseResult
+from polisyos.foundry.methods.catalog.causal.causal_engine import DataReadinessBlockedError
 from polisyos.scientist.methods.backtesting.temporal import (
     TemporalEvaluationResult,
     build_temporal_backtest_report,
@@ -35,22 +38,41 @@ class TemporalBenchmarkFixture:
     timeout_s: float = 20.0
 
 
+@dataclass(frozen=True)
+class TemporalReadinessRefusal:
+    """Retain the typed pre-estimation report when a temporal case is blocked."""
+
+    report: DataReadinessReport
+    reason: str
+    reason_code: str = "data_readiness_blocked"
+
+
 def benchmark_case_from_fixture(
     fixture: TemporalBenchmarkFixture,
     *,
     circuit: BenchmarkCircuit = BenchmarkCircuit.ESTIMATION,
 ) -> BenchmarkCase:
+    def run_fixture() -> TemporalEvaluationResult | TemporalReadinessRefusal:
+        try:
+            return fixture.runner()
+        except DataReadinessBlockedError as exc:
+            return TemporalReadinessRefusal(report=exc.report, reason=exc.reason)
+
     return BenchmarkCase(
         name=fixture.case_id,
         circuit=circuit,
-        runner=fixture.runner,
+        runner=run_fixture,
         checker=_check_temporal_result,
         tags=fixture.tags,
         timeout_s=fixture.timeout_s,
     )
 
 
-def _check_temporal_result(result: TemporalEvaluationResult) -> bool:
+def _check_temporal_result(
+    result: TemporalEvaluationResult | TemporalReadinessRefusal,
+) -> bool:
+    if isinstance(result, TemporalReadinessRefusal):
+        raise AssertionError(f"temporal readiness blocked before estimation: {result.reason}")
     if not result.matches_expected_outcome:
         raise AssertionError(
             f"expected temporal outcome {result.expected_outcome!r}, got {result.actual_outcome!r}"
@@ -187,6 +209,15 @@ def temporal_case_details(
     include_scenario_metadata: bool,
 ) -> dict[str, Any]:
     result = case.result_payload
+    if isinstance(result, TemporalReadinessRefusal):
+        return {
+            "reason_code": result.reason_code,
+            "readiness": {
+                "decision": result.report.decision,
+                "blocking_reasons": list(result.report.blocking_reasons),
+                "positivity": _json_safe(result.report.positivity),
+            },
+        }
     if not isinstance(result, TemporalEvaluationResult):
         return {}
     payload = {
@@ -235,6 +266,7 @@ __all__ = [
     "TEMPORAL_BENCHMARK_FAMILY",
     "TEMPORAL_LITERATURE_ANCHOR",
     "TemporalBenchmarkFixture",
+    "TemporalReadinessRefusal",
     "benchmark_case_from_fixture",
     "build_gold_scorecard",
     "build_hidden_summary",

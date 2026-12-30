@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
 
-from benchmarks.claim_gate import _evaluate_suite_payload
+from benchmarks.claim_gate import (
+    _evaluate_suite_payload,
+    build_publication_benchmark_card,
+    evaluate_claim_gate,
+)
 from benchmarks.estimation import lbidd_benchmark as lbidd
 from benchmarks.estimation import realcause_benchmark as realcause
 from benchmarks.harness import BenchmarkCase, BenchmarkCircuit, BenchmarkHarness
@@ -68,7 +73,7 @@ def _results(cate: np.ndarray) -> list[dict[str, Any]]:
     ],
 )
 def test_each_suite_counts_scheduled_attempts_and_scores_provided_intervals(
-    monkeypatch: pytest.MonkeyPatch, source: Any, suite_id: str
+    monkeypatch: pytest.MonkeyPatch, source: Any, suite_id: str, tmp_path: Path
 ) -> None:
     source_data = hte._dgp_sparse_linear_hte(48, np.random.default_rng(81), p=8)
     # Diverges from truth in a way the old oracle-assisted isotonic fit can hide.
@@ -219,11 +224,34 @@ def test_each_suite_counts_scheduled_attempts_and_scores_provided_intervals(
     assert reason and "independent" in reason
 
     saved["aggregate_metrics"]["interval_coverage"] = {}
+    saved["calibration_metrics"] = {
+        "control": {"ci_coverage_mean": 1.0, "ci_width_mean": 999.0, "n_records": 100}
+    }
+    if source is hte:
+        saved["cases"][0]["metrics"] = {
+            "method_summary": {"control": {"ate_ci_coverage_mean": 1.0}}
+        }
+    (tmp_path / f"{suite_id}.json").write_text(json.dumps(saved), encoding="utf-8")
+    decision = evaluate_claim_gate(tmp_path, profile="air-m2")
+    card = build_publication_benchmark_card(tmp_path, claim_result=decision)["suite_cards"][
+        suite_id
+    ]
+    assert card["calibration_metrics"]["control"]["ci_coverage_mean"] == 0.5
+    assert card["calibration_metrics"]["control"]["ci_width_mean"] == pytest.approx(0.3)
+    assert not card["public_claim_eligible"]
+
     replayed = replay_suite_payload(saved)
     assert replayed["aggregate_metrics"]["interval_coverage"]["control"] == coverage
+    assert replayed["calibration_metrics"] == card["calibration_metrics"]
     if source is not hte:
+        assert card["acceptance_bar"] is None
         assert replayed["aggregate_metrics"]["method_summary"]["control"][
             "ci_coverage_mean"
+        ] == pytest.approx(1 / replications)
+    else:
+        assert card["flagship_scorecard"] is None
+        assert replayed["cases"][0]["metrics"]["method_summary"]["control"][
+            "ate_ci_coverage_mean"
         ] == pytest.approx(1 / replications)
     assert replayed["public_claim_eligible"] is False
 

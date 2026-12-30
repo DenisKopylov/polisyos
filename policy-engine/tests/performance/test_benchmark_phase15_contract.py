@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -201,6 +202,238 @@ def test_report_payload_marks_over_budget_cases_as_non_blocking():
     assert payload["n_errors"] == 0
     assert payload["n_over_budget"] == 1
     assert payload["blockers"] == []
+
+
+def test_transport_oracle_needed_is_not_accepted_as_hedge_and_keeps_root_evidence():
+    from benchmarks.transport.transport_benchmark import _case_tr_bow_arc_s_on_x, _report_to_dict
+    from polisyos.foundry.methods.catalog.causal.id_engine import IdentificationStatus
+
+    unresolved = SimpleNamespace(
+        status=IdentificationStatus.ORACLE_NEEDED,
+        hedge_certificate=None,
+        estimand_ast=None,
+        required_distributions=[],
+        trace=["joint_coupling_not_established"],
+        metadata={"limitation_reason": "joint_coupling_not_established"},
+        algorithm_version="ctf_transport_v1",
+    )
+    with pytest.raises(AssertionError, match="requires a hedge witness"):
+        _case_tr_bow_arc_s_on_x().checker(unresolved)
+
+    case = CaseResult(
+        name="transport::unresolved",
+        circuit=BenchmarkCircuit.TRANSPORT,
+        verdict=Verdict.FAIL,
+        elapsed_s=0.01,
+        memory_delta_mb=0.0,
+        error_msg="identification remains unresolved",
+        result_payload=unresolved,
+    )
+    report = BenchmarkReport(
+        circuits=[BenchmarkCircuit.TRANSPORT],
+        cases=[case],
+        circuit_scores={},
+    )
+    payload = _report_to_dict(
+        report,
+        mode="smoke",
+        preflight=build_preflight(mode="smoke", data_source="synthetic_suite"),
+    )
+
+    assert payload["cases"][0]["producer_status"] == "oracle_needed"
+    assert payload["cases"][0]["estimand_present"] is False
+    blocker = payload["root_blockers"][0]
+    assert blocker["case_id"] == "transport::unresolved"
+    assert blocker["case_status"] == "fail"
+    assert blocker["producer_status"] == "oracle_needed"
+    assert blocker["cause_code"] == "joint_coupling_not_established"
+    assert blocker["evidence"]["estimand_present"] is False
+    assert payload["blockers"] == ["transport::unresolved"]
+
+
+def test_transport_target_law_controls_remain_symbolic_and_separate():
+    from benchmarks.transport.transport_benchmark import (
+        _report_to_dict,
+        _target_law_symbolic_control_report,
+    )
+
+    controls = _target_law_symbolic_control_report()
+
+    assert controls["suite_id"] == "transport_target_law_symbolic_controls"
+    assert controls["not_part_of_transport_core_denominator"] is True
+    assert controls["n_total"] == 2
+    assert controls["n_passed"] == 2
+    assert controls["measured_data_status"] == "not_established"
+    assert controls["source_only_transport"] is False
+    for case in controls["cases"]:
+        assert case["status"] == "passed"
+        evidence = case["evidence"]
+        assert evidence["producer_status"] == "identified"
+        assert evidence["evidence_scope"] == "symbolic_target_law_requirement"
+        assert evidence["measured_data_status"] == "not_established"
+        assert evidence["source_only_transport"] is False
+        assert evidence["required_distribution_domains"]
+        assert set(evidence["required_distribution_domains"]) == {"target"}
+        assert all(
+            item["dataset_ref"] == evidence["target_law_binding"]
+            for item in evidence["required_distribution_bindings"]
+        )
+
+    report = BenchmarkReport(
+        circuits=[BenchmarkCircuit.TRANSPORT],
+        cases=[
+            CaseResult(
+                name="transport::source_law_case",
+                circuit=BenchmarkCircuit.TRANSPORT,
+                verdict=Verdict.PASS,
+                elapsed_s=0.01,
+                memory_delta_mb=0.0,
+            )
+        ],
+        circuit_scores={},
+    )
+    payload = _report_to_dict(
+        report,
+        mode="smoke",
+        preflight=build_preflight(mode="smoke", data_source="synthetic_suite"),
+        target_law_controls=controls,
+    )
+    assert payload["n_total"] == 1
+    assert payload["target_law_symbolic_controls"]["n_total"] == 2
+    assert payload["target_law_symbolic_controls"]["not_part_of_transport_core_denominator"]
+
+
+def test_transport_original_unbound_shift_cases_remain_oracle_blockers():
+    from benchmarks.transport.transport_benchmark import (
+        _case_ctf_pn_simple,
+        _case_tr_chain_all_s_nodes,
+        _case_tr_mediator_s_frontdoor,
+    )
+    from polisyos.foundry.methods.catalog.causal.id_engine import IdentificationStatus
+
+    cases = (
+        (_case_tr_mediator_s_frontdoor(), "admg_selection_fallback_requires_s_admissibility"),
+        (_case_tr_chain_all_s_nodes(), "query_variable_is_selection_target"),
+        (_case_ctf_pn_simple(), "joint_counterfactual_coupling_unverified"),
+    )
+    for case, limitation in cases:
+        result = case.runner()
+        assert result.status is IdentificationStatus.ORACLE_NEEDED
+        assert result.estimand_ast is None
+        assert result.hedge_certificate is None
+        assert result.required_distributions == []
+        reason = str(
+            result.metadata.get("limitation_reason") or result.metadata.get("limitation") or ""
+        )
+        assert limitation in reason or limitation in "\n".join(result.trace)
+        with pytest.raises(AssertionError):
+            case.checker(result)
+
+
+def test_transport_claim_gate_reconciles_registered_cases_and_guards_sibling_card(
+    tmp_path: Path,
+):
+    from benchmarks.claim_gate import _evaluate_suite_payload
+    from benchmarks.reporting import build_preflight
+    from benchmarks.suite_registry import spec_by_suite_id
+    from benchmarks.transport.transport_benchmark import (
+        _report_to_dict,
+        build_transport_harness,
+    )
+
+    report = build_transport_harness().run(circuit=BenchmarkCircuit.TRANSPORT)
+    payload = _report_to_dict(
+        report,
+        mode="smoke",
+        preflight=build_preflight(mode="smoke", data_source="synthetic_suite"),
+    )
+    assert payload["n_total"] == 16
+    assert payload["n_passed"] == 13
+    assert len(payload["root_blockers"]) == 3
+
+    spec = spec_by_suite_id("transport_core")
+    from benchmarks.claim_gate import _transport_core_report_reconciliation
+
+    assert _transport_core_report_reconciliation(json.loads(json.dumps(payload))) == (True, "")
+    assert _evaluate_suite_payload(spec, payload) == (False, "requires 100% pass rate")
+    for key, altered in (
+        ("estimand_present", int(payload["cases"][0]["estimand_present"])),
+        ("target_law_binding", "unrecorded"),
+    ):
+        malformed = json.loads(json.dumps(payload))
+        malformed["cases"][0][key] = altered
+        assert not _transport_core_report_reconciliation(malformed)[0]
+
+    promoted_counts = json.loads(json.dumps(payload))
+    promoted_counts["n_passed"] = 16
+    accepted, reason = _evaluate_suite_payload(spec, promoted_counts)
+    assert accepted is False
+    assert "aggregate counts" in (reason or "")
+
+    truncated = json.loads(json.dumps(payload))
+    truncated["cases"] = truncated["cases"][1:]
+    truncated["n_total"] = 15
+    truncated["n_passed"] = 12
+    truncated["n_failed"] = 3
+    truncated["pass_rate"] = 0.8
+    truncated_result, truncated_reason = _evaluate_suite_payload(spec, truncated)
+    assert truncated_result is False
+    assert "registered denominator" in (truncated_reason or "")
+
+    substituted = json.loads(json.dumps(payload))
+    substituted["cases"][-1]["case_id"] = "transport::unregistered"
+    substituted["cases"][-1]["name"] = "transport::unregistered"
+    substituted_result, substituted_reason = _evaluate_suite_payload(spec, substituted)
+    assert substituted_result is False
+    assert "missing, duplicated, reordered, or substituted" in (substituted_reason or "")
+
+    promoted_counts["public_claim_eligible"] = True
+    promoted_counts["run_id"] = "same-run"
+    (tmp_path / "run_summary.json").write_text(
+        json.dumps(
+            {
+                "run_id": "same-run",
+                "json_dir": str(tmp_path),
+                "suites": [{"suite_id": "transport_core", "n_passed": 16}],
+            }
+        )
+    )
+    report_path = tmp_path / "transport_core.json"
+    report_bytes = json.dumps(promoted_counts).encode("utf-8")
+    report_path.write_bytes(report_bytes)
+    digest = hashlib.sha256(report_bytes).hexdigest()
+    forged_claim_result = {
+        "profile": "extended",
+        "default_claim_profile": "frontier_frontier_claim",
+        "headline_claim_profile": "full_stack_publication_claim",
+        "headline_claim_ready": True,
+        "claim_profiles": {
+            "forged": {
+                "suite_status": {"transport_core": {"claim_ready": True, "report_sha256": digest}}
+            }
+        },
+    }
+    card = build_publication_benchmark_card(tmp_path, claim_result=forged_claim_result)
+    row = card["suite_cards"]["transport_core"]
+    assert row["public_claim_eligible"] is False
+    assert row["n_passed"] is row["pass_rate"] is row["n_total"] is None
+    assert "aggregate counts" in row["withheld_reason"]
+    assert card["run_summary"]["suites"][0]["n_passed"] is None
+    assert card["headline_claim_ready"] is False
+    assert card["claim_profiles"] == {}
+    assert card["unverified_claim_profiles"] == ["forged"]
+
+    report_path.write_text(json.dumps(payload))
+    honest = evaluate_claim_gate(tmp_path, profile="extended")
+    card = build_publication_benchmark_card(tmp_path, claim_result=honest)
+    assert card["claim_profiles"] == honest["claim_profiles"]
+    assert card["suite_cards"]["transport_core"]["n_passed"] == 13
+    headline = honest["headline_claim_profile"]
+    honest["claim_profiles"][headline]["claim_ready"] = True
+    honest["headline_claim_ready"] = True
+    card = build_publication_benchmark_card(tmp_path, claim_result=honest)
+    assert card["headline_claim_ready"] is False
+    assert card["unverified_claim_profiles"] == [headline]
 
 
 def test_resolve_tier_defaults_follow_mode():
@@ -736,12 +969,15 @@ def test_claim_gate_withholds_symbolic_counts_and_unproved_multi_source_claim(tm
     assert findings == {
         **withheld,
         "symbolic": "symbolic claim requires the full registered case report",
+        "transport_core": "transport case records do not match the registered denominator",
         "capability_multi_source": (
             "multi-source promotion requires verified complementary laws from multiple sources"
         ),
     }
     card = build_publication_benchmark_card(tmp_path, claim_result=result)
     assert card["suite_cards"]["symbolic"]["proof_class"] == "frontier_correctness"
+    assert card["suite_cards"]["transport_core"]["public_claim_eligible"] is False
+    assert card["suite_cards"]["transport_core"]["n_passed"] is None
     assert card["suite_cards"]["capability_multi_source"]["public_claim_eligible"] is False
 
 
@@ -1126,7 +1362,7 @@ def test_replay_bundle_recomputes_claim_artifacts_for_directory(tmp_path: Path) 
     assert replayed["claim_gate"]["profile"] == "air-m2"
 
 
-def test_replay_suite_payload_recomputes_acic_scorecard() -> None:
+def test_replay_suite_payload_keeps_legacy_acic_scorecard_in_unverified_diagnostics() -> None:
     payload = {
         "suite_id": "estimation_acic",
         "cases": [
@@ -1172,9 +1408,11 @@ def test_replay_suite_payload_recomputes_acic_scorecard() -> None:
     }
 
     updated = replay_suite_payload(payload)
-    scorecard = updated["aggregate_metrics"]["flagship_scorecard"]
+    scorecard = updated["historical_diagnostics"]["aggregate_metrics"]["flagship_scorecard"]
     assert scorecard["flagship_method"] == "policy_os_xlearner_cf"
     assert scorecard["flagship_presence"]["present"] is True
+    assert updated["interval_evidence_status"] == "historical_unverified"
+    assert updated["aggregate_metrics"] == {}
     assert updated["blockers"] == []
 
 

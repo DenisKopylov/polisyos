@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import sys
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,10 @@ for _p in (str(_BENCH_ROOT.parent), str(_BENCH_ROOT.parent / "src")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from benchmarks.reporting import validate_publication_payload  # noqa: E402
+from benchmarks.reporting import (  # noqa: E402
+    summarize_suite_execution_status,
+    validate_publication_payload,
+)
 from benchmarks.suite_registry import (  # noqa: E402
     SuiteSpec,
     suites_for_claim_profile,
@@ -49,6 +53,7 @@ ESTIMATION_SUITES = {
     "estimation_lbidd",
     "estimation_realcause",
 }
+INTERVAL_REPORT_SUITES = ESTIMATION_SUITES | {"hte_interpretable"}
 
 TEMPORAL_GOLD_SUITES = {
     "temporal_gold",
@@ -143,6 +148,16 @@ def evaluate_claim_gate(
     return result
 
 
+def _same_report_fields(left: object, right: object) -> bool:
+    """Compare JSON evidence without conflating booleans, numbers or absent fields."""
+    try:
+        return json.dumps(left, allow_nan=False, sort_keys=True) == json.dumps(
+            right, allow_nan=False, sort_keys=True
+        )
+    except (ValueError, TypeError):
+        return False
+
+
 def build_publication_benchmark_card(
     json_dir: Path,
     *,
@@ -154,6 +169,18 @@ def build_publication_benchmark_card(
         if run_summary_path.exists()
         else None
     )
+    # A digest binds the bytes. Reproduce the decision before publishing it.
+    supplied = claim_result["claim_profiles"]
+    recomputed = (
+        evaluate_claim_gate(json_dir, profile=claim_result["profile"])["claim_profiles"]
+        if supplied
+        else {}
+    )
+    verified = {
+        name: result
+        for name, result in recomputed.items()
+        if name in supplied and _same_report_fields(result, supplied[name])
+    }
     suite_cards: dict[str, Any] = {}
     suite_sources: dict[str, Any] = {}
     overlay_run_ids: set[str] = set()
@@ -162,7 +189,7 @@ def build_publication_benchmark_card(
         report_path = json_dir / f"{spec.suite_id}.json"
         decisions = [
             value["suite_status"][spec.suite_id]
-            for value in claim_result["claim_profiles"].values()
+            for value in supplied.values()
             if spec.suite_id in value["suite_status"]
         ]
         if not report_path.exists():
@@ -174,14 +201,24 @@ def build_publication_benchmark_card(
         if any(decision.get("report_sha256") != digest for decision in decisions):
             raise ValueError(f"{spec.suite_id} changed after evaluation")
         payload = json.loads(report_bytes)
+        if spec.suite_id in INTERVAL_REPORT_SUITES:
+            payload = _publication_interval_projection(spec.suite_id, payload)
         run_id = payload.get("run_id")
         if run_id:
             overlay_run_ids.add(str(run_id))
         public_claim_eligible = (
             payload.get("public_claim_eligible") is True
+            and any(spec.suite_id in result["suite_status"] for result in verified.values())
             and bool(decisions)
             and all(decision["claim_ready"] is True for decision in decisions)
         )
+        counts_available = (
+            spec.suite_id not in INTERVAL_REPORT_SUITES
+            or payload.get("interval_evidence_status") == "complete"
+        )
+        if spec.suite_id == "transport_core":
+            counts_available, reason = _transport_core_report_reconciliation(payload)
+        public_claim_eligible = public_claim_eligible and counts_available
         suite_cards[spec.suite_id] = {
             "label": spec.label,
             "proof_class": payload.get("proof_class", spec.proof_class),
@@ -191,9 +228,9 @@ def build_publication_benchmark_card(
             ),
             "benchmark_family": payload.get("benchmark_family"),
             "public_claim_eligible": public_claim_eligible,
-            "pass_rate": payload.get("pass_rate"),
-            "n_total": payload.get("n_total"),
-            "n_passed": payload.get("n_passed"),
+            "pass_rate": payload.get("pass_rate") if counts_available else None,
+            "n_total": payload.get("n_total") if counts_available else None,
+            "n_passed": payload.get("n_passed") if counts_available else None,
             "baseline_snapshot_ref": payload.get("baseline_snapshot_ref"),
             "literature_anchor": payload.get("literature_anchor"),
             "flagship_scorecard": payload.get("aggregate_metrics", {}).get("flagship_scorecard"),
@@ -209,6 +246,12 @@ def build_publication_benchmark_card(
             "dataset_group_summaries": payload.get("dataset_group_summaries", {}),
             "competitor_gap": payload.get("competitor_gap", {}),
         }
+        if spec.suite_id in INTERVAL_REPORT_SUITES:
+            suite_cards[spec.suite_id]["interval_evidence_status"] = payload[
+                "interval_evidence_status"
+            ]
+        if spec.suite_id == "transport_core" and not counts_available:
+            suite_cards[spec.suite_id]["withheld_reason"] = reason
         suite_sources[spec.suite_id] = {
             "report_sha256": digest,
             "report_path": str(report_path),
@@ -221,12 +264,10 @@ def build_publication_benchmark_card(
     if parent_run_summary and overlay_run_id and parent_run_summary.get("run_id") != overlay_run_id:
         overlay_parent_run_id = parent_run_summary.get("run_id")
 
-    effective_run_summary = parent_run_summary
-    if overlay_run_id and (
-        parent_run_summary is None
-        or parent_run_summary.get("run_id") != overlay_run_id
-        or parent_run_summary.get("json_dir") != str(json_dir)
-    ):
+    # Keep the original summary as provenance only. Even a matching run ID
+    # cannot make its totals more authoritative than the read-back cases.
+    effective_run_summary = None
+    if overlay_run_id:
         effective_run_summary = {
             "run_id": overlay_run_id,
             "profile": claim_result["profile"],
@@ -261,11 +302,28 @@ def build_publication_benchmark_card(
         "overlay_run_id": overlay_run_id,
         "effective_suite_sources": suite_sources,
         "default_claim_profile": claim_result["default_claim_profile"],
-        "headline_claim_profile": claim_result["headline_claim_profile"],
-        "headline_claim_ready": claim_result["headline_claim_ready"],
-        "claim_profiles": claim_result["claim_profiles"],
+        "headline_claim_profile": HEADLINE_CLAIM_PROFILE,
+        "headline_claim_ready": (
+            claim_result.get("headline_claim_ready") is True
+            and claim_result.get("headline_claim_profile") == HEADLINE_CLAIM_PROFILE
+            and verified.get(HEADLINE_CLAIM_PROFILE, {}).get("claim_ready") is True
+        ),
+        "claim_profiles": verified,
+        "unverified_claim_profiles": sorted(supplied.keys() - verified.keys()),
         "suite_cards": suite_cards,
     }
+
+
+def _publication_interval_projection(suite_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    from benchmarks.replay_scorecards import replay_suite_payload
+    from benchmarks.replication_evidence import withhold_interval_metrics
+
+    if payload.get("suite_id") == suite_id:
+        with suppress(AttributeError, ImportError, KeyError, OverflowError, TypeError, ValueError):
+            return replay_suite_payload(payload)
+    withhold_interval_metrics(payload)
+    payload["interval_evidence_status"] = "unestablished"
+    return payload
 
 
 def _evaluate_suite_report(spec: SuiteSpec, *, json_dir: Path) -> dict[str, Any]:
@@ -345,6 +403,11 @@ def _evaluate_suite_payload(spec: SuiteSpec, payload: dict[str, Any]) -> tuple[b
         limits = sibling_publication_limitations(suite_id, payload)
         if limits:
             return False, ", ".join(limits)
+
+    if suite_id == "transport_core":
+        reconciled, reason = _transport_core_report_reconciliation(payload)
+        if not reconciled:
+            return False, reason
 
     if suite_id in EXACT_PASS_SUITES:
         ok = n_total > 0 and n_total == n_passed
@@ -466,11 +529,120 @@ def _evaluate_suite_payload(spec: SuiteSpec, payload: dict[str, Any]) -> tuple[b
     return False, "unhandled suite in claim gate"
 
 
+def _transport_core_report_reconciliation(payload: dict[str, Any]) -> tuple[bool, str]:
+    """Recompute transport cases and reconcile every reported claim-bearing field."""
+    try:
+        from benchmarks.reporting import build_preflight
+        from benchmarks.transport.transport_benchmark import (
+            _report_to_dict,
+            build_transport_harness,
+        )
+
+        harness = build_transport_harness()
+    except Exception as exc:
+        return False, f"transport producer registration failed ({type(exc).__name__})"
+    registered_ids = tuple(case.name for case in harness._cases)
+    observed = payload.get("cases")
+    if not isinstance(observed, list) or len(observed) != len(registered_ids):
+        return False, "transport case records do not match the registered denominator"
+    if any(not isinstance(case, dict) for case in observed):
+        return False, "transport case record is malformed"
+    observed_ids = tuple(case.get("case_id") for case in observed)
+    if (
+        any(type(case_id) is not str for case_id in observed_ids)
+        or observed_ids != registered_ids
+        or len(set(observed_ids)) != len(registered_ids)
+    ):
+        return False, "transport cases are missing, duplicated, reordered, or substituted"
+
+    expected_counts = {
+        "n_total": len(observed),
+        "n_passed": sum(str(case.get("verdict", "")).lower() == "pass" for case in observed),
+        "n_failed": sum(str(case.get("verdict", "")).lower() == "fail" for case in observed),
+        "n_errors": sum(
+            str(case.get("verdict", "")).lower() in {"error", "timeout"} for case in observed
+        ),
+        "n_skipped": sum(str(case.get("verdict", "")).lower() == "skip" for case in observed),
+        "n_over_budget": sum(case.get("runtime_budget_exceeded") is True for case in observed),
+    }
+    for field_name, expected_count in expected_counts.items():
+        if type(payload.get(field_name)) is not int or payload[field_name] != expected_count:
+            return False, "transport aggregate counts do not reconcile with case outcomes"
+    pass_rate = payload.get("pass_rate")
+    expected_pass_rate = expected_counts["n_passed"] / expected_counts["n_total"]
+    if (
+        type(pass_rate) not in {int, float}
+        or not 0.0 <= pass_rate <= 1.0
+        or abs(float(pass_rate) - expected_pass_rate) > 1e-12
+    ):
+        return False, "transport pass rate does not reconcile with case outcomes"
+    if payload.get("overall_status") != summarize_suite_execution_status(expected_counts):
+        return False, "transport overall status does not reconcile with case outcomes"
+
+    try:
+        report = harness.run()
+        canonical = _report_to_dict(
+            report,
+            mode="smoke",
+            preflight=build_preflight(mode="smoke", data_source="claim_gate_replay"),
+        )
+    except Exception as exc:
+        return False, f"transport producer replay failed ({type(exc).__name__})"
+    if tuple(case["case_id"] for case in canonical["cases"]) != registered_ids:
+        return False, "transport producer replay changed its registered case identities"
+
+    evidence_fields = (
+        "is_identifiable_gt",
+        "is_identifiable_pred",
+        "formula_correct",
+        "runtime_budget_s",
+        "producer_status",
+        "algorithm_version",
+        "estimand_present",
+        "hedge_certificate_present",
+        "required_distribution_count",
+        "required_distribution_domains",
+        "required_distribution_bindings",
+        "limitation_reason",
+        "trace",
+        "target_law_binding",
+        "selection_targets",
+        "evidence_scope",
+        "measured_data_status",
+        "source_only_transport",
+    )
+    for expected, actual in zip(canonical["cases"], observed, strict=True):
+        if actual.get("name") != expected.get("name"):
+            return False, "transport case name does not match its registered identity"
+        if actual.get("verdict") != expected.get("verdict"):
+            return False, f"transport verdict does not reconcile for {expected['case_id']}"
+        status = actual.get("status")
+        budget_exceeded = actual.get("runtime_budget_exceeded")
+        if type(budget_exceeded) is not bool:
+            return False, f"transport budget evidence is malformed for {expected['case_id']}"
+        if budget_exceeded is not expected.get("runtime_budget_exceeded"):
+            return False, f"transport runtime budget does not reconcile for {expected['case_id']}"
+        if status != expected.get("status"):
+            return False, f"transport status does not reconcile for {expected['case_id']}"
+        if not _same_report_fields(
+            {key: expected[key] for key in evidence_fields if key in expected},
+            {key: actual[key] for key in evidence_fields if key in actual},
+        ):
+            return (
+                False,
+                f"transport estimate evidence does not reconcile for {expected['case_id']}",
+            )
+
+    if not _same_report_fields(payload.get("root_blockers"), canonical.get("root_blockers")):
+        return False, "transport root blockers do not reconcile with producer outcomes"
+    if payload.get("blockers") != canonical.get("blockers"):
+        return False, "transport blocker identities do not reconcile with producer outcomes"
+    return True, ""
+
+
 def _evaluate_discovery_regression(*, json_dir: Path, profile: str) -> dict[str, Any] | None:
     available_specs = {spec.suite_id: spec for spec in suites_for_profile(profile)}
-    relevant = [
-        suite_id for suite_id in SUPPLEMENTARY_DISCOVERY_SUITES if suite_id in available_specs
-    ]
+    relevant = sorted(SUPPLEMENTARY_DISCOVERY_SUITES.intersection(available_specs))
     if not relevant:
         return None
 

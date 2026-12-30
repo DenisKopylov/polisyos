@@ -426,8 +426,10 @@ def test_replay_checks_registered_attempts_against_their_original_inputs() -> No
     historical.pop("interval_evidence_version")
     replayed = replay_suite_payload(historical)
     assert replayed["research_profile_passed"] is False
+    assert replayed["interval_evidence_status"] == "historical_unverified"
+    assert replayed["aggregate_metrics"] == {}
     assert (
-        replayed["aggregate_metrics"]["method_summary"]
+        replayed["historical_diagnostics"]["aggregate_metrics"]["method_summary"]
         == initial["aggregate_metrics"]["method_summary"]
     )
 
@@ -447,6 +449,7 @@ def test_replay_recomputes_misses_after_both_derived_coverage_fields_change() ->
     unchanged = replay_suite_payload(deepcopy(edited))
     assert unchanged["research_profile_passed"] is False
     assert "acic_replication_checks_failed" in unchanged["publication_limitations"]
+    assert unchanged["calibration_metrics"][acic.ACIC_FLAGSHIP_METHOD]["ci_coverage_mean"] == 0.0
 
     record = case["result_payload"][acic.ACIC_FLAGSHIP_METHOD]
     record["ci_covers"] = [True] * len(record["ci_covers"])
@@ -457,7 +460,64 @@ def test_replay_recomputes_misses_after_both_derived_coverage_fields_change() ->
     replayed = replay_suite_payload(edited)
     assert replayed["research_profile_passed"] is False
     assert "acic_replication_evidence_incomplete" in replayed["publication_limitations"]
-    assert replayed["calibration_metrics"][acic.ACIC_FLAGSHIP_METHOD]["ci_coverage_mean"] == 0.0
+    assert replayed["calibration_metrics"] == {}
+
+
+def test_dropped_acic_case_withholds_coverage_on_replay_and_publication(tmp_path: Path) -> None:
+    from benchmarks.claim_gate import build_publication_benchmark_card, evaluate_claim_gate
+    from benchmarks.replay_scorecards import replay_suite_payload
+
+    harness = BenchmarkHarness()
+    for name, lower in (("favorable", 0.5), ("unfavorable", 1.1)):
+        harness.register(
+            acic._acic_case(
+                name,
+                acic._dgp_linear,
+                {"p": 2},
+                {acic.ACIC_FLAGSHIP_METHOD: lambda _, rng, lo=lower: _estimate(lower=lo)},
+                n_obs=60,
+                n_reps=1,
+            )
+        )
+    payload = acic._report_to_dict(
+        harness.run(circuit=acic.CIRCUIT),
+        mode=BenchmarkMode.SMOKE,
+        preflight={"data_source": "synthetic_replica"},
+    )
+    method = acic.ACIC_FLAGSHIP_METHOD
+    complete = replay_suite_payload(deepcopy(payload))
+    assert complete["calibration_metrics"][method]["ci_coverage_mean"] == 0.5
+    path = tmp_path / "estimation_acic.json"
+    replaced_alias = deepcopy(payload)
+    replaced_alias["calibration_metrics"][method]["ci_coverage_mean"] = 1.0
+    path.write_text(json.dumps(replaced_alias), encoding="utf-8")
+    decision = evaluate_claim_gate(tmp_path, profile="air-m2")
+    complete_card = build_publication_benchmark_card(tmp_path, claim_result=decision)[
+        "suite_cards"
+    ]["estimation_acic"]
+    assert complete_card["calibration_metrics"][method]["ci_coverage_mean"] == 0.5
+
+    for matching_counts in (False, True):
+        truncated = deepcopy(payload)
+        truncated["cases"].pop()
+        if matching_counts:
+            truncated.update(n_total=1, n_passed=1, n_failed=0, pass_rate=1.0)
+            truncated["interval_observation_sha256"] = interval_observation_digest(truncated)
+        path.write_text(json.dumps(truncated), encoding="utf-8")
+        replayed = replay_suite_payload(deepcopy(truncated))
+        assert replayed["interval_evidence_status"] == "unestablished"
+        assert replayed["aggregate_metrics"] == replayed["calibration_metrics"] == {}
+        assert replayed["pass_rate"] is None
+        assert "historical_diagnostics" not in replayed
+
+        decision = evaluate_claim_gate(tmp_path, profile="air-m2")
+        card = build_publication_benchmark_card(tmp_path, claim_result=decision)["suite_cards"][
+            "estimation_acic"
+        ]
+        assert card["calibration_metrics"] == {}
+        assert card["flagship_scorecard"] is None
+        assert card["pass_rate"] is card["n_total"] is card["n_passed"] is None
+        assert not card["public_claim_eligible"]
 
 
 def test_acic_loader_refuses_a_dgp_without_ground_truth(tmp_path: Path) -> None:

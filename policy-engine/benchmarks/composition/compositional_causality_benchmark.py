@@ -8,7 +8,7 @@ import json
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 _BENCH_ROOT = Path(__file__).resolve().parent.parent.parent
 _SRC = _BENCH_ROOT / "src"
@@ -28,6 +28,15 @@ from benchmarks.reporting import (  # noqa: E402
     print_preflight,
 )
 from benchmarks.runtime import BenchmarkMode, resolve_mode  # noqa: E402
+from polisyos.core.artifacts.backends.config import (  # noqa: E402
+    ArtifactStoreConfig,
+    build_artifact_store,
+)
+from polisyos.core.artifacts.ir_adapter import ensure_ir_artifact_store  # noqa: E402
+
+if TYPE_CHECKING:
+    from polisyos.core.artifacts.protocol import ArtifactStore as CoreArtifactStore
+
 from polisyos.foundry.methods.catalog.causal.graph_reconciliation import (  # noqa: E402
     ComposeSCMFragments,
 )
@@ -36,13 +45,28 @@ from polisyos.foundry.methods.catalog.causal.query_preservation import (  # noqa
     evaluate_query_preservation_batch,
     update_query_preservation_cache,
 )
-from polisyos.ir.analytics.alignment_certification import (  # noqa: E402
-    AlignmentVerificationConfig,
-    verify_fragment_bundle_alignment,
-)
+from polisyos.ir.analytics.alignment_certification import AlignmentVerificationConfig  # noqa: E402
 from polisyos.ir.analytics.causal_graph import CausalGraphModel  # noqa: E402
 from polisyos.ir.analytics.causal_queries import CausalQuery  # noqa: E402
-from polisyos.ir.analytics.cross_graph import SCMFragment  # noqa: E402
+from polisyos.ir.analytics.cross_graph import CanonicalConcept, SCMFragment  # noqa: E402
+from polisyos.ir.analytics.latent_bridge_synthesis import (  # noqa: E402
+    LatentBridgeFalsificationTest,
+    LatentBridgeFalsificationTestFamily,
+    LatentBridgeFalsificationTestStatus,
+    LatentBridgeHeldoutMetrics,
+    LatentBridgeHypothesis,
+    LatentBridgeStatus,
+    LatentBridgeSynthesisMode,
+    persist_latent_bridge_hypothesis,
+)
+
+if TYPE_CHECKING:
+    from polisyos.ir.artifacts import ArtifactStore as IRArtifactStore
+
+from polisyos.ir.registry.refs import LatentBridgeHypothesisRef  # noqa: E402
+from polisyos.scientist.cross_graph.compiler import (  # noqa: E402
+    _verify_fragment_bundle_alignment_with_governance,
+)
 from polisyos.scientist.methods.backtesting.composition_bridge import (  # noqa: E402
     normalize_alignment_report,
     normalize_composition_certificate,
@@ -64,7 +88,7 @@ class CompositionBenchmarkSpec:
     query: CausalQuery | None = None
     expected_query_status: str | None = None
     config: AlignmentVerificationConfig | None = None
-    ontology: tuple[dict[str, Any], ...] = ()
+    ontology: tuple[CanonicalConcept, ...] = ()
     expected_failure_types: tuple[str, ...] = ()
     expected_ontology_warning: bool = False
     use_scientist_bridge: bool = False
@@ -101,7 +125,9 @@ def _spec_from_payload(payload: dict[str, Any]) -> CompositionBenchmarkSpec:
             if payload.get("config") is not None
             else None
         ),
-        ontology=tuple(payload.get("ontology", ())),
+        ontology=tuple(
+            CanonicalConcept.model_validate(item) for item in payload.get("ontology", ())
+        ),
         expected_failure_types=tuple(
             str(item) for item in payload.get("expected_failure_types", ())
         ),
@@ -114,11 +140,93 @@ def _spec_from_payload(payload: dict[str, Any]) -> CompositionBenchmarkSpec:
 
 
 def _run_spec(spec: CompositionBenchmarkSpec) -> dict[str, Any]:
-    report, mapping = verify_fragment_bundle_alignment(
+    with TemporaryDirectory(prefix="composition-bench-") as tmpdir:
+        store = build_artifact_store(ArtifactStoreConfig(root=tmpdir))
+        artifact_store = ensure_ir_artifact_store(store)
+        config = _materialize_fixture_latent_bridges(spec.config, artifact_store)
+        return _run_spec_with_store(
+            spec,
+            config=config,
+            store=store,
+            artifact_store=artifact_store,
+            cas_root=tmpdir,
+        )
+
+
+def _materialize_fixture_latent_bridges(
+    config: AlignmentVerificationConfig | None, artifact_store: IRArtifactStore
+) -> AlignmentVerificationConfig | None:
+    """Persist typed latent-bridge artifacts represented by synthetic fixture refs."""
+    if config is None or not config.explicit_latent_bridges:
+        return config
+
+    human_verified_pairs = set(config.human_verified_pairs)
+    typed_refs: dict[str, object] = {}
+    for pair_key, source_ref in config.explicit_latent_bridges.items():
+        try:
+            typed_ref = LatentBridgeHypothesisRef.model_validate(source_ref)
+        except (TypeError, ValueError):
+            typed_ref = None
+
+        if typed_ref is not None:
+            typed_refs[pair_key] = typed_ref
+            continue
+        if not (isinstance(source_ref, str) and source_ref.startswith("artifact:latent:")):
+            typed_refs[pair_key] = source_ref
+            continue
+
+        status = (
+            LatentBridgeStatus.HUMAN_VERIFIED
+            if pair_key in human_verified_pairs
+            else LatentBridgeStatus.PROPOSED
+        )
+        typed_refs[pair_key] = persist_latent_bridge_hypothesis(
+            artifact_store,
+            LatentBridgeHypothesis(
+                bridge_id=f"benchmark::latent_bridge::{pair_key}",
+                pair_key=pair_key,
+                status=status,
+                synthesis_mode=LatentBridgeSynthesisMode.MEASUREMENT_MODEL,
+                measurement_side_a_refs=["benchmark:indicator:a:1", "benchmark:indicator:a:2"],
+                measurement_side_b_refs=["benchmark:indicator:b:1", "benchmark:indicator:b:2"],
+                heldout_metrics=LatentBridgeHeldoutMetrics(
+                    delta_cv=0.14,
+                    lower_ci=0.05,
+                    upper_ci=0.19,
+                    scoring_rule="loglik",
+                ),
+                falsification_tests=[
+                    LatentBridgeFalsificationTest(
+                        test_family=LatentBridgeFalsificationTestFamily.CTA,
+                        status=LatentBridgeFalsificationTestStatus.PASS,
+                        p_value=0.35,
+                    )
+                ],
+                metadata={
+                    "benchmark_fixture": True,
+                    "opaque_label_required": True,
+                    "semantic_interpretation_confidence": "none",
+                },
+            ),
+        )
+
+    return config.model_copy(update={"explicit_latent_bridges": typed_refs})
+
+
+def _run_spec_with_store(
+    spec: CompositionBenchmarkSpec,
+    *,
+    config: AlignmentVerificationConfig | None,
+    store: CoreArtifactStore,
+    artifact_store: IRArtifactStore,
+    cas_root: str,
+) -> dict[str, Any]:
+    report, mapping = _verify_fragment_bundle_alignment_with_governance(
         spec.fragments,
-        config=spec.config,
+        config=config,
         ontology=spec.ontology,
         stitch_pairs=spec.direct_stitch_pairs,
+        artifact_store=artifact_store,
     )
     result = ComposeSCMFragments.pure_step(
         FragmentCompositionData(
@@ -214,16 +322,17 @@ def _run_spec(spec: CompositionBenchmarkSpec) -> dict[str, Any]:
     }
 
     if spec.use_scientist_bridge:
-        with TemporaryDirectory(prefix="composition-bench-") as tmpdir:
-            replay = replay_fragment_composition_case(
-                fragments=spec.fragments,
-                fragment_graphs=spec.fragment_graphs,
-                queries=[spec.query] if spec.query is not None else [],
-                alignment_verification_config=spec.config,
-                precompute_alignment=True,
-                direct_stitch_pairs=list(spec.direct_stitch_pairs),
-                cas_root=tmpdir,
-            )
+        replay = replay_fragment_composition_case(
+            fragments=spec.fragments,
+            fragment_graphs=spec.fragment_graphs,
+            queries=[spec.query] if spec.query is not None else [],
+            alignment_verification_config=config,
+            ontology=spec.ontology,
+            precompute_alignment=True,
+            direct_stitch_pairs=list(spec.direct_stitch_pairs),
+            cas_root=cas_root,
+            store=store,
+        )
         payload["mode"] = "scientist_bridge_compare"
         payload["persisted_artifacts"] = dict(replay.persisted_artifacts)
         payload["scientist_equivalent"] = bool(
@@ -343,6 +452,11 @@ def build_harness() -> BenchmarkHarness:
     harness = BenchmarkHarness()
     harness.register_many([_benchmark_case(spec) for spec in _specs()])
     return harness
+
+
+def required_case_ids() -> tuple[str, ...]:
+    """Return the complete case identity set from the benchmark fixture producer."""
+    return tuple(spec.name for spec in _specs())
 
 
 def _aggregate_metrics(report: BenchmarkReport) -> dict[str, Any]:

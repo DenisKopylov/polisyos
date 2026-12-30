@@ -14,7 +14,7 @@ for _path in (str(_SRC), str(_BENCH_ROOT)):
         sys.path.insert(0, _path)
 
 # Direct CLI execution needs the source-path bootstrap above.
-from benchmarks.harness import BenchmarkCircuit, BenchmarkHarness  # noqa: E402
+from benchmarks.harness import BenchmarkCircuit, BenchmarkHarness, BenchmarkReport  # noqa: E402
 from benchmarks.reporting import (  # noqa: E402
     build_preflight,
     build_report_payload,
@@ -26,6 +26,8 @@ from benchmarks.runtime import resolve_mode, resolve_tier  # noqa: E402
 from benchmarks.temporal.common import (  # noqa: E402
     TEMPORAL_BENCHMARK_FAMILY,
     TEMPORAL_LITERATURE_ANCHOR,
+    TemporalReadinessRefusal,
+    _json_safe,
     benchmark_case_from_fixture,
     build_gold_scorecard,
     build_temporal_suite_backtest,
@@ -35,6 +37,57 @@ from benchmarks.temporal.common import (  # noqa: E402
 from benchmarks.temporal.fixtures import gold_fixtures  # noqa: E402
 
 SUITE_ID = "temporal_gold"
+
+
+def _root_blockers(report: BenchmarkReport) -> list[dict[str, object]]:
+    """Project failed case outcomes and producer reasons to the suite root."""
+    blockers: list[dict[str, object]] = []
+    for case in report.cases:
+        case_status = str(getattr(case.verdict, "value", case.verdict)).lower()
+        if case_status == "pass" and not case.runtime_budget_exceeded:
+            continue
+
+        result = case.result_payload
+        if isinstance(result, TemporalReadinessRefusal):
+            blockers.append(
+                {
+                    "case_id": case.name,
+                    "case_status": case_status,
+                    "cause_code": result.reason_code,
+                    "message": result.reason,
+                    "readiness_decision": result.report.decision,
+                    "blocking_reasons": list(result.report.blocking_reasons),
+                    "positivity": _json_safe(result.report.positivity),
+                    "producer_reason_code": result.reason_code,
+                }
+            )
+            continue
+        reason_code = getattr(result, "reason_code", None)
+        if reason_code:
+            cause_code = str(reason_code)
+        elif case_status == "error" and "DataReadinessBlockedError" in str(case.error_msg):
+            cause_code = "data_readiness_blocked"
+        elif case_status == "error" and "temporal_engine_route_removed" in str(case.error_msg):
+            cause_code = "engine_route_unavailable"
+        elif case_status == "timeout":
+            cause_code = "temporal_case_timeout"
+        elif case.runtime_budget_exceeded:
+            cause_code = "temporal_case_over_budget"
+        else:
+            cause_code = "temporal_expected_outcome_not_met"
+
+        blockers.append(
+            {
+                "case_id": case.name,
+                "case_status": case_status,
+                "cause_code": cause_code,
+                "message": case.error_msg,
+                "expected_outcome": getattr(result, "expected_outcome", None),
+                "actual_outcome": getattr(result, "actual_outcome", None),
+                "producer_reason_code": reason_code,
+            }
+        )
+    return blockers
 
 
 def _build_payload(mode: str, *, quiet: bool) -> dict[str, object]:
@@ -103,6 +156,7 @@ def _build_payload(mode: str, *, quiet: bool) -> dict[str, object]:
                 suite_id=SUITE_ID,
             ),
             "method_profile": "temporal_causal_dynamics",
+            "root_blockers": _root_blockers(report),
         },
     )
 

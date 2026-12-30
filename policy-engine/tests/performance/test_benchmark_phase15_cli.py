@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -406,7 +407,9 @@ def test_temporal_gold_cli_smoke_emits_publication_payload(tmp_path: Path):
     assert payload["suite_id"] == "temporal_gold"
     assert payload["benchmark_family"] == "temporal_causal_dynamics"
     assert payload["baseline_snapshot_ref"] == "temporal_gold@synthetic-v1"
-    assert payload["public_claim_eligible"] is True
+    assert payload["public_claim_eligible"] is True, payload["aggregate_metrics"][
+        "temporal_scorecard"
+    ]
     assert payload["literature_anchor"]
     scorecard = payload["aggregate_metrics"]["temporal_scorecard"]
     assert scorecard["engine_route_coverage_rate"] == 1.0
@@ -416,6 +419,332 @@ def test_temporal_gold_cli_smoke_emits_publication_payload(tmp_path: Path):
     assert scorecard["diagnostics_artifact_presence_rate"] == 1.0
     assert scorecard["truthful_fallback_disclosure_rate"] == 1.0
     assert payload["regression_guard"]
+    assert payload["root_blockers"] == []
+    ode_case = next(
+        case
+        for case in payload["cases"]
+        if case["case_id"] == "temporal_gold::ode_zero_diffusion_equivalence"
+    )
+    assert ode_case["acceptance"]["passed"] is True
+    assert ode_case["metrics"]["path_rmse"] <= 1e-8
+    checks = ode_case["acceptance"]["checks"]
+    assert checks["linear_sde_route_bound"] is True
+    assert checks["ode_route_bound"] is True
+    assert checks["distinct_solver_routes"] is True
+    assert checks["ode_bundle_present"] is True
+    scenario = ode_case["scenario_metadata"]
+    assert scenario["linear_backend_target"] == "linear_sde"
+    assert scenario["ode_backend_target"] == "ode"
+    assert scenario["linear_solver_family"]
+    assert scenario["ode_solver_family"]
+
+
+def test_temporal_zero_diffusion_benchmark_rejects_same_solver_mutation(monkeypatch):
+    from benchmarks.temporal import fixtures
+
+    actual_runner = fixtures._engine_temporal_trajectory
+
+    def force_linear_sde(**kwargs):
+        return actual_runner(**{**kwargs, "preferred_backend": "linear_sde"})
+
+    monkeypatch.setattr(fixtures, "_engine_temporal_trajectory", force_linear_sde)
+    result = fixtures._gold_ode_zero_diffusion_equivalence()
+
+    assert result.passes is False
+    assert result.acceptance_checks["linear_sde_route_bound"] is True
+    assert result.acceptance_checks["ode_route_bound"] is False
+    assert result.acceptance_checks["distinct_solver_routes"] is False
+    assert result.metadata["linear_solver_family"] == result.metadata["ode_solver_family"]
+
+
+def test_temporal_inadmissible_panel_keeps_typed_overlap_blocker(monkeypatch, tmp_path: Path):
+    import numpy as np
+
+    from benchmarks.temporal import temporal_gold_benchmark
+    from benchmarks.temporal.common import TemporalBenchmarkFixture
+    from benchmarks.temporal.fixtures import _engine_temporal_trajectory, _intervention
+    from polisyos.foundry.methods.catalog.causal.causal_engine import DataReadinessBlockedError
+    from polisyos.foundry.methods.catalog.causal.protocols import PanelObservationalData
+
+    base_path = np.linspace(0.0, 4.0, 5)
+    treatment_effect = np.array([0.0, 0.0, 0.0, 1.0, 1.0])
+    treatment = np.array([1, *([0] * 9)], dtype=int)
+    offsets = np.concatenate(([0.0], np.linspace(-0.2, 0.2, 9)))
+    panel = PanelObservationalData(
+        outcome=(
+            base_path[np.newaxis, :]
+            + offsets[:, np.newaxis]
+            + treatment[:, np.newaxis] * treatment_effect[np.newaxis, :]
+        ),
+        treatment=treatment,
+        time_treatment=3,
+        time_index=np.arange(5, dtype=float),
+    )
+
+    with pytest.raises(DataReadinessBlockedError) as exc_info:
+        _engine_temporal_trajectory(
+            data=panel,
+            intervention=_intervention(
+                time_points=[0.0, 1.0, 2.0, 3.0, 4.0],
+                values=[0.0, 0.0, 0.0, 1.0, 1.0],
+            ),
+            outcome_process="panel_state",
+            horizon_end=4.0,
+            preferred_backend="ode",
+        )
+
+    report = exc_info.value.report
+    assert report.decision == "block"
+    assert "low_overlap_score" in report.blocking_reasons
+    assert report.positivity is not None
+    assert report.positivity.overlap_score < 0.5
+
+    def blocked_runner():
+        return _engine_temporal_trajectory(
+            data=panel,
+            intervention=_intervention(
+                time_points=[0.0, 1.0, 2.0, 3.0, 4.0],
+                values=[0.0, 0.0, 0.0, 1.0, 1.0],
+            ),
+            outcome_process="panel_state",
+            horizon_end=4.0,
+            preferred_backend="ode",
+        )
+
+    fixture = TemporalBenchmarkFixture(
+        case_id="temporal_gold::low_overlap_control",
+        scenario_label="Panel blocked by low overlap",
+        runner=blocked_runner,
+        tags=("temporal", "gold", "positivity"),
+    )
+    monkeypatch.setattr(temporal_gold_benchmark, "gold_fixtures", lambda: [fixture])
+    output_path = tmp_path / "temporal-readiness-blocked.json"
+    assert (
+        temporal_gold_benchmark.main(["--mode", "smoke", "--quiet", "--json", str(output_path)])
+        == 1
+    )
+    payload = json.loads(output_path.read_text(encoding="utf-8"))
+    assert payload["public_claim_eligible"] is False
+    assert payload["root_blockers"] == [
+        {
+            "case_id": "temporal_gold::low_overlap_control",
+            "case_status": "fail",
+            "cause_code": "data_readiness_blocked",
+            "message": "Estimation path blocked by DataReadinessReport before execution: block",
+            "readiness_decision": "block",
+            "blocking_reasons": report.blocking_reasons,
+            "positivity": report.positivity.model_dump(mode="json"),
+            "producer_reason_code": "data_readiness_blocked",
+        }
+    ]
+    details = payload["cases"][0]["readiness"]
+    assert details["decision"] == "block"
+    assert "low_overlap_score" in details["blocking_reasons"]
+    assert details["positivity"]["overlap_score"] < 0.5
+
+    from benchmarks.advanced.common import _temporal_payload
+
+    wrapped = _temporal_payload("smoke", quiet=True, suite_id="temporal_paths_public", hidden=False)
+    assert wrapped["public_claim_eligible"] is False
+    assert wrapped["release_gate_results"]["checks"]["scorecard_passes_all"] is False
+    assert any(
+        blocker.get("cause_code") == "data_readiness_blocked"
+        and "low_overlap_score" in blocker.get("blocking_reasons", [])
+        and blocker.get("positivity", {}).get("overlap_score", 1.0) < 0.5
+        for blocker in wrapped["root_blockers"]
+    )
+
+
+def test_temporal_public_wrapper_withholds_removed_measured_loadability(monkeypatch):
+    from benchmarks.advanced.common import _temporal_payload
+    from benchmarks.temporal import temporal_gold_benchmark
+
+    build_payload = temporal_gold_benchmark._build_payload
+
+    def remove_measured_loadability(mode: str, *, quiet: bool) -> dict[str, Any]:
+        payload = build_payload(mode, quiet=quiet)
+        scorecard = payload["aggregate_metrics"]["temporal_scorecard"]
+        assert type(scorecard.get("artifact_loadability_rate")) in {int, float}
+        del scorecard["artifact_loadability_rate"]
+        return payload
+
+    monkeypatch.setattr(temporal_gold_benchmark, "_build_payload", remove_measured_loadability)
+    wrapped = _temporal_payload("smoke", quiet=True, suite_id="temporal_paths_public", hidden=False)
+
+    assert wrapped["epistemic_metrics"]["path_rmse"] is not None
+    assert wrapped["lineage_metrics"]["bundle_reload_success_rate"] is None
+    assert wrapped["release_gate_results"]["checks"]["required_metrics_present"] is False
+    assert wrapped["public_claim_eligible"] is False
+    assert wrapped["comparator_matrix"]["paired_bootstrap_ci"] == {
+        "status": "not_measured",
+        "reason": "No paired comparator observations were run by this wrapper.",
+    }
+
+
+def test_composition_alignment_public_cli_surfaces_typed_ontology_and_root_blockers(
+    tmp_path: Path,
+):
+    out = tmp_path / "composition_alignment_public.json"
+    result = _run(
+        [
+            "python3",
+            "benchmarks/composition/composition_alignment_public.py",
+            "--mode",
+            "smoke",
+            "--quiet",
+            "--json",
+            str(out),
+        ]
+    )
+    assert out.exists(), result.stdout + result.stderr
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["suite_id"] == "composition_alignment_public"
+    assert payload["n_total"] == 21
+    assert payload["n_passed"] == 21, payload["root_blockers"]
+    assert payload["root_blockers"] == []
+    assert payload["blockers"] == []
+    assert payload["public_claim_eligible"] is True, {
+        "root_blockers": payload["root_blockers"],
+        "blockers": payload["blockers"],
+        "counts": {
+            name: payload.get(name)
+            for name in (
+                "n_total",
+                "n_passed",
+                "n_failed",
+                "n_errors",
+                "n_skipped",
+                "n_over_budget",
+            )
+        },
+        "overall_status": payload["overall_status"],
+        "release_gate_results": payload["release_gate_results"],
+    }
+
+    from benchmarks.advanced.common import _augment_composition_payload
+    from benchmarks.composition.compositional_causality_benchmark import (
+        build_harness,
+        required_case_ids,
+    )
+
+    required_ids = required_case_ids()
+    case_checkers = {case.name: case.checker for case in build_harness()._cases}
+    assert tuple(case["case_id"] for case in payload["cases"]) == required_ids
+    assert payload["ablation_matrix"]["status"] == "not_measured"
+    assert payload["ablation_matrix"]["no_composition_certificate"]["status"] == "not_measured"
+
+    truncated = json.loads(json.dumps(payload))
+    truncated["cases"] = [
+        case
+        for case in truncated["cases"]
+        if case["case_id"] != "composition::ontology_warning_non_blocking"
+    ]
+    truncated["n_total"] = len(truncated["cases"])
+    truncated["n_passed"] = len(truncated["cases"])
+    truncated["n_failed"] = 0
+    truncated["n_errors"] = 0
+    truncated["n_skipped"] = 0
+    truncated["n_over_budget"] = 0
+    truncated["pass_rate"] = 1.0
+    truncated["overall_status"] = "passed"
+    truncated_result = _augment_composition_payload(
+        truncated,
+        suite_id="composition_alignment_public",
+        preflight=payload["preflight"],
+        expected_case_ids=required_ids,
+        case_checkers=case_checkers,
+    )
+    assert truncated_result["release_gate_results"]["passes_all"] is True
+    assert truncated_result["public_claim_eligible"] is False
+    assert any(
+        item["cause_code"] == "composition_case_missing"
+        for item in truncated_result["root_blockers"]
+    )
+
+    duplicated = json.loads(json.dumps(payload))
+    duplicated["cases"][-1] = json.loads(json.dumps(duplicated["cases"][0]))
+    duplicated_result = _augment_composition_payload(
+        duplicated,
+        suite_id="composition_alignment_public",
+        preflight=payload["preflight"],
+        expected_case_ids=required_ids,
+        case_checkers=case_checkers,
+    )
+    assert duplicated_result["public_claim_eligible"] is False
+    assert any(
+        item["cause_code"] == "composition_case_identity_duplicate"
+        for item in duplicated_result["root_blockers"]
+    )
+
+    substituted = json.loads(json.dumps(payload))
+    substituted["cases"][-1]["case_id"] = "composition::unregistered_substitution"
+    substituted["cases"][-1]["name"] = "composition::unregistered_substitution"
+    substituted_result = _augment_composition_payload(
+        substituted,
+        suite_id="composition_alignment_public",
+        preflight=payload["preflight"],
+        expected_case_ids=required_ids,
+        case_checkers=case_checkers,
+    )
+    assert substituted_result["public_claim_eligible"] is False
+    assert any(
+        item["cause_code"] == "composition_case_identity_unexpected"
+        for item in substituted_result["root_blockers"]
+    )
+    assert any(
+        item["cause_code"] == "composition_case_missing"
+        for item in substituted_result["root_blockers"]
+    )
+
+    ontology_warning_removed = json.loads(json.dumps(payload))
+    ontology_case = next(
+        case
+        for case in ontology_warning_removed["cases"]
+        if case["case_id"] == "composition::ontology_warning_non_blocking"
+    )
+    assert ontology_case["result_payload"]["ontology_warnings"]
+    ontology_case["result_payload"]["ontology_warnings"] = []
+    rechecked = _augment_composition_payload(
+        ontology_warning_removed,
+        suite_id="composition_alignment_public",
+        preflight=payload["preflight"],
+        expected_case_ids=required_ids,
+        case_checkers=case_checkers,
+    )
+    assert ontology_case["status"] == "passed"
+    assert rechecked["public_claim_eligible"] is False
+    assert any(
+        item["case_id"] == "composition::ontology_warning_non_blocking"
+        and item["cause_code"] == "composition_case_recheck_failed"
+        for item in rechecked["root_blockers"]
+    )
+
+    pending_latent = next(
+        case
+        for case in payload["cases"]
+        if case["case_id"] == "composition::pending_latent_bridge_deferred"
+    )
+    assert pending_latent["status"] == "passed"
+    assert pending_latent["result_payload"]["composition_status"] == "deferred"
+    assert pending_latent["result_payload"]["composition_review_status"] == "pending_review"
+    assert pending_latent["result_payload"]["blocking_reasons"] == []
+
+    verified_latent = next(
+        case
+        for case in payload["cases"]
+        if case["case_id"] == "composition::human_verified_latent_bridge_preserved_query_unknown"
+    )
+    assert verified_latent["status"] == "passed"
+    assert verified_latent["result_payload"]["composition_status"] == "preserved"
+    assert set(verified_latent["result_payload"]["query_statuses"].values()) == {"unknown"}
+
+    ontology_case = next(
+        case
+        for case in payload["cases"]
+        if case["case_id"] == "composition::ontology_warning_non_blocking"
+    )
+    assert ontology_case["status"] == "passed"
+    assert ontology_case["result_payload"]["ontology_warnings"]
 
 
 def test_temporal_gold_removed_engine_route_refuses_publication(monkeypatch, tmp_path: Path):
@@ -438,6 +767,13 @@ def test_temporal_gold_removed_engine_route_refuses_publication(monkeypatch, tmp
     assert payload["public_claim_eligible"] is False
     assert payload["blockers"] == ["temporal_gold_scorecard_not_met"]
     assert all("temporal_engine_route_removed" in case["error_msg"] for case in payload["cases"])
+    assert len(payload["root_blockers"]) == 5
+    assert all(
+        item["cause_code"] == "engine_route_unavailable" for item in payload["root_blockers"]
+    )
+    assert all(
+        "temporal_engine_route_removed" in item["message"] for item in payload["root_blockers"]
+    )
     scorecard = payload["aggregate_metrics"]["temporal_scorecard"]
     assert scorecard["engine_route_coverage_rate"] == 0.0
     assert scorecard["checks"]["all_registered_cases_evaluated"] is False

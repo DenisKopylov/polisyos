@@ -388,6 +388,35 @@ def _engine_temporal_trajectory(
     )
 
 
+def _zero_diffusion_route_checks(
+    linear: TemporalTrajectoryResult, ode: TemporalTrajectoryResult
+) -> dict[str, bool]:
+    """Bind the equivalence claim to both requested and emitted solver routes."""
+    linear_backend = linear.plan.backend_target.value
+    ode_backend = ode.plan.backend_target.value
+    linear_representation = linear.path_representation.value
+    ode_representation = ode.path_representation.value
+    linear_family = linear.solver_family
+    ode_family = ode.solver_family
+    return {
+        "linear_sde_route_bound": (
+            linear_backend == "linear_sde"
+            and linear_representation == "linear_sde"
+            and bool(linear_family)
+            and linear_family == linear.plan.solver_config.get("solver_family")
+        ),
+        "ode_route_bound": (
+            ode_backend == "ode"
+            and ode_representation == "ode"
+            and bool(ode_family)
+            and ode_family == ode.plan.solver_config.get("solver_family")
+        ),
+        "distinct_solver_routes": (
+            linear_backend != ode_backend and linear_representation != ode_representation
+        ),
+    }
+
+
 def _engine_acceptance_checks(
     store: ArtifactStore,
     trajectory: TemporalTrajectoryResult,
@@ -558,9 +587,17 @@ def _adaptive_policy_replay_check(
 
 
 def _gold_ode_zero_diffusion_equivalence() -> TemporalEvaluationResult:
+    base_path = np.linspace(0.0, 4.0, 5)
+    treatment_effect = np.array([0.0, 0.0, 0.0, 1.0, 1.0])
+    # Keep the single-treated-unit structure required by the SCM path, with a
+    # centered four-control pool for the readiness gate and solver comparison.
+    pair_offsets = np.concatenate(([0.0], np.linspace(-0.15, 0.15, 4)))
+    treatment = np.array([1, 0, 0, 0, 0], dtype=int)
+    outcome = base_path[np.newaxis, :] + pair_offsets[:, np.newaxis]
+    outcome = outcome + treatment[:, np.newaxis] * treatment_effect[np.newaxis, :]
     panel = PanelObservationalData(
-        outcome=np.vstack([np.linspace(0.0, 4.0, 5), np.zeros(5), np.zeros(5)]),
-        treatment=np.array([1, 0, 0], dtype=int),
+        outcome=outcome,
+        treatment=treatment,
         time_treatment=3,
         time_index=np.arange(5, dtype=float),
     )
@@ -602,11 +639,19 @@ def _gold_ode_zero_diffusion_equivalence() -> TemporalEvaluationResult:
                 linear.discretization_error - ode.discretization_error
             )
             <= 1e-12,
+            **_zero_diffusion_route_checks(linear, ode),
             **linear_run.acceptance_checks,
+            **{f"ode_{name}": value for name, value in ode_run.acceptance_checks.items()},
         },
         metadata={
             "expected_backend": "ode",
             "comparison_backend": "linear_sde",
+            "linear_backend_target": linear.plan.backend_target.value,
+            "ode_backend_target": ode.plan.backend_target.value,
+            "linear_solver_family": linear.solver_family,
+            "ode_solver_family": ode.solver_family,
+            "linear_path_representation": linear.path_representation.value,
+            "ode_path_representation": ode.path_representation.value,
             "runtime_path": "engine_temporal_causal_effect",
             **linear_run.metadata,
         },

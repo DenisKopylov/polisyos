@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -28,6 +28,7 @@ from polisyos.ir.analytics.causal_graph import (
     persist_causal_graph_model,
 )
 from polisyos.ir.analytics.cross_graph import (
+    CanonicalConcept,
     SCMFragment,
     load_composition_certificate,
     load_interface_mapping,
@@ -200,6 +201,7 @@ def replay_fragment_composition_case(
     fragment_graphs: dict[str, CausalGraphModel],
     queries: list[CausalQuery] | None = None,
     alignment_verification_config: AlignmentVerificationConfig | None = None,
+    ontology: Sequence[CanonicalConcept] | None = None,
     precompute_alignment: bool = False,
     direct_stitch_pairs: list[tuple[str, str]] | None = None,
     cas_root: str,
@@ -213,6 +215,7 @@ def replay_fragment_composition_case(
         fragment_graphs: Graph payloads keyed by `fragment_id`.
         queries: Optional causal queries that must be preserved by composition.
         alignment_verification_config: Optional alignment verifier config.
+        ontology: Canonical ontology concepts used for mismatch warnings.
         precompute_alignment: Persist alignment/interface artifacts before the
             reconcile node runs.
         direct_stitch_pairs: Optional fragment-pair hints for explicit stitching.
@@ -259,6 +262,7 @@ def replay_fragment_composition_case(
                 for fragment in fragments
             ],
             config=alignment_verification_config,
+            ontology=ontology,
             stitch_pairs=direct_stitch_pairs,
             artifact_store=ir_store,
         )

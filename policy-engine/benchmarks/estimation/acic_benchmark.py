@@ -86,6 +86,7 @@ from benchmarks.replication_evidence import (  # noqa: E402
     IntervalReplication,
     interval_observation_digest,
     seed_attempt_ids,
+    withhold_interval_metrics,
 )
 from benchmarks.reporting import build_preflight, build_report_payload, print_preflight
 from benchmarks.research_metrics import (
@@ -1413,11 +1414,18 @@ def _reconciled_replications(
         or result.n_reps != len(plan.replications)
         or result.method_name != method
         or case_id != f"acic::{result.dgp_name}"
-        or tuple(result.dataset_names) != plan.replications
         or tuple((a.case_id, a.method_id, a.replication_id) for a in attempts)
         != tuple((case_id, method, name) for name in plan.replications)
-        or result.ate_true != (attempts[0].truth if len(attempts) == 1 else None)
         or not all(_observed_input_is_consistent(a) for a in attempts)
+    ):
+        return False
+    if _acic_case_group(case_id) != "synthetic_case":
+        if tuple(result.dataset_names) != plan.replications or result.ate_true != (
+            attempts[0].truth if len(attempts) == 1 else None
+        ):
+            return False
+    elif result.dataset_names or any(
+        attempt.truth is not None and attempt.truth != result.ate_true for attempt in attempts
     ):
         return False
     widths = [attempt.width for attempt in attempts]
@@ -1446,15 +1454,51 @@ def restore_acic_observation_plan(payload: dict[str, Any]) -> dict[str, CaseInte
     if type(version) is not int or version != 1:
         return {}
     try:
+        rows = payload["cases"]
+        if (
+            not isinstance(rows, list)
+            or type(payload.get("n_total")) is not int
+            or len(rows) != payload["n_total"]
+        ):
+            return {}
         if payload["interval_observation_sha256"] != interval_observation_digest(payload):
             return {}
-        if any(row["case_id"] != row["name"] for row in payload["cases"]):
+        if any(row["case_id"] != row["name"] for row in rows):
             return {}
         return TypeAdapter(dict[str, CaseIntervalPlan]).validate_json(
             json.dumps(payload["interval_plan"])
         )
     except (AttributeError, KeyError, TypeError, ValueError):
         return {}
+
+
+def acic_observation_limitations(report: BenchmarkReport) -> list[str]:
+    """Require the complete recorded cohort before projecting any numerical score."""
+    names = {case.name for case in report.cases}
+    if not names or len(names) != len(report.cases) or names != set(report.interval_plan):
+        return ["acic_replication_evidence_incomplete"]
+    for case in report.cases:
+        results = case.result_payload
+        plan = report.interval_plan[case.name]
+        if (
+            not isinstance(results, dict)
+            or not results
+            or plan.kind != "estimation"
+            or set(results) != set(plan.methods)
+            or not all(
+                isinstance(result, DGPResult)
+                and _reconciled_replications(result, case_id=case.name, method=method, plan=plan)
+                for method, result in results.items()
+            )
+        ):
+            return ["acic_replication_evidence_incomplete"]
+        input_bases = {
+            tuple((attempt.input_sha256, attempt.truth) for attempt in result.attempts or ())
+            for result in results.values()
+        }
+        if len(input_bases) != 1:
+            return ["acic_replication_input_basis_mismatch"]
+    return []
 
 
 def acic_research_limitations(
@@ -1502,33 +1546,16 @@ def acic_research_limitations(
     }
     if set(expected_batches) != {case.name for case in report.cases}:
         return ["acic_cohort_batches_missing_or_unexpected"]
-    if set(report.interval_plan) != set(expected_batches):
-        return ["acic_replication_evidence_incomplete"]
+    observation_limits = acic_observation_limitations(report)
+    if observation_limits:
+        return observation_limits
     for case in report.cases:
-        results = case.result_payload
         plan = report.interval_plan[case.name]
-        if (
-            not isinstance(results, dict)
-            or not results
-            or plan.kind != "estimation"
-            or plan.replications != expected_batches[case.name]
-            or set(results) != set(plan.methods)
-            or not all(
-                isinstance(result, DGPResult)
-                and _reconciled_replications(result, case_id=case.name, method=method, plan=plan)
-                for method, result in results.items()
-            )
-        ):
+        if plan.replications != expected_batches[case.name]:
             return ["acic_replication_evidence_incomplete"]
-        input_bases = {
-            tuple((attempt.input_sha256, attempt.truth) for attempt in result.attempts or ())
-            for result in results.values()
-        }
-        if len(input_bases) != 1:
-            return ["acic_replication_input_basis_mismatch"]
         try:
             _check_acic_results(
-                results,
+                case.result_payload,
                 case_name=case.name,
                 ate_bias_threshold=_REAL_ACIC_MAX_RMSE,
                 min_ci_coverage=_REAL_ACIC_MIN_COVERAGE,
@@ -1574,6 +1601,7 @@ def _report_to_dict(
     dataset_names: Sequence[str] = (),
 ) -> dict[str, Any]:
     aggregate, standardized, method_presence = summarize_acic_report(report)
+    observation_limits = acic_observation_limitations(report)
     research_limitations = acic_research_limitations(
         report,
         mode=mode.value,
@@ -1618,7 +1646,12 @@ def _report_to_dict(
             "ranking_summary": aggregate["ranking_summary"],
             "method_profile": preflight.get("method_profile"),
             "research_profile_passed": not research_limitations,
-            "publication_limitations": [*research_limitations, *ACIC_PUBLICATION_EVIDENCE_GAPS],
+            "publication_limitations": list(
+                dict.fromkeys(
+                    [*research_limitations, *observation_limits, *ACIC_PUBLICATION_EVIDENCE_GAPS]
+                )
+            ),
+            "interval_evidence_status": "unestablished" if observation_limits else "complete",
             "dataset_names": list(dataset_names),
             "interval_evidence_version": 1,
             "interval_plan": {
@@ -1628,6 +1661,8 @@ def _report_to_dict(
     )
     output = {key: _finite_json(value) for key, value in payload.items()}
     output["interval_observation_sha256"] = interval_observation_digest(output)
+    if observation_limits:
+        withhold_interval_metrics(output)
     return output
 
 

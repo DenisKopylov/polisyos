@@ -414,8 +414,7 @@ def interval_observation_digest(payload: dict[str, Any]) -> str:
     return digest.hexdigest()
 
 
-def summarize_report_intervals(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Recompute diagnostics only for the complete producer-bound plan."""
+def _validated_attempts(payload: dict[str, Any]) -> dict[str, list[BoundIntervalAttempt]]:
     _require("interval_plan" in payload, "benchmark_interval_plan_missing")
     _require(
         payload.get("interval_evidence_version") == 1, "benchmark_interval_version_unavailable"
@@ -432,7 +431,7 @@ def summarize_report_intervals(payload: dict[str, Any]) -> dict[str, dict[str, A
         and all(case_id and case_id == row["name"] for case_id, row in identified.items()),
         "benchmark_interval_case_set_mismatch",
     )
-    by_method: dict[str, list[IntervalAttempt]] = {}
+    by_method: dict[str, list[BoundIntervalAttempt]] = {}
     for case_id, row in identified.items():
         plan = plans[case_id]
         allowed_kinds = (
@@ -451,7 +450,79 @@ def summarize_report_intervals(payload: dict[str, Any]) -> dict[str, dict[str, A
         payload.get("interval_observation_sha256") == interval_observation_digest(payload),
         "benchmark_interval_observations_changed",
     )
-    return {method: tally(attempts).as_metrics() for method, attempts in by_method.items()}
+    return by_method
+
+
+def summarize_report_intervals(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Recompute diagnostics only for the complete producer-bound plan."""
+    return {
+        method: tally(attempts).as_metrics()
+        for method, attempts in _validated_attempts(payload).items()
+    }
+
+
+def _observed_calibration(
+    payload: dict[str, Any],
+    attempts: dict[str, list[BoundIntervalAttempt]],
+    coverage: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    from benchmarks.research_metrics import summarize_calibration_metrics
+
+    metadata: dict[str, list[dict[str, Any]]] = {}
+    for case in payload["cases"]:
+        results = case["result_payload"]
+        if not isinstance(results, dict):
+            continue  # The HTE pipeline records bounds but no CATE calibration diagnostics.
+        for method, result in results.items():
+            source = result if isinstance(result, list) else result.get("calibration_records", ())
+            metadata.setdefault(method, []).extend(
+                {"eceth": entry.get("eceth"), "calibration_mode": entry.get("calibration_mode")}
+                for entry in source
+                if isinstance(entry, dict) and not entry.get("failed")
+            )
+
+    projection = {}
+    for method, records in attempts.items():
+        widths = [width for attempt in records if (width := attempt.width) is not None]
+        scale = max(widths, default=0.0)
+        width_mean = (
+            scale * (math.fsum(width / scale for width in widths) / len(widths)) if scale else 0.0
+        )
+        diagnostics = summarize_calibration_metrics(metadata.get(method, []))
+        eceth = diagnostics.get("eceth_mean")
+        projection[method] = {
+            "ci_coverage_mean": coverage[method]["ci_coverage_conditional"],
+            "ci_width_mean": width_mean if widths else None,
+            "eceth_mean": eceth if eceth is not None and math.isfinite(eceth) else None,
+            "calibration_mode_counts": diagnostics.get("calibration_mode_counts", {}),
+            "n_records": len(widths),
+        }
+    return projection
+
+
+def withhold_interval_metrics(payload: dict[str, Any]) -> None:
+    """Clear quality display fields when the observed set cannot be established."""
+    for name in (
+        "aggregate_metrics",
+        "standardized_metrics",
+        "ranking_summary",
+        "dataset_group_summaries",
+        "flagship_presence",
+        "selection_manifest",
+        "overlap_diagnostics",
+        "calibration_metrics",
+        "prioritization_metrics",
+    ):
+        payload[name] = {}
+    cases = payload.get("cases")
+    if isinstance(cases, list) and any(isinstance(row, dict) and "metrics" in row for row in cases):
+        payload["cases"] = [
+            {key: value for key, value in row.items() if key != "metrics"}
+            if isinstance(row, dict)
+            else row
+            for row in cases
+        ]
+    payload.update(pass_rate=None, public_claim_eligible=False)
 
 
 def seal_sibling_report(
@@ -470,35 +541,29 @@ def finalize_sibling_report(payload: dict[str, Any]) -> dict[str, Any]:
     """Read case evidence against its original binding and withhold incomplete rates."""
     limits = sibling_publication_limitations(payload["suite_id"], payload)
     try:
-        coverage = summarize_report_intervals(payload)
+        attempts = _validated_attempts(payload)
+        coverage = {method: tally(records).as_metrics() for method, records in attempts.items()}
+        calibration = _observed_calibration(payload, attempts, coverage)
     except _PlanEvidenceError as exc:
         failure = str(exc)
     except (KeyError, TypeError, ValueError, AttributeError):
         failure = "benchmark_interval_attempt_record_invalid"
     else:
-        payload.setdefault("aggregate_metrics", {})["interval_coverage"] = coverage
+        payload["aggregate_metrics"] = {
+            **(payload.get("aggregate_metrics") or {}),
+            "interval_coverage": coverage,
+        }
         payload.update(
             interval_evidence_status="complete",
+            calibration_metrics=calibration,
             publication_limitations=limits,
             public_claim_eligible=not limits,
         )
         return payload
     # Historical and damaged reports retain their raw rows, but cannot yield an improved score.
-    for name in (
-        "aggregate_metrics",
-        "standardized_metrics",
-        "dataset_group_summaries",
-        "flagship_presence",
-        "selection_manifest",
-        "overlap_diagnostics",
-        "calibration_metrics",
-        "prioritization_metrics",
-    ):
-        payload[name] = {}
+    withhold_interval_metrics(payload)
     payload.update(
         interval_evidence_status="unestablished",
-        pass_rate=None,
         publication_limitations=[*limits, failure],
-        public_claim_eligible=False,
     )
     return payload

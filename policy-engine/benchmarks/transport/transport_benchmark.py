@@ -40,10 +40,11 @@ Usage
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 # ---------------------------------------------------------------------------
 # Path bootstrap
@@ -55,11 +56,16 @@ for _p in [str(_SRC), str(_BENCH_ROOT)]:
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+if TYPE_CHECKING:
+    from polisyos.ir.analytics.causal_graph import CausalGraphModel
+
 from benchmarks.harness import (  # noqa: E402
     BenchmarkCase,
     BenchmarkCircuit,
     BenchmarkHarness,
     BenchmarkReport,
+    CaseResult,
+    Verdict,
 )
 from benchmarks.reporting import (  # noqa: E402
     build_preflight,
@@ -69,6 +75,18 @@ from benchmarks.reporting import (  # noqa: E402
 from benchmarks.runtime import resolve_mode  # noqa: E402
 
 CIRCUIT = BenchmarkCircuit.TRANSPORT
+
+
+@dataclasses.dataclass(frozen=True)
+class _TargetLawSymbolicControlResult:
+    """Separate symbolic identification against an explicitly bound target law."""
+
+    identification: Any
+    target_law_ref: str
+    selection_targets: tuple[str, ...]
+    evidence_scope: str = "symbolic_target_law_requirement"
+    measured_data_status: str = "not_established"
+    source_only_transport: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -436,8 +454,10 @@ def _case_tr_bow_arc_s_on_x() -> BenchmarkCase:
 
     def checker(r):
         IdentificationStatus, _, __ = _id_imports()
-        if r.status not in (IdentificationStatus.HEDGE_FOUND, IdentificationStatus.ORACLE_NEEDED):
-            raise AssertionError(f"Bow-arc with S_X should be non-identifiable, got {r.status}")
+        if r.status is not IdentificationStatus.HEDGE_FOUND or r.hedge_certificate is None:
+            raise AssertionError(
+                f"Bow-arc with S_X requires a hedge witness for non-identifiability; got {r.status}"
+            )
         return True
 
     return _transport_case(
@@ -449,11 +469,11 @@ def _case_tr_bow_arc_s_on_x() -> BenchmarkCase:
 
 
 def _case_tr_mediator_s_frontdoor() -> BenchmarkCase:
-    """S on mediator M in front-door graph X→M→Y, X↔Y.
+    """Retain the old ID expectation for front-door with an unbound S_M law.
 
-    S_M → M augments the mediator.  Front-door criterion still works:
-    P*(Y|do(X)) is identified despite mechanism shift on M.
-    Expected: IDENTIFIED.
+    S_M→M changes the mediator mechanism. Without a bound target mediator law,
+    a source-only front-door formula is not established. The checker retains the
+    historical ID expectation so the missing support stays visible.
     """
 
     def runner():
@@ -522,14 +542,11 @@ def _case_tr_two_s_nodes_identifiable() -> BenchmarkCase:
 
 
 def _case_tr_chain_all_s_nodes() -> BenchmarkCase:
-    """S-nodes on every variable in a chain A→B→C: still IDENTIFIED.
+    """Keep the historical source-only claim visible despite missing target law.
 
-    After S-trimming: S_A and S_C are pruned (S_A: A not in anc(C) after
-    do(B); S_C: C is outcome, its S-node is on the outcome itself which has
-    no hidden confounder here).  S_B may remain; identification proceeds.
-
-    This is a completeness stress test: even with aggressive selection, the
-    simple chain should remain identifiable.
+    The S_C→C shift can change the outcome mechanism, so graph-only source
+    evidence does not establish a target effect. The checker retains the prior
+    IDENTIFIED assertion as a regression blocker until target-law support exists.
     """
 
     def runner():
@@ -558,17 +575,97 @@ def _case_tr_chain_all_s_nodes() -> BenchmarkCase:
     )
 
 
+def _target_law_symbolic_control_case(
+    *,
+    name: str,
+    graph: CausalGraphModel,
+    treatment: str,
+    outcome: str,
+    target_law_ref: str,
+    selection_targets: tuple[str, ...],
+) -> BenchmarkCase:
+    """Check target-domain ID with a symbolic law binding, separate from transport."""
+
+    def runner() -> _TargetLawSymbolicControlResult:
+        _, id_algorithm, _ = _id_imports()
+        from polisyos.ir.analytics.estimand import DistributionDomain
+
+        return _TargetLawSymbolicControlResult(
+            identification=id_algorithm(
+                treatment=frozenset({treatment}),
+                outcome=frozenset({outcome}),
+                graph=graph,
+                dataset_ref=target_law_ref,
+                domain=DistributionDomain.TARGET,
+            ),
+            target_law_ref=target_law_ref,
+            selection_targets=selection_targets,
+        )
+
+    def checker(control: _TargetLawSymbolicControlResult) -> bool:
+        _, _, __ = _id_imports()
+        from polisyos.ir.analytics.estimand import DistributionDomain
+
+        result = control.identification
+        if result.status.value != "identified" or result.estimand_ast is None:
+            raise AssertionError("Explicit target-law control was not identified")
+        refs = result.estimand_ast.collect_distribution_refs()
+        required = list(result.required_distributions)
+        if not refs or not required:
+            raise AssertionError("Target-law control omitted its required distributions")
+        if any(ref.domain is not DistributionDomain.TARGET for ref in [*refs, *required]):
+            raise AssertionError("Target-law control emitted a non-target distribution")
+        if any(ref.dataset_ref != control.target_law_ref for ref in [*refs, *required]):
+            raise AssertionError("Target-law control lost its explicit dataset binding")
+        if control.source_only_transport:
+            raise AssertionError("Target-law symbolic result cannot be source-only transport")
+        if control.measured_data_status != "not_established":
+            raise AssertionError("Symbolic target-law binding is not measured evidence")
+        return True
+
+    return _transport_case(
+        name=name,
+        runner_fn=runner,
+        checker_fn=checker,
+        tags=("target_law", "symbolic_control"),
+    )
+
+
+def _case_tr_frontdoor_target_law_symbolic_control() -> BenchmarkCase:
+    """Use the same front-door graph with a bound target law, not a source formula."""
+    return _target_law_symbolic_control_case(
+        name="tr_frontdoor_target_law_symbolic_control",
+        graph=_admg(["X", "M", "Y"], [("X", "M"), ("M", "Y")], [("X", "Y")]),
+        treatment="X",
+        outcome="Y",
+        target_law_ref="fixture://target-law/frontdoor-s-on-mediator",
+        selection_targets=("M",),
+    )
+
+
+def _case_tr_chain_target_law_symbolic_control() -> BenchmarkCase:
+    """Use the all-S chain with an explicit target-law binding."""
+    return _target_law_symbolic_control_case(
+        name="tr_chain_target_law_symbolic_control",
+        graph=_dag([("A", "B"), ("B", "C")]),
+        treatment="B",
+        outcome="C",
+        target_law_ref="fixture://target-law/chain-all-s-nodes",
+        selection_targets=("A", "B", "C"),
+    )
+
+
 # ---------------------------------------------------------------------------
 # GROUP D — Counterfactual transport (CTF)
 # ---------------------------------------------------------------------------
 
 
 def _case_ctf_pn_simple() -> BenchmarkCase:
-    """PN (probability of necessity) query on X→Y with S on Y → IDENTIFIED.
+    """Retain the old PN ID expectation without target cross-world coupling.
 
-    Query: P(Y_{X=0}=y | X=1, Y=1)  — probability of necessity.
-    Selection diagram: S on Y (mechanism shift on outcome).
-    Expected: IDENTIFIED (layer-3 query, simple direct graph).
+    Selection on Y shifts the outcome mechanism, while the PN query needs a
+    joint cross-world relation. The checker keeps the historical ID expectation
+    so the unresolved coupling remains visible.
     """
 
     def runner():
@@ -861,17 +958,153 @@ def _report_to_dict(
     *,
     mode: str,
     preflight: dict[str, Any],
+    target_law_controls: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    return build_report_payload(
+    root_blockers = _root_blockers(report)
+    blocker_names = list(
+        dict.fromkeys(
+            [
+                *(case.name for case in report.blocker_cases()),
+                *(str(item["case_id"]) for item in root_blockers),
+            ]
+        )
+    )
+    payload = build_report_payload(
         report,
         suite_id="transport_core",
         mode=mode,
         preflight=preflight,
         sub_circuit="transportability",
+        blockers=blocker_names,
+        case_details_builder=_transport_case_details,
         extra={
             "bar": "100% correctness on formula classification and non-transportability detection",
+            "root_blockers": root_blockers,
         },
     )
+    if target_law_controls is not None:
+        payload["target_law_symbolic_controls"] = target_law_controls
+    return payload
+
+
+def _transport_case_details(case: CaseResult) -> dict[str, Any]:
+    """Expose compact typed identification evidence for each transport case."""
+    raw_result = case.result_payload
+    control = raw_result if isinstance(raw_result, _TargetLawSymbolicControlResult) else None
+    result = control.identification if control is not None else raw_result
+    if result is None:
+        return {"producer_status": "not_returned"}
+
+    status = getattr(result, "status", None)
+    status_value = str(getattr(status, "value", status)) if status is not None else None
+    metadata = getattr(result, "metadata", {})
+    metadata = metadata if isinstance(metadata, dict) else {}
+    required_distributions = list(getattr(result, "required_distributions", ()) or ())
+    details: dict[str, Any] = {
+        "producer_status": status_value,
+        "algorithm_version": getattr(result, "algorithm_version", None),
+        "estimand_present": getattr(result, "estimand_ast", None) is not None,
+        "hedge_certificate_present": getattr(result, "hedge_certificate", None) is not None,
+        "required_distribution_count": len(required_distributions),
+        "required_distribution_domains": [
+            str(getattr(getattr(ref, "domain", None), "value", getattr(ref, "domain", None)))
+            for ref in required_distributions
+        ],
+        "required_distribution_bindings": [
+            {
+                "domain": str(
+                    getattr(getattr(ref, "domain", None), "value", getattr(ref, "domain", None))
+                ),
+                "dataset_ref": getattr(ref, "dataset_ref", None),
+                "variables": list(getattr(ref, "variables", ()) or ()),
+                "conditioning": list(getattr(ref, "conditioning", ()) or ()),
+                "intervention_set": list(getattr(ref, "intervention_set", ()) or ()),
+            }
+            for ref in required_distributions
+        ],
+        "limitation_reason": metadata.get("limitation_reason") or metadata.get("limitation"),
+        "trace": [str(item) for item in (getattr(result, "trace", ()) or ())],
+    }
+    if control is not None:
+        details.update(
+            {
+                "target_law_binding": control.target_law_ref,
+                "selection_targets": list(control.selection_targets),
+                "evidence_scope": control.evidence_scope,
+                "measured_data_status": control.measured_data_status,
+                "source_only_transport": control.source_only_transport,
+            }
+        )
+    return details
+
+
+def _target_law_symbolic_control_report() -> dict[str, Any]:
+    """Report target-domain symbolic controls outside the transport core denominator."""
+    results: list[dict[str, Any]] = []
+    for case in (
+        _case_tr_frontdoor_target_law_symbolic_control(),
+        _case_tr_chain_target_law_symbolic_control(),
+    ):
+        result: Any | None = None
+        error: str | None = None
+        try:
+            result = case.runner()
+            case.checker(result)
+            verdict = Verdict.PASS
+        except Exception as exc:
+            verdict = Verdict.FAIL
+            error = f"{type(exc).__name__}: {exc}"
+        case_result = CaseResult(
+            name=case.name,
+            circuit=case.circuit,
+            verdict=verdict,
+            elapsed_s=0.0,
+            memory_delta_mb=0.0,
+            error_msg=error,
+            result_payload=result,
+        )
+        results.append(
+            {
+                "case_id": case.name,
+                "status": "passed" if verdict is Verdict.PASS else "failed",
+                "error": error,
+                "evidence": _transport_case_details(case_result),
+            }
+        )
+    n_passed = sum(item["status"] == "passed" for item in results)
+    return {
+        "suite_id": "transport_target_law_symbolic_controls",
+        "not_part_of_transport_core_denominator": True,
+        "n_total": len(results),
+        "n_passed": n_passed,
+        "n_failed": len(results) - n_passed,
+        "measured_data_status": "not_established",
+        "source_only_transport": False,
+        "cases": results,
+    }
+
+
+def _root_blockers(report: BenchmarkReport) -> list[dict[str, Any]]:
+    """Keep unexpected transport outcomes visible with the producer's evidence state."""
+    blockers: list[dict[str, Any]] = []
+    for case in report.cases:
+        verdict = str(getattr(case.verdict, "value", case.verdict)).lower()
+        if verdict not in {"fail", "error", "timeout"}:
+            continue
+        evidence = _transport_case_details(case)
+        status = evidence.get("producer_status")
+        blockers.append(
+            {
+                "case_id": case.name,
+                "case_status": verdict,
+                "producer_status": status,
+                "cause_code": evidence.get("limitation_reason")
+                or ("identification_unresolved" if status == "oracle_needed" else "case_mismatch"),
+                "message": case.error_msg,
+                "evidence": evidence,
+            }
+        )
+    return blockers
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -889,10 +1122,25 @@ def main(argv: list[str] | None = None) -> int:
     harness = build_transport_harness()
     report = harness.run(circuit=CIRCUIT)
     harness.print_report(report, verbose=not args.quiet)
+    target_law_controls = _target_law_symbolic_control_report()
+    if not args.quiet:
+        sys.stdout.write(
+            "Target-law symbolic controls: "
+            f"{target_law_controls['n_passed']}/{target_law_controls['n_total']} passed; "
+            "excluded from transport-core denominator.\n"
+        )
 
     if args.json:
         Path(args.json).write_text(
-            json.dumps(_report_to_dict(report, mode=mode, preflight=preflight), indent=2),
+            json.dumps(
+                _report_to_dict(
+                    report,
+                    mode=mode,
+                    preflight=preflight,
+                    target_law_controls=target_law_controls,
+                ),
+                indent=2,
+            ),
             encoding="utf-8",
         )
         print(f"\nJSON report written to: {args.json}")

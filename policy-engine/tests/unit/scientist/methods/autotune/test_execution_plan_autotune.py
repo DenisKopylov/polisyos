@@ -27,6 +27,7 @@ from polisyos.scientist.methods.autotune import (
     BenchmarkSuite,
     CapabilityAwareExecutionPlanCandidateGenerator,
     ChampionRegistry,
+    load_model_artifact,
     persist_benchmark_evaluation,
     persist_benchmark_suite,
     persist_mutation_artifact,
@@ -126,6 +127,51 @@ def test_declared_target_fingerprint_requires_exact_method_version() -> None:
 
     with pytest.raises(ValueError, match="method_version_unresolved"):
         config.declared_target_fingerprint(registry=MethodRegistry())
+
+
+def test_persisted_method_version_is_rechecked_before_target_fingerprinting(tmp_path) -> None:
+    signature = MethodSignature(
+        name="score",
+        namespace="test.target",
+        version="1.0.0",
+        input_slots=frozenset(),
+        output_slots=frozenset(),
+        parameters=(),
+        fidelity=FidelityLevel.MEDIUM,
+        complexity=ComplexityClass.O_N,
+    )
+    registry = _target_fingerprint_registry(signature)
+    store = FileSystemCAS(tmp_path / "cas")
+    config = ExecutionPlanSearchConfig(
+        method_dag=[
+            MethodDagNode(
+                node_id="score",
+                method_fqn=signature.fqn,
+                method_version=signature.version,
+            )
+        ]
+    )
+    candidate_ref = persist_mutation_artifact(store, config)
+
+    saved_input = load_model_artifact(store, candidate_ref, ExecutionPlanSearchConfig)
+
+    assert saved_input.method_dag[0].method_version == signature.version
+    assert len(saved_input.declared_target_fingerprint(registry=registry)) == 64
+
+    stale_input = saved_input.model_copy(
+        update={
+            "method_dag": [
+                saved_input.method_dag[0].model_copy(
+                    update={
+                        "method_fqn": signature.fqn.rsplit("@", 1)[0],
+                        "method_version": "2.0.0",
+                    }
+                )
+            ]
+        }
+    )
+    with pytest.raises(ValueError, match="execution_plan_target_method_unresolved"):
+        stale_input.declared_target_fingerprint(registry=registry)
 
 
 def _suite(tmp_path):

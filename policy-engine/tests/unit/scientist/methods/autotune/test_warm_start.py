@@ -19,6 +19,7 @@ from polisyos.scientist.methods.search.objective import (
     ObjectiveScoreStatus,
     ObjectiveValue,
     OptimizationDirection,
+    RawMetricObjective,
     configured_objective_rule_spec,
 )
 from polisyos.scientist.methods.search.strategies.multi_objective import MOBayesianOptimizer
@@ -31,6 +32,15 @@ from polisyos.scientist.methods.search.strategies.types import Evaluation, Evalu
 
 def _artifact_id(letter: str) -> str:
     return f"sha256:{letter * 64}"
+
+
+def _score_objective() -> RawMetricObjective:
+    """Use a synthetic scalar rule for warm-start plumbing fixtures."""
+    return RawMetricObjective(
+        "score",
+        direction=OptimizationDirection.MINIMIZE,
+        expected_unit="points",
+    )
 
 
 def _make_eval(
@@ -46,12 +56,12 @@ def _make_eval(
     source = (
         {"gdp_change": value, "metric_units": {"gdp_change": "points"}}
         if direction is OptimizationDirection.MAXIMIZE
-        else {"budget_deficit": abs(value), "metric_units": {"budget_deficit": "points"}}
+        else {"score": value, "metric_units": {"score": "points"}}
     )
     configured = (
         GDPGrowthObjective(expected_unit="points")
         if direction is OptimizationDirection.MAXIMIZE
-        else BudgetDeficitObjective(expected_unit="points")
+        else _score_objective()
     ).evaluate(source)
     objective = ObjectiveValue(
         name="score",
@@ -100,8 +110,7 @@ def _complete_fingerprint(run_id: str, *, embedding: list[float]) -> RunFingerpr
         tenant_id="tenant-a",
         objective_directions={"score": OptimizationDirection.MINIMIZE.value},
         objective_rule_specs={
-            "score": configured_objective_rule_spec(BudgetDeficitObjective(expected_unit="points"))
-            or ""
+            "score": configured_objective_rule_spec(_score_objective()) or ""
         },
         embedding=embedding,
     )
@@ -114,11 +123,8 @@ def _stored_eval(
     *,
     provenance_ref: str | None = None,
 ) -> dict[str, object]:
-    source = {
-        "budget_deficit": score,
-        "metric_units": {"budget_deficit": "points"},
-    }
-    objective = BudgetDeficitObjective(expected_unit="points").evaluate(source)
+    source = {"score": score, "metric_units": {"score": "points"}}
+    objective = _score_objective().evaluate(source)
     assert objective.score_assessment is not None
     return {
         "candidate_id": candidate_id,

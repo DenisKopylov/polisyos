@@ -55,6 +55,7 @@ from polisyos.core.contracts import (
     DataSnapshotOwnerBound,
     ModelStateResourceLimits,
     ProgramGraphInputInvocation,
+    ResolvedInputBindingManifest,
     UncertaintyEnvelopeRef,
     data_snapshot_manifest_inputs_match,
     data_snapshot_owner_input_requirements,
@@ -462,6 +463,58 @@ def _read_typed_model(
     if read_session is None:
         return validate_core_model_json_artifact(model, store, ref)
     return read_session.typed_model(model, ref)
+
+
+def _require_registered_sql_state_vector_execution_selection(
+    bindings: FoundryInputBindings,
+    store: _ProfiledExecutionReader,
+    *,
+    read_session: _BoundedExecutionSourceReadSession | None,
+) -> None:
+    """Reject keyed SQL staging inputs unless a complete v5 selection is bound.
+
+    A v1.1 SQL binding may be used as a predecessor while constructing the
+    candidate selection. It is not an executable input on its own. The final
+    v5 manifest is replayed by the normal semantic-input consumer after this
+    admission check.
+    """
+    keyed_rules = tuple(rule for rule in bindings.rules if rule.entity_id_source_path is not None)
+    if not keyed_rules:
+        return
+    manifest_ref = bindings.resolved_binding_manifest_ref
+    if (
+        bindings.schema_version != "1.3"
+        or bindings.registered_sql_admission_ref is None
+        or manifest_ref is None
+        or len(keyed_rules) != len(bindings.rules)
+    ):
+        raise ExecutionSourceAdmissionRefusal(
+            "execution_source_registered_sql_state_vector_selection_required"
+        )
+    manifest = _read_typed_model(
+        ResolvedInputBindingManifest,
+        store,
+        manifest_ref,
+        read_session=read_session,
+    )
+    rows = manifest.sql_state_vectors
+    rules_by_id = {rule.binding_id: rule for rule in keyed_rules}
+    if (
+        manifest.schema_version != "5.0"
+        or not rows
+        or len(rules_by_id) != len(keyed_rules)
+        or len(rows) != len(rules_by_id)
+        or tuple(row.binding_id for row in rows) != tuple(sorted(rules_by_id))
+        or any(
+            (rule := rules_by_id.get(row.binding_id)) is None
+            or row.source_path != rule.source_path
+            or row.entity_id_source_path != rule.entity_id_source_path
+            for row in rows
+        )
+    ):
+        raise ExecutionSourceAdmissionRefusal(
+            "execution_source_registered_sql_state_vector_selection_required"
+        )
 
 
 def _read_registry_bundle_payload(
@@ -1143,6 +1196,11 @@ def _admit_execution_source(
         store, basis.input_bindings_ref, read_session=read_session
     )
     require_resolved_input_binding_manifest_edge(bindings, binding_manifest)
+    _require_registered_sql_state_vector_execution_selection(
+        bindings,
+        store,
+        read_session=read_session,
+    )
     semantic_view = None
     # A measured state input has no SQL carrier or selected method tensors.
     # Reconstruct its complete resolved manifest (including retained rules)
@@ -3245,6 +3303,11 @@ def _resolve_state_snapshot(
     """Load and validate the bound snapshot referenced by `request`."""
     bindings_ref = FoundryInputBindingsRef.model_validate(request.input_bindings_ref.model_dump())
     bindings = load_input_bindings(store, bindings_ref)
+    _require_registered_sql_state_vector_execution_selection(
+        bindings,
+        store,
+        read_session=None,
+    )
     if bindings.resolved_binding_manifest_ref is not None and not request.return_selected_profile:
         raise ValueError("foundry_input_bindings_semantic_selected_execution_required")
     if (

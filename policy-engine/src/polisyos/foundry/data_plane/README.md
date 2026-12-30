@@ -46,20 +46,24 @@ for capture and [execution API](../execute/api.py) for result modes.
 
 ## Registered SQL semantic input composition
 
-Foundry input-bindings payload schema 1.3 composes the selected registered SQL
-admission with the existing resolved semantic-input manifest. The bounded route
-requires the exact same selected snapshot, a one-step invocation, a schema 1.0
-manifest with measurements and no derivations, and only `initial_state` ports
-carried by `state_path`. Foundry reopens the selected SQL occurrence and source
-edges while reconciling the bound state; it does not infer a method-input or
-temporal transport. SQL method-inputs and step-qualified inputs remain on
-their separate Foundry input-binding schema versions 1.4 and 1.5, respectively.
+Foundry input-bindings schema 1.3 couples a registered SQL admission to a
+selected manifest. Both SQL profiles require the same snapshot, one step and
+`initial_state` ports on `state_path`.
 
-This composition preserves candidate-only meaning: it does not establish SQL
-currentness, external source rights or publication authority. Existing
-FoundryInputBindings payload versions remain readable under their own schemas;
-the combined SQL-and-manifest path emits version 1.3 without rewriting prior
-artifacts.
+* Manifest 1.0 reopens each selected scalar SQL occurrence and its evidence.
+* Manifest 5.0 names the key and value columns for physical agent state.
+  Select it with `registered_sql_state_vectors` in the candidate workflow
+  parameters. Its `ports` map links model ports to predecessor rules. Each
+  rule names the same `entity_id_source_path`. The reader checks every
+  selected column against the complete model obligation set, orders rows by
+  unique integer ID and reconciles the materialized state with the selected
+  model axis. Equal means, row counts or row positions cannot establish that
+  alignment. Matching the snapshot to the declared axis does not establish
+  population coverage.
+
+Neither path establishes current permission, external source rights or
+publication authority. Existing bindings retain their schema and bytes.
+Separate profiles 1.4 and 1.5 carry method inputs and step-qualified inputs.
 
 The bounded execution-source reader supports this same initial-state SQL 1.3
 replay through its existing aggregate transfer budget. Its read-only view

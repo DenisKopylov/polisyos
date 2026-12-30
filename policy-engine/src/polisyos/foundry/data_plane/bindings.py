@@ -2396,6 +2396,8 @@ def prepare_json_input_binding_values(
     effective_rules = _prepare_rules(
         rules=rules, slot_registry=registry.slot_registry, payload=payload
     )
+    if any(rule.entity_id_source_path is not None for rule in effective_rules):
+        raise ValueError("registered_sql_state_vector_admission_required")
     _validate_rules(effective_rules, registry.slot_registry)
     base_state = _build_payload_base_state(
         payload=payload, rules=effective_rules, slot_registry=registry.slot_registry
@@ -2445,6 +2447,10 @@ def prepare_input_bindings(
             rules=rules,
             registered_sql_admission_ref=registered_sql_admission_ref,
         )
+    if registered_sql_admission_ref is None and any(
+        rule.entity_id_source_path is not None for rule in rules or ()
+    ):
+        raise ValueError("registered_sql_state_vector_admission_required")
     snapshot = _load_data_snapshot(store, data_snapshot_ref)
     if _snapshot_requires_resolved_input_manifest(snapshot):
         raise ValueError("foundry_input_bindings_semantic_manifest_required")
@@ -2627,6 +2633,21 @@ def build_input_bindings(
         )
 
     bindings_notes = list(notes or [])
+    if (
+        registered_sql_admission_ref is not None
+        and resolved_binding_manifest_ref is not None
+        and load_resolved_input_binding_manifest(
+            store, resolved_binding_manifest_ref
+        ).schema_version
+        == "5.0"
+    ):
+        bindings_notes.extend(
+            (
+                "registered_sql_state_vector_candidate_only",
+                "registered_sql_source_column_units_unverified",
+                "registered_sql_population_coverage_unverified",
+            )
+        )
     if snapshot.data_ref.kind == "foundry.state_snapshot":
         bindings_notes.append("compatibility:data_snapshot_contains_foundry_state_snapshot")
     bindings_notes.extend(_snapshot_binding_notes(snapshot))
@@ -3128,28 +3149,36 @@ def _prepare_semantic_input_bindings(
     )
 
     manifest = load_resolved_input_binding_manifest(store, resolved_binding_manifest_ref)
+    has_keyed_sql_rules = any(rule.entity_id_source_path is not None for rule in rules or ())
+    if has_keyed_sql_rules and (
+        manifest.schema_version != "5.0" or registered_sql_admission_ref is None
+    ):
+        raise ValueError("registered_sql_state_vector_admission_required")
+    if manifest.schema_version == "5.0" and registered_sql_admission_ref is None:
+        raise ValueError("foundry_input_bindings_semantic_sql_profile_not_established")
     selected_set, members = load_model_input_obligation_set(
         store, manifest.model_input_obligation_set_ref
     )
     invocation = selected_set.invocation
+    sql_snapshot: DataSnapshot | None = None
     if registered_sql_admission_ref is not None:
-        if (
-            manifest.schema_version != "1.0"
-            or not manifest.measurements
-            or manifest.derivations
-            or len(invocation.steps) != 1
-            or semantic_horizon_step is not None
-        ):
+        sql_vector_profile = manifest.schema_version == "5.0"
+        if len(invocation.steps) != 1 or semantic_horizon_step is not None:
+            raise ValueError("foundry_input_bindings_semantic_sql_profile_not_established")
+        if sql_vector_profile:
+            if not manifest.sql_state_vectors:
+                raise ValueError("foundry_input_bindings_semantic_sql_profile_not_established")
+        elif manifest.schema_version != "1.0" or not manifest.measurements or manifest.derivations:
             raise ValueError("foundry_input_bindings_semantic_sql_profile_not_established")
         if any(
             member.port.purpose != "initial_state" or member.port.carrier != "state_path"
             for member in members
         ):
             raise ValueError("foundry_input_bindings_semantic_sql_profile_not_established")
-        snapshot = _load_data_snapshot(store, data_snapshot_ref)
+        sql_snapshot = _load_data_snapshot(store, data_snapshot_ref)
         _verify_registered_sql_transport(
             store,
-            snapshot=snapshot,
+            snapshot=sql_snapshot,
             snapshot_ref=data_snapshot_ref,
             admission_ref=registered_sql_admission_ref,
         )
@@ -3186,6 +3215,28 @@ def _prepare_semantic_input_bindings(
             effective_step=effective_step,
             semantic_horizon_step=semantic_horizon_step,
         )
+    if manifest.schema_version == "5.0":
+        if sql_snapshot is None:
+            raise ValueError("foundry_input_bindings_semantic_sql_profile_not_established")
+        registry = load_registry_bundle_content(store, registry_bundle_ref)
+        payload = _load_binding_payload(store, sql_snapshot)
+        return _prepare_registered_sql_state_vector_bindings(
+            store,
+            manifest=manifest,
+            manifest_ref=resolved_binding_manifest_ref,
+            selected_set=selected_set,
+            obligations=members,
+            snapshot=sql_snapshot,
+            registry=registry,
+            payload=payload,
+            data_snapshot_ref=data_snapshot_ref,
+            registry_bundle_ref=registry_bundle_ref,
+            rules=rules,
+            registered_sql_admission_ref=registered_sql_admission_ref,
+            expected_invocation=invocation,
+            execute_request=execute_request,
+            effective_step=effective_step,
+        )
     return _prepare_semantic_input_binding_facts(
         store,
         data_snapshot_ref=data_snapshot_ref,
@@ -3198,6 +3249,185 @@ def _prepare_semantic_input_bindings(
         semantic_horizon_step=semantic_horizon_step,
         expected_invocation=expected_invocation,
     )
+
+
+def _prepare_registered_sql_state_vector_bindings(
+    store: _VerifiableCoreJSONArtifactProfileReader,
+    *,
+    manifest: ResolvedInputBindingManifest,
+    manifest_ref: ResolvedInputBindingManifestRef,
+    selected_set: ModelInputObligationSet,
+    obligations: tuple[ModelInputObligation, ...],
+    snapshot: DataSnapshot,
+    registry: RegistryBundleContent,
+    payload: Any,
+    data_snapshot_ref: ArtifactRef,
+    registry_bundle_ref: ArtifactRef,
+    rules: list[FoundryInputBindingRule] | None,
+    registered_sql_admission_ref: ArtifactRef | None,
+    expected_invocation: ProgramGraphInputInvocation,
+    execute_request: ExecuteRequest | None,
+    effective_step: int | None,
+) -> InputBindingsPreparation:
+    """Recompute key-aligned SQL vectors against selected model obligations."""
+    from polisyos.core.contracts.entity_axis import SelectedEntityAxis
+    from polisyos.foundry.data_plane.sql_state_vectors import (
+        align_registered_sql_state_vector_rows,
+        verify_registered_sql_state_vector_axis,
+    )
+
+    if manifest.schema_version != "5.0" or registered_sql_admission_ref is None:
+        raise ValueError("foundry_input_bindings_semantic_sql_profile_not_established")
+    if any(
+        ref.manifest_profile_sha256 is None
+        for ref in (
+            manifest_ref,
+            data_snapshot_ref,
+            registry_bundle_ref,
+            registered_sql_admission_ref,
+        )
+    ):
+        raise ValueError("foundry_input_bindings_semantic_profile_required")
+    if artifact_ref_identity_key(manifest.data_snapshot_ref) != artifact_ref_identity_key(
+        data_snapshot_ref
+    ):
+        raise ValueError("foundry_input_bindings_semantic_snapshot_mismatch")
+
+    invocation = selected_set.invocation
+    if (
+        invocation != expected_invocation
+        or len(invocation.steps) != 1
+        or artifact_ref_identity_key(invocation.registry_bundle_ref)
+        != artifact_ref_identity_key(registry_bundle_ref)
+    ):
+        raise ValueError("foundry_input_bindings_semantic_invocation_mismatch")
+    manifest.require_lineage(store.get_manifest(manifest_ref))
+    if effective_step not in (None, 0):
+        raise ValueError("registered_sql_state_vector_effective_step_not_established")
+    if execute_request is not None:
+        for expected, actual in (
+            (invocation.exec_plan_ref, execute_request.exec_plan_ref),
+            (invocation.registry_bundle_ref, execute_request.registry_bundle_ref),
+            (
+                invocation.parameter_override_bundle_ref,
+                execute_request.parameter_override_bundle_ref,
+            ),
+        ):
+            if (None if expected is None else artifact_ref_identity_key(expected)) != (
+                None if actual is None else artifact_ref_identity_key(actual)
+            ):
+                raise ValueError("foundry_input_bindings_semantic_execution_mismatch")
+    effective_rules = _prepare_rules(
+        rules=rules,
+        slot_registry=registry.slot_registry,
+        payload=payload,
+        explicit_only=True,
+    )
+    predecessor = load_input_bindings(store, invocation.input_bindings_ref)
+    if (
+        predecessor.schema_version != "1.1"
+        or predecessor.registered_sql_admission_ref is None
+        or artifact_ref_identity_key(predecessor.registered_sql_admission_ref)
+        != artifact_ref_identity_key(registered_sql_admission_ref)
+        or artifact_ref_identity_key(predecessor.data_snapshot_ref)
+        != artifact_ref_identity_key(data_snapshot_ref)
+        or predecessor.selected_method_inputs is not None
+        or predecessor.selected_method_input_steps is not None
+        or predecessor.rules != effective_rules
+        or rules is None
+        or predecessor.resolved_binding_manifest_ref is not None
+    ):
+        raise ValueError("registered_sql_state_vector_predecessor_not_established")
+
+    rows = manifest.sql_state_vectors
+    if (
+        not rows
+        or len(rows) != len(obligations)
+        or len(rows) != len(effective_rules)
+        or tuple(row.binding_id for row in rows) != tuple(sorted(row.binding_id for row in rows))
+    ):
+        raise ValueError("registered_sql_state_vector_inventory_mismatch")
+    members_by_ref = {
+        artifact_ref_identity_key(ref): member
+        for ref, member in zip(selected_set.obligation_refs, obligations, strict=True)
+    }
+    if len(members_by_ref) != len(obligations):
+        raise ValueError("registered_sql_state_vector_obligation_inventory_mismatch")
+    rules_by_id = {rule.binding_id: rule for rule in effective_rules}
+    if len(rules_by_id) != len(effective_rules):
+        raise ValueError("registered_sql_state_vector_binding_id_duplicate")
+
+    members_by_binding: dict[str, ModelInputObligation] = {}
+    axis_refs: dict[str, ArtifactRef] = {}
+    for row in rows:
+        member = members_by_ref.get(artifact_ref_identity_key(row.model_input_obligation_ref))
+        rule = rules_by_id.get(row.binding_id)
+        if member is None or rule is None:
+            raise ValueError("registered_sql_state_vector_selection_not_in_preflight")
+        port = member.port
+        slot = registry.slot_registry.slots.get(port.slot_id)
+        if (
+            row.port_id != port.port_id
+            or rule.target_slot_id != port.slot_id
+            or row.source_path != rule.source_path
+            or row.entity_id_source_path != rule.entity_id_source_path
+            or port.purpose != "initial_state"
+            or port.carrier != "state_path"
+            or port.state_path is None
+            or port.entity_axis_ref is None
+            or port.entity_axis_ref.manifest_profile_sha256 is None
+            or port.physical_encoding is None
+            or len(port.physical_encoding.shape) != 1
+            or slot is None
+            or slot.scope != SlotScope.PER_AGENT
+            or slot.state_path != port.state_path
+            or rule.entity_id_source_path is None
+            or not rule.required
+            or rule.default_value is not None
+            or rule.transforms
+        ):
+            raise ValueError("registered_sql_state_vector_port_binding_mismatch")
+        members_by_binding[row.binding_id] = member
+        axis_refs[row.binding_id] = port.entity_axis_ref
+
+    aligned = align_registered_sql_state_vector_rows(payload, effective_rules)
+    distinct_axis_refs = {artifact_ref_identity_key(ref) for ref in axis_refs.values()}
+    if len(distinct_axis_refs) != 1:
+        raise ValueError("registered_sql_state_vector_axis_reference_mismatch")
+    shared_axis_ref = axis_refs[rows[0].binding_id]
+    shared_axis = validate_core_model_json_artifact(SelectedEntityAxis, store, shared_axis_ref)
+    verify_registered_sql_state_vector_axis(
+        aligned,
+        ports={binding_id: member.port for binding_id, member in members_by_binding.items()},
+        axis=shared_axis,
+        axis_ref=shared_axis_ref,
+    )
+    preparation = _prepare_input_binding_values(
+        store,
+        snapshot=snapshot,
+        slot_registry=registry.slot_registry,
+        binding_payload=payload,
+        rules=effective_rules,
+        registry_bundle_ref=registry_bundle_ref,
+    )
+    if np.asarray(preparation.materialized_state.agents.agent_id).tolist() != list(
+        aligned.agent_ids
+    ):
+        raise ValueError("registered_sql_state_vector_materialized_identity_mismatch")
+    replayed, _ = _recompute_registered_sql_state(
+        store,
+        snapshot=snapshot,
+        payload=payload,
+        slot_registry=registry.slot_registry,
+        rules=effective_rules,
+    )
+    from polisyos.foundry.execute._internal.snapshots import _flatten_state
+
+    expected = BytesIO()
+    np.savez(expected, **dict(_flatten_state(preparation.materialized_state)))
+    if replayed != expected.getvalue():
+        raise ValueError("registered_sql_state_vector_materialization_replay_mismatch")
+    return preparation
 
 
 def _prepare_semantic_input_binding_facts(
@@ -4271,6 +4501,7 @@ if TYPE_CHECKING:
         TransformFamilyRegistry,
         _CertifiedDerivationReader,
     )
+    from polisyos.core.registry.loader import RegistryBundleContent
 
 
 @dataclass(frozen=True)
@@ -7244,6 +7475,23 @@ def _prepare_rules(
     return sorted(auto, key=lambda item: item.binding_id)
 
 
+def _align_registered_sql_state_vectors(
+    payload: Any,
+    rules: list[FoundryInputBindingRule],
+) -> Any | None:
+    """Resolve one explicit SQL row-key profile for every vector rule."""
+    keyed = [rule for rule in rules if rule.entity_id_source_path is not None]
+    if not keyed:
+        return None
+    if len(keyed) != len(rules):
+        raise ValueError("registered_sql_state_vector_mixed_rules_not_established")
+    from polisyos.foundry.data_plane.sql_state_vectors import (
+        align_registered_sql_state_vector_rows,
+    )
+
+    return align_registered_sql_state_vector_rows(payload, rules)
+
+
 def _recompute_registered_sql_state(
     store: CoreJSONArtifactStore,
     *,
@@ -7270,16 +7518,24 @@ def _recompute_registered_sql_state(
     ):
         raise ValueError("registered_sql_binding_replay_profile_not_established")
     _validate_rules(rules, slot_registry)
+    aligned = _align_registered_sql_state_vectors(payload, rules)
     if any(
         _resolve_source_path(payload, rule.source_path, missing=_MISSING) is _MISSING
         for rule in rules
     ):
         raise ValueError("registered_sql_binding_source_read_not_established")
     replayed_base = _build_base_state(
-        store=store, snapshot=snapshot, payload=payload, slot_registry=slot_registry, rules=rules
+        store=store,
+        snapshot=snapshot,
+        payload=payload,
+        slot_registry=slot_registry,
+        rules=rules,
     )
     state, applied, errors, warnings = _materialize_state(
-        base_state=replayed_base, rules=rules, slot_registry=slot_registry, payload=payload
+        base_state=replayed_base,
+        rules=rules,
+        slot_registry=slot_registry,
+        payload=payload,
     )
     if errors or warnings or applied != tuple(rule.binding_id for rule in rules):
         raise ValueError("registered_sql_binding_rule_replay_not_established")
@@ -7457,6 +7713,8 @@ def _build_payload_base_state(
 ) -> GlobalState:
     """Shared empty-state layout derived from actual complete binding inputs."""
 
+    aligned = _align_registered_sql_state_vectors(payload, rules)
+    payload = payload if aligned is None else list(aligned.ordered_payload)
     agent_ids = _payload_agent_ids(payload)
     n_agents, n_firms, n_cells, n_household_cells = _infer_entity_sizes(
         payload=payload,
@@ -7571,6 +7829,7 @@ def _materialize_state(
     applied: list[str] = []
     errors: list[str] = []
     warnings: list[str] = []
+    aligned = _align_registered_sql_state_vectors(payload, rules)
 
     for rule in sorted(rules, key=lambda item: item.binding_id):
         slot = slot_registry.slots.get(rule.target_slot_id)
@@ -7581,7 +7840,13 @@ def _materialize_state(
             errors.append(f"{rule.binding_id}: slot '{slot.slot_id}' has no state_path")
             continue
 
-        value = _resolve_source_path(payload, rule.source_path, missing=_MISSING)
+        value = (
+            _MISSING
+            if aligned is None
+            else aligned.values_by_binding_id.get(rule.binding_id, _MISSING)
+        )
+        if aligned is None:
+            value = _resolve_source_path(payload, rule.source_path, missing=_MISSING)
         if value is _MISSING:
             if selected_tensor_policies is not None:
                 errors.append(f"{rule.binding_id}: semantic_binding_source_missing")

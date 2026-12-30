@@ -124,7 +124,11 @@ describe("AuthoredText", () => {
         }),
       ).toBeInTheDocument();
       expect(screen.getByText(text)).toBeInTheDocument();
-      expect(Boolean(glyph && screen.queryByText(glyph))).toBe(Boolean(glyph));
+      const renderedGlyph = glyph ? screen.queryByText(glyph) : null;
+      expect(Boolean(renderedGlyph)).toBe(Boolean(glyph));
+      expect(renderedGlyph?.getAttribute("data-a11y-contrast-decoration")).toBe(
+        glyph ? "authorship-glyph" : undefined,
+      );
     },
   );
 

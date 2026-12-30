@@ -3,6 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { queryKeys } from "@/api/queryKeys";
+import en from "@/shared/i18n/locales/en.json";
 import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
 import { renderWithProviders } from "@/test/render";
 
@@ -15,6 +16,7 @@ import { DashboardToolbar } from "./DashboardToolbar";
 import { DashboardWidgetGrid } from "./DashboardWidgetGrid";
 
 const scope = { tenantId: "layout-tenant", userId: "layout-tester" };
+const actionQueueTitle = en.pages.dashboard.actionQueueTitle;
 const ANONYMOUS_KEY = "polisyos.runtime.dashboard-layout";
 const STORAGE_KEY = `${ANONYMOUS_KEY}:${scope.tenantId}:${scope.userId}`;
 const panels = {
@@ -81,7 +83,7 @@ describe("DashboardWidgetGrid keyboard layout", () => {
     await user.tab();
     await user.tab();
     const first = within(grid).getByRole("button", {
-      name: "Drag to reorder Action queue",
+      name: `Drag to reorder ${actionQueueTitle}`,
     });
     expect(first).toHaveFocus();
     await user.keyboard("[Space]");
@@ -101,7 +103,9 @@ describe("DashboardWidgetGrid keyboard layout", () => {
     await user.type(screen.getByPlaceholderText("View name"), "Keyboard order");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await user.click(
-      screen.getByRole("button", { name: "Hide Action queue widget" }),
+      screen.getByRole("button", {
+        name: `Hide ${actionQueueTitle} widget`,
+      }),
     );
     expect(screen.queryByText("Queue body")).not.toBeInTheDocument();
 
@@ -135,10 +139,10 @@ describe("DashboardWidgetGrid keyboard layout", () => {
       .widgets.filter(({ visible }) => visible)
       .map(({ id }) => id);
     const moveEarlier = within(grid).getByRole("button", {
-      name: "Move Action queue earlier",
+      name: `Move ${actionQueueTitle} earlier`,
     });
     const moveLater = within(grid).getByRole("button", {
-      name: "Move Action queue later",
+      name: `Move ${actionQueueTitle} later`,
     });
 
     expect(moveEarlier).toHaveAttribute("aria-disabled", "true");
@@ -179,12 +183,12 @@ describe("DashboardWidgetGrid keyboard layout", () => {
     ).toEqual(expectedMovedIds);
     await waitFor(() =>
       expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent(
-        "Action queue moved later to position 2",
+        `${actionQueueTitle} moved later to position 2`,
       ),
     );
 
     const movedEarlier = within(grid).getByRole("button", {
-      name: "Move Action queue earlier",
+      name: `Move ${actionQueueTitle} earlier`,
     });
     movedEarlier.focus();
     await user.tab();
@@ -195,7 +199,7 @@ describe("DashboardWidgetGrid keyboard layout", () => {
     expect(movedEarlier).toHaveAttribute("aria-disabled", "true");
     await waitFor(() =>
       expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent(
-        "Action queue moved earlier to position 1",
+        `${actionQueueTitle} moved earlier to position 1`,
       ),
     );
 

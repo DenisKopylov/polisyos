@@ -4,6 +4,7 @@ import {
   applyRuntimeApiScenario,
   installDashboardTestState,
   readFixtureMetadata,
+  selectExactModelRecipient,
   waitForDashboardSurface,
 } from "../helpers/runtime-dashboard";
 
@@ -209,6 +210,7 @@ test.describe("runtime-dashboard honest diagnostics operator UX", () => {
     await page
       .getByPlaceholder("Ask a policy question...")
       .fill("Explain the first serious run blocker for operators.");
+    await selectExactModelRecipient(page, "gpt5_mini_gateway");
     await page.getByRole("button", { name: "Analyze" }).click();
 
     const controlDiagnostic = page.getByRole("region", {

@@ -136,6 +136,7 @@ export function AuthoredText<T extends ElementType = "p">({
               "mr-2 inline-flex align-baseline font-mono text-sm",
               entry.toneClassName,
             )}
+            data-a11y-contrast-decoration="authorship-glyph"
           >
             {entry.glyph}
           </span>

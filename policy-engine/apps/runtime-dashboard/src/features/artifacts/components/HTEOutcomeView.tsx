@@ -141,8 +141,9 @@ export default function HTEOutcomeView({ outcome }: HTEOutcomeViewProps) {
               {t("pages.artifacts.hteOutcome.legacyBounds")}
             </p>
             <p>
-              {legacyQuantity(outcome.ate_ci_lower)} –{" "}
-              {legacyQuantity(outcome.ate_ci_upper)}
+              {outcome.ate_ci_lower === null || outcome.ate_ci_upper === null
+                ? t("pages.artifacts.hteOutcome.notEstablished")
+                : `${legacyQuantity(outcome.ate_ci_lower)} – ${legacyQuantity(outcome.ate_ci_upper)}`}
             </p>
           </div>
           <p data-testid="hte-legacy-limitations">

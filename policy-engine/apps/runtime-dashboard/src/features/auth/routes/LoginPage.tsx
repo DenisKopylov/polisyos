@@ -10,7 +10,8 @@ import { Button, Card } from "@polisyos/atlas-ui";
 export default function LoginPage() {
   const { t } = useI18n();
   const [searchParams] = useSearchParams();
-  const { next: nextPath } = parseLoginSearchParams(searchParams);
+  const { next: nextPath, reason: recoveryReason } =
+    parseLoginSearchParams(searchParams);
   const loginTarget = useMemo(
     () => buildLoginNavigationTarget(nextPath),
     [nextPath],
@@ -26,9 +27,23 @@ export default function LoginPage() {
         <div>
           <p className="eyebrow">{t("pages.login.eyebrow")}</p>
           <h1 className="mt-2 text-3xl font-semibold">
-            {t("pages.login.title")}
+            {t(
+              recoveryReason
+                ? "pages.login.sessionRecoveryTitle"
+                : "pages.login.title",
+            )}
           </h1>
-          <p className="text-muted mt-3 text-sm">{t("pages.login.body")}</p>
+          <p
+            className="text-muted mt-3 text-sm"
+            role={recoveryReason ? "status" : undefined}
+            data-testid={recoveryReason ? "login-session-recovery" : undefined}
+          >
+            {t(
+              recoveryReason
+                ? "pages.login.sessionRecoveryBody"
+                : "pages.login.body",
+            )}
+          </p>
         </div>
         <div className="bg-surface/70 border-line text-muted rounded-2xl border p-4 text-sm">
           {t("pages.login.nextRoute", { next: nextPath })}

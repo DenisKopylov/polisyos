@@ -22,8 +22,8 @@ anchors, not test-run receipts.
 ## 1. Principles
 
 1. **Ten radicals, no more.** The alphabet is closed. Additions require an ADR
-   that retires an existing radical; the domain vocabulary is 18 terms (see
-   `glyph-vocabulary.ts`), so each radical typically carries 1–2 terms.
+   that retires an existing radical; the domain vocabulary is 29 terms (see
+   `glyph-vocabulary.ts`), with each radical carrying 2–3 terms.
 2. **Monoline geometry.** All glyphs are drawn on a 5×5 unit grid, stroke
    `1.25u–1.5u`, `stroke-linecap="round"`, `stroke-linejoin="round"`. Fills are
    `none`, except single positional dots where the radical demands one.

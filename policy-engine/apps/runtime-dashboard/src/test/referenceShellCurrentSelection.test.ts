@@ -66,9 +66,54 @@ function loadManifest(artifactId: string) {
 
 function runs(runId: string) {
   return {
-    runs: [{ run_id: runId, source_kind: "core", status: "completed" }],
-    page: { count: 1 },
+    meta: { request_id: "request-runs" },
+    runs: [
+      {
+        run_id: runId,
+        source_kind: "core_run",
+        status: "completed",
+        decision_review_required: false,
+        has_trace: false,
+        has_workflow_report: false,
+        root_artifact_count: 0,
+        run_terminality: "terminal",
+        tenant_id: "tenant-a",
+        cell_id: "cell-a",
+      },
+    ],
+    page: { count: 1, cursor: null, limit: 50, total: 1 },
   };
+}
+
+function identity() {
+  return {
+    display_name: "Fixture reader",
+    meta: { request_id: "request-identity" },
+    mfa_verified: false,
+    principal_type: "user",
+    tenant_id: "tenant-a",
+    user_id: "user-a",
+    cell_id: "cell-a",
+  };
+}
+
+function takeRunListRequests(
+  { take }: Pick<Awaited<ReturnType<typeof mountShell>>, "take">,
+  origin: string,
+) {
+  return {
+    list: take(origin, "/api/v1/runs"),
+    identity: take(origin, "/api/v1/auth/me"),
+  };
+}
+
+async function answerRunList(
+  answer: Awaited<ReturnType<typeof mountShell>>["answer"],
+  requests: ReturnType<typeof takeRunListRequests>,
+  runId: string,
+) {
+  await answer(requests.list, runs(runId));
+  await answer(requests.identity, identity());
 }
 
 function timeline(label: string) {
@@ -124,12 +169,13 @@ async function populateViews(
   runId: string,
 ) {
   submit("#runs-form");
+  const listRequests = takeRunListRequests({ take }, origin);
   loadTimeline(runId);
   loadDebug(runId);
   loadManifest(runId);
   const id = encodeURIComponent(runId);
   const runPath = "/api/v1/runs/" + id;
-  await answer(take(origin, "/api/v1/runs"), runs(runId));
+  await answerRunList(answer, listRequests, runId);
   await answer(take(origin, runPath + "/timeline"), timeline(runId));
   await answer(take(origin, runPath + "/nodes"), { nodes: [{ alias: runId }] });
   await answer(take(origin, "/api/v1/debug/runs/" + id + "/nodes/source"), {
@@ -163,6 +209,7 @@ test("a late success or failure cannot replace results from the connected Runtim
   const { take, answer } = shell;
   connect(originA);
   submit("#runs-form");
+  const pendingList = takeRunListRequests({ take }, originA);
   loadTimeline("pending-a");
   await answer(
     take(originA, "/api/v1/runs/pending-a/timeline"),
@@ -174,7 +221,7 @@ test("a late success or failure cannot replace results from the connected Runtim
   connect(originB);
   await populateViews(shell, originB, "selected-b");
 
-  await answer(take(originA, "/api/v1/runs"), runs("late-a"));
+  await answerRunList(answer, pendingList, "late-a");
   await answer(take(originA, "/api/v1/runs/pending-a/nodes"), {
     nodes: [{ alias: "late-a" }],
   });
@@ -194,21 +241,25 @@ test("a late success or failure cannot replace results from the connected Runtim
     expect(element(selector)).toHaveTextContent("selected-b");
     expect(element(selector)).not.toHaveTextContent("late-a");
   }
-  expect(element("#runs-state")).toHaveTextContent("Loaded 1 runs.");
+  expect(element("#runs-state")).toHaveTextContent(
+    "Loaded 1 of 1 matching runs.",
+  );
 });
 
 test("the latest request and run-row selection retire earlier work on the same connection", async () => {
   const { pending, take, answer } = await mountShell();
   connect(originB);
   submit("#runs-form");
-  const oldList = take(originB, "/api/v1/runs");
+  const oldList = takeRunListRequests({ take }, originB);
   setValue("#runs-status", "completed");
   submit("#runs-form");
-  const selectedList = take(originB, "/api/v1/runs");
-  expect(selectedList.url.searchParams.get("status")).toBe("completed");
-  await answer(selectedList, runs("selected-run"));
-  await answer(oldList, { message: "old failure" }, 503);
-  expect(element("#runs-state")).toHaveTextContent("Loaded 1 runs.");
+  const selectedList = takeRunListRequests({ take }, originB);
+  expect(selectedList.list.url.searchParams.get("status")).toBe("completed");
+  await answerRunList(answer, selectedList, "selected-run");
+  await answerRunList(answer, oldList, "late-old-run");
+  expect(element("#runs-state")).toHaveTextContent(
+    "Loaded 1 of 1 matching runs.",
+  );
 
   loadTimeline("previous-run");
   loadDebug("previous-run");
@@ -235,7 +286,7 @@ test("the real run renderer keeps quoted IDs and presents aliases and events as 
   const runId = 'run "north"';
   const label = "Regional <em>sample</em>";
   submit("#runs-form");
-  await answer(take(originB, "/api/v1/runs"), runs(runId));
+  await answerRunList(answer, takeRunListRequests({ take }, originB), runId);
   const row = element("#runs-table tr");
   expect(row.dataset.runId).toBe(runId);
   expect(row.querySelector(".status-completed")).toHaveTextContent("completed");

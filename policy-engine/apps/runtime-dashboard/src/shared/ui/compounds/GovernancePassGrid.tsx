@@ -64,14 +64,17 @@ export function GovernancePassGrid({
       </p>
 
       <TooltipProvider delayDuration={200}>
-        <div className="grid grid-cols-5 gap-2 sm:grid-cols-10">
+        <div
+          className="flex flex-wrap gap-2"
+          data-testid="governance-pass-grid-controls"
+        >
           {presentations.map(({ pass, ownerStatus }) => {
             return (
               <Tooltip key={pass.id}>
                 <TooltipTrigger asChild>
                   <button
                     type="button"
-                    className="border-line bg-surface/70 focus-visible:ring-ring flex aspect-square items-center justify-center rounded-xl border transition-transform hover:scale-110 focus-visible:ring-2"
+                    className="border-line bg-surface/70 focus-visible:ring-ring flex size-6 shrink-0 items-center justify-center rounded-xl border transition-transform hover:scale-110 focus-visible:ring-2"
                     aria-label={`${pass.label}: ${ownerStatus}`}
                     data-authority-presentation="opaque"
                     data-owner-status={pass.status ?? undefined}

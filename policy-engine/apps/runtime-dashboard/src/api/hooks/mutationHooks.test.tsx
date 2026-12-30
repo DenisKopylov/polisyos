@@ -377,7 +377,7 @@ describe("mutation hooks", () => {
     { ...recoveryScope, userId: "another-user" },
     { ...recoveryScope, controlActorRef: `sha256:${"b".repeat(64)}` },
   ])(
-    "refuses a caller scope inconsistent with the verified NL actor",
+    "refuses a caller scope inconsistent with the verified NL actor (%j)",
     async (scope) => {
       const post = vi.spyOn(runtimeApiClient, "POST");
       const { wrapper } = createQueryHookHarness();

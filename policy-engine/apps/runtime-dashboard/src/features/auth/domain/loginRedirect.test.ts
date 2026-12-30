@@ -13,6 +13,21 @@ describe("buildLoginNavigationTarget", () => {
     });
   });
 
+  it("carries the cause of a runtime session redirect to the login screen", () => {
+    expect(
+      buildLoginNavigationTarget(
+        "/compose",
+        "/login",
+        "/login",
+        "runtime_unauthorized",
+      ),
+    ).toEqual({
+      href: "/login?next=%2Fcompose&reason=runtime_unauthorized",
+      mode: "spa",
+      usesDedicatedLogin: false,
+    });
+  });
+
   it("uses full-page navigation for relative server-owned auth endpoints", () => {
     expect(
       buildLoginNavigationTarget("/runs", "/auth/login", "/login"),

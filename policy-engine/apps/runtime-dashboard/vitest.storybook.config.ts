@@ -43,7 +43,14 @@ export default defineConfig({
     name: "storybook",
     globals: true,
     css: true,
-    exclude: ["e2e/**", "node_modules/**", "dist/**", "../../_build/**"],
+    exclude: [
+      "e2e/**",
+      "node_modules/**",
+      "dist/**",
+      "../../_build/**",
+      "scripts/check-architecture.test.mjs",
+      "scripts/generate-human-decision.test.mjs",
+    ],
     setupFiles: ["./.storybook/vitest.setup.ts"],
     browser: {
       enabled: true,

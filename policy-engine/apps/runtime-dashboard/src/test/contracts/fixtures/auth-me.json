@@ -7,6 +7,8 @@
   "user_id": "fixture-analyst",
   "display_name": "Fixture Analyst",
   "tenant_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+  "auth_session_revision": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+  "control_actor_ref": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
   "principal_type": "user",
   "cell_id": "cell-a",
   "roles": ["analyst"],

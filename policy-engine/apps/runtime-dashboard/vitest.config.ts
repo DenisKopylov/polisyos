@@ -34,6 +34,7 @@ export default defineConfig({
             "dist/**",
             "../../_build/**",
             "scripts/check-architecture.test.mjs",
+            "scripts/generate-human-decision.test.mjs",
             "src/test/a11y/**/*.spec.ts",
             "src/**/*.browser.test.{ts,tsx}",
           ],

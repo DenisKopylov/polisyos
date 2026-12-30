@@ -272,6 +272,20 @@ function CandidatePanel({
   const hasExactSelection = Boolean(artifact && profile);
   const visible = reading?.status === "candidate_unverified";
   const calculation = reading?.independent_calculation;
+  const candidateComparison = reading?.finite_comparison;
+  const comparison =
+    reading &&
+    candidateComparison &&
+    reading.status === "candidate_unverified" &&
+    candidateComparison.scope === "selected_finite_menu" &&
+    candidateComparison.basis_sha256 === reading.context_sha256 &&
+    reading.independent_calculation == null &&
+    reading.citations.some(
+      (citation) =>
+        citation.citation_id === candidateComparison.basis_citation_id,
+    )
+      ? candidateComparison
+      : null;
   const audit = reading?.audit;
   const canCancel = sendPending && confirmableRequest !== null;
 
@@ -588,6 +602,120 @@ function CandidatePanel({
                 {calculation.difference} {calculation.specification.unit}
               </p>
             </div>
+          )}
+          {comparison && (
+            <section
+              aria-label={t("clerk.contextCandidate.finiteComparison")}
+              className="border-border grid gap-3 rounded-md border p-3 text-sm"
+            >
+              <div>
+                <h4 className="font-semibold">
+                  {t("clerk.contextCandidate.finiteComparison")}
+                </h4>
+                <p className="text-muted-foreground">
+                  {t("clerk.contextCandidate.finiteComparisonLimit")}
+                </p>
+              </div>
+              <dl className="grid gap-2 sm:grid-cols-2">
+                <div>
+                  <dt className="text-muted-foreground">
+                    {t("clerk.contextCandidate.finiteMenu")}
+                  </dt>
+                  <dd>
+                    {comparison.case_id} · {comparison.case_edition}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">
+                    {t("clerk.contextCandidate.finiteBasis")}
+                  </dt>
+                  <dd>
+                    <code>{comparison.basis_citation_id}</code>
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">
+                    {t("clerk.contextCandidate.finiteBasisDigest")}
+                  </dt>
+                  <dd>
+                    <code className="break-all">{comparison.basis_sha256}</code>
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">
+                    {t("clerk.contextCandidate.finiteTarget")}
+                  </dt>
+                  <dd>
+                    {comparison.target} {comparison.outcome_unit}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">
+                    {t("clerk.contextCandidate.finiteDenominator")}
+                  </dt>
+                  <dd>
+                    {comparison.denominator} {comparison.outcome_unit}
+                  </dd>
+                </div>
+              </dl>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left">
+                  <thead>
+                    <tr>
+                      <th scope="col" className="pe-3 pb-1">
+                        {t("clerk.contextCandidate.finiteBudget")}
+                      </th>
+                      <th scope="col" className="pe-3 pb-1">
+                        {t("clerk.contextCandidate.finiteChoice")}
+                      </th>
+                      <th scope="col" className="pe-3 pb-1">
+                        {t("clerk.contextCandidate.finiteCost")}
+                      </th>
+                      <th scope="col" className="pe-3 pb-1">
+                        {t("clerk.contextCandidate.finiteReach")}
+                      </th>
+                      <th scope="col" className="pb-1">
+                        {t("clerk.contextCandidate.finiteShortfall")}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {comparison.rows.map((row) => (
+                      <tr
+                        key={row.budget_id}
+                        className="border-border border-t"
+                      >
+                        <th scope="row" className="py-2 pe-3 font-normal">
+                          <code>{row.budget_id}</code>
+                          <br />
+                          {row.budget} {comparison.cost_unit}
+                        </th>
+                        {row.choice ? (
+                          <>
+                            <td className="py-2 pe-3">
+                              <code>{row.choice.option_id}</code>
+                            </td>
+                            <td className="py-2 pe-3">
+                              {row.choice.cost} {comparison.cost_unit}
+                            </td>
+                            <td className="py-2 pe-3">
+                              {row.choice.reach} {comparison.outcome_unit}
+                            </td>
+                            <td className="py-2">
+                              {row.choice.shortfall} {comparison.outcome_unit}
+                            </td>
+                          </>
+                        ) : (
+                          <td className="py-2" colSpan={4}>
+                            {t("clerk.contextCandidate.finiteNoChoice")}
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
           )}
           {reading.omissions?.length ? (
             <div className="grid gap-1 text-sm">

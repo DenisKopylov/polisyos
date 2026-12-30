@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { useEffect } from "react";
 
+import { clearAuthSession, setAuthAccessToken } from "@/app/auth/authSession";
 import { useAuthz } from "@/app/authz/AuthzProvider";
 import {
   RuntimeApiProvider,
@@ -14,6 +15,9 @@ import * as loginNavigation from "@/features/auth";
 import { TEST_AUTH_ME_RESPONSE } from "@/test/fixtures/authMe";
 import { server } from "@/test/msw/server";
 import { renderWithProviders } from "@/test/render";
+
+beforeEach(() => setAuthAccessToken(null));
+afterEach(() => setAuthAccessToken(null));
 
 function RuntimeIncidentProbe({ onMount }: { onMount?: () => void }) {
   const { incident, dismissIncident } = useRuntimeApiIncident();
@@ -76,7 +80,7 @@ describe("RuntimeApiProvider", () => {
     );
   });
 
-  it("redirects unauthorized incidents to login with next path", async () => {
+  it("keeps a direct 401 reason distinct and clears a stale incident", async () => {
     renderWithProviders(
       <RuntimeApiProvider>
         <RuntimeIncidentProbe />
@@ -84,6 +88,22 @@ describe("RuntimeApiProvider", () => {
       {
         initialEntries: ["/runs?status=running"],
       },
+    );
+
+    act(() => {
+      emitRuntimeApiEvent({
+        code: "runtime_unavailable",
+        detail: "backend unavailable",
+        requestId: "req-before-401",
+        source: "runtime",
+        status: 503,
+        timestamp: Date.now(),
+      });
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("incident")).toHaveTextContent(
+        "503:runtime_unavailable",
+      ),
     );
 
     act(() => {
@@ -99,9 +119,47 @@ describe("RuntimeApiProvider", () => {
 
     await waitFor(() =>
       expect(screen.getByTestId("location")).toHaveTextContent(
-        "/login?next=%2Fruns%3Fstatus%3Drunning",
+        "/login?next=%2Fruns%3Fstatus%3Drunning&reason=runtime_unauthorized",
       ),
     );
+    expect(screen.getByTestId("incident")).toHaveTextContent("none");
+  });
+
+  it("redirects a failed auth refresh with its own reason and clears stale incidents", async () => {
+    renderWithProviders(
+      <RuntimeApiProvider>
+        <RuntimeIncidentProbe />
+      </RuntimeApiProvider>,
+      {
+        initialEntries: ["/runs?status=running"],
+      },
+    );
+    await screen.findByTestId("runtime-incident-auth-ready");
+
+    act(() => {
+      emitRuntimeApiEvent({
+        code: "runtime_unavailable",
+        detail: "backend unavailable",
+        requestId: "req-before-refresh-failure",
+        source: "runtime",
+        status: 503,
+        timestamp: Date.now(),
+      });
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("incident")).toHaveTextContent(
+        "503:runtime_unavailable",
+      ),
+    );
+
+    act(() => clearAuthSession("refresh_failed:401"));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("location")).toHaveTextContent(
+        "/login?next=%2Fruns%3Fstatus%3Drunning&reason=auth_refresh_failed",
+      ),
+    );
+    expect(screen.getByTestId("incident")).toHaveTextContent("none");
   });
 
   it("preserves the requested workspace while sign-in is already open", async () => {

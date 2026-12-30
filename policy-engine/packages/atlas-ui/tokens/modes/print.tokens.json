@@ -172,7 +172,7 @@
               },
               "linkHref": {
                 "selectors": {
-                  "selector01": "a[href]::after"
+                  "selector01": ":where(a[href]:not([href*=\"artifactRefKey\" i]))::after"
                 },
                 "declarations": {
                   "color": "var(--print-muted)",
@@ -191,13 +191,31 @@
               },
               "eligiblePaperLinkHref": {
                 "selectors": {
-                  "selector01": "[data-run-paper-document=\"true\"] a[data-paper-link-eligible=\"true\"][href]::after"
+                  "selector01": "[data-run-paper-document=\"true\"] a[data-paper-link-eligible=\"true\"][href]:not( [href*=\"artifactRefKey\" i], [href^=\"/public/decisions/\"] )::after"
                 },
                 "declarations": {
                   "color": "var(--print-muted)",
                   "content": "\" <\" attr(href) \">\"",
                   "font-size": "8pt",
                   "word-break": "break-all"
+                }
+              },
+              "avoidSplitDeckSlide": {
+                "selectors": {
+                  "selector01": ".atlas-deck-slide"
+                },
+                "declarations": {
+                  "break-inside": "avoid",
+                  "page-break-inside": "avoid"
+                }
+              },
+              "avoidLastDeckBreak": {
+                "selectors": {
+                  "selector01": ".atlas-deck-slide:last-child"
+                },
+                "declarations": {
+                  "break-after": "auto",
+                  "page-break-after": "auto"
                 }
               },
               "publicDecisionLinkHref": {
@@ -364,7 +382,7 @@
               },
               "linkHref": {
                 "selectors": {
-                  "selector1": "a[href]::after"
+                  "selector1": ":where(a[href]:not([href*=\"artifactRefKey\" i]))::after"
                 },
                 "declarations": {
                   "content": "\" (\" attr(href) \")\"",

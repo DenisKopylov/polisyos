@@ -28,7 +28,7 @@ const VOCAB_PATH = path.join(
   "glyph-vocabulary.ts",
 );
 
-function extractFromVocabulary(source) {
+export function extractFromVocabulary(source) {
   const namesMatch = source.match(
     /export const GLYPH_NAMES = \[\n([\s\S]*?)\n\] as const;/,
   );
@@ -61,31 +61,51 @@ function extractFromVocabulary(source) {
   return { names, entries };
 }
 
-function extractFromSpec(source) {
-  const tableMatch = source.match(
-    /## 3\. The ten radicals[\s\S]*?\| # \| Name \|[\s\S]*?\n([\s\S]*?)\n\n## 4/,
+export function extractFromSpec(source) {
+  const sectionMatch = source.match(
+    /^##\s+3\.\s+The ten radicals\s*$([\s\S]*?)(?=^##\s+4\.)/m,
   );
-  if (!tableMatch) {
+  if (!sectionMatch) {
+    throw new Error(`Unable to find the ten-radicals section in ${SPEC_PATH}.`);
+  }
+  const lines = sectionMatch[1]
+    .split("\n")
+    .filter((line) => line.trimStart().startsWith("|"));
+  const cellsFor = (line) =>
+    line
+      .trim()
+      .replace(/^\|/, "")
+      .replace(/\|$/, "")
+      .split("|")
+      .map((cell) => cell.trim());
+  const headerIndex = lines.findIndex((line) => {
+    const cells = cellsFor(line);
+    return (
+      cells[0] === "#" && cells[1] === "Name" && cells[3] === "Vocabulary terms"
+    );
+  });
+  if (headerIndex < 0) {
     throw new Error(
-      `Unable to find '## 3. The ten radicals' table in ${SPEC_PATH}.`,
+      `Unable to find the '# | Name | ... | Vocabulary terms' table in the ten-radicals section of ${SPEC_PATH}.`,
     );
   }
-  const lines = tableMatch[1]
-    .split("\n")
-    .filter((line) => line.startsWith("|"));
   const names = [];
   const entries = [];
-  for (const line of lines) {
-    if (/^\|\s*---/.test(line)) continue;
-    if (/^\|\s*#\s*\|/.test(line)) continue;
-    const columns = line
-      .split("|")
-      .slice(1, -1)
-      .map((col) => col.trim());
-    if (columns.length < 4) continue;
+  for (const line of lines.slice(headerIndex + 1)) {
+    const columns = cellsFor(line);
+    if (columns.every((column) => /^:?-{3,}:?$/.test(column))) continue;
+    if (columns.length < 4) {
+      throw new Error(
+        `Malformed row in the ten-radicals table in ${SPEC_PATH}: ${line}`,
+      );
+    }
     const nameCell = columns[1].replace(/`/g, "").trim();
     const vocabCell = columns[3];
-    if (!nameCell) continue;
+    if (!nameCell) {
+      throw new Error(
+        `Missing radical name in the ten-radicals table in ${SPEC_PATH}: ${line}`,
+      );
+    }
     names.push(nameCell);
     for (const term of vocabCell.split(",")) {
       const clean = term.trim();
@@ -93,6 +113,14 @@ function extractFromSpec(source) {
     }
   }
   return { names, entries };
+}
+
+export function duplicateValues(values) {
+  return [
+    ...new Set(
+      values.filter((value, index) => values.indexOf(value) !== index),
+    ),
+  ];
 }
 
 function diffArrays(label, expected, actual) {
@@ -133,6 +161,27 @@ async function main() {
   const code = extractFromVocabulary(vocabSource);
   const errors = [];
 
+  if (spec.names.length !== 10) {
+    errors.push({
+      label: "closed radical alphabet",
+      problem: `expected 10 radicals, found ${spec.names.length}`,
+    });
+  }
+  for (const [label, values] of [
+    ["spec radical names", spec.names],
+    ["code radical names", code.names],
+    ["spec vocabulary terms", spec.entries.map((entry) => entry.term)],
+    ["code vocabulary terms", code.entries.map((entry) => entry.term)],
+  ]) {
+    const duplicates = duplicateValues(values);
+    if (duplicates.length > 0) {
+      errors.push({
+        label: `${label} must be unique`,
+        problem: duplicates.join(", "),
+      });
+    }
+  }
+
   const namesDiff = diffArrays("GLYPH_NAMES", spec.names, code.names);
   if (namesDiff) errors.push(namesDiff);
 
@@ -151,6 +200,7 @@ async function main() {
     );
     for (const error of errors) {
       console.error(`  ${error.label}:`);
+      if (error.problem) console.error(`    ${error.problem}`);
       if (error.missing && error.missing.length > 0) {
         console.error(`    missing from code: ${error.missing.join(", ")}`);
       }
@@ -172,7 +222,12 @@ async function main() {
   );
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

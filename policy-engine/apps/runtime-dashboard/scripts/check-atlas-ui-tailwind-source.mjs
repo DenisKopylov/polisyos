@@ -10,18 +10,22 @@ const packageSourceRoot = path.resolve(
 );
 const dashboardSourceRoot = path.join(dashboardRoot, "src");
 const assetsRoot = path.resolve(
-  dashboardRoot,
-  "../../_build/apps/runtime-dashboard/dist/assets",
+  process.env.POLISYOS_ATLAS_UI_CSS_ASSETS ??
+    path.resolve(
+      dashboardRoot,
+      "../../_build/apps/runtime-dashboard/dist/assets",
+    ),
 );
 
 const proofSignals = [
   {
     candidate: "h-[var(--control-height-sm)]",
-    compiledFragment: "var(--control-height-sm)",
+    compiledFragment:
+      ".h-\\[var\\(--control-height-sm\\)\\]{height:var(--control-height-sm)}",
   },
   {
     candidate: "w-3/5",
-    compiledFragment: ".w-3\\/5{",
+    compiledFragment: ".w-3\\/5{width:60%}",
   },
 ];
 
@@ -35,8 +39,8 @@ function sourceText(root) {
     .join("\n");
 }
 
-function countOccurrences(text, candidate) {
-  return text.split(candidate).length - 1;
+function countClassTokens(text, candidate) {
+  return text.split(/[\s"'`]+/).filter((token) => token === candidate).length;
 }
 
 const packageSource = sourceText(packageSourceRoot);
@@ -49,8 +53,8 @@ const compiledCss = fs
 const failures = [];
 
 for (const { candidate, compiledFragment } of proofSignals) {
-  const packageOccurrences = countOccurrences(packageSource, candidate);
-  const dashboardOccurrences = countOccurrences(dashboardSource, candidate);
+  const packageOccurrences = countClassTokens(packageSource, candidate);
+  const dashboardOccurrences = countClassTokens(dashboardSource, candidate);
   if (packageOccurrences === 0) {
     failures.push(`proof candidate missing from atlas-ui source: ${candidate}`);
     continue;

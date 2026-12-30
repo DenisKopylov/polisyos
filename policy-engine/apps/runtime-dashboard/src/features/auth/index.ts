@@ -6,4 +6,7 @@ export {
   type LoginNavigationTarget,
 } from "./domain/loginRedirect";
 export { buildLoginHref, parseLoginSearchParams } from "./domain/searchParams";
-export type { LoginSearchParams } from "./domain/searchParams";
+export type {
+  LoginRedirectReason,
+  LoginSearchParams,
+} from "./domain/searchParams";

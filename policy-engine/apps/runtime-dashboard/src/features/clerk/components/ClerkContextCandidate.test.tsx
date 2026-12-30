@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { useSearchParams } from "react-router-dom";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
@@ -59,6 +60,87 @@ const blocked = {
   authoritative_for: [],
 } satisfies components["schemas"]["ContextCandidateReading"];
 
+const finiteComparison = {
+  scope: "selected_finite_menu",
+  case_id: "training-case",
+  case_edition: "edition-2026-01",
+  basis_sha256: "sha256:" + "a".repeat(64),
+  basis_citation_id: "span-1",
+  outcome_unit: "eligible people",
+  cost_unit: "budget units",
+  denominator: 80,
+  target: 60,
+  rows: [
+    {
+      budget_id: "budget-low",
+      budget: "40",
+      choice: {
+        option_id: "option-a",
+        reach: 57,
+        cost: "38",
+        shortfall: 3,
+      },
+    },
+    { budget_id: "budget-high", budget: "60", choice: null },
+  ],
+} satisfies components["schemas"]["ContextBudgetComparison"];
+const finiteCitation = {
+  canonical_url: null,
+  citation_id: "span-1",
+  doc_version_id: "edition-2026-01",
+  grant_event_sha256: "sha256:" + "b".repeat(64),
+  locator: { anchor_kind: "table", schema_version: "1.0" },
+  quote: "A finite menu and its stated budget limits.",
+  representation_ref: {
+    artifact_id: "sha256:" + "c".repeat(64),
+    kind: "source_representation",
+    manifest_profile_sha256: "sha256:" + "d".repeat(64),
+    media_type: "application/json",
+  },
+  source_id: "menu-source",
+  source_type: "official_table",
+} satisfies components["schemas"]["ContextCitation"];
+const finiteCandidate = {
+  status: "candidate_unverified",
+  explanation: "A candidate explanation tied to the menu.",
+  context_sha256: finiteComparison.basis_sha256,
+  citations: [finiteCitation],
+  omissions: [],
+  authoritative_for: [],
+  finite_comparison: finiteComparison,
+} satisfies components["schemas"]["ContextCandidateReading"];
+
+function renderSwitchableCandidate(entry: string) {
+  server.use(
+    http.get("*/api/v1/auth/me", () =>
+      HttpResponse.json(TEST_AUTH_ME_RESPONSE),
+    ),
+  );
+
+  function SwitchableCandidate() {
+    const [params, setParams] = useSearchParams();
+    const authz = useAuthz();
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => {
+            const next = new URLSearchParams(params);
+            next.set("candidate", "sha256:" + "8".repeat(64));
+            next.set("candidateProfile", "sha256:" + "9".repeat(64));
+            setParams(next, { replace: true });
+          }}
+        >
+          Switch selected candidate
+        </button>
+        {authz.status === "ready" ? <ClerkContextCandidate /> : null}
+      </>
+    );
+  }
+
+  renderWithProviders(<SwitchableCandidate />, { initialEntries: [entry] });
+}
+
 function renderAuthorizedCandidate(entry: string) {
   server.use(
     http.get("*/api/v1/auth/me", () =>
@@ -73,6 +155,114 @@ function renderAuthorizedCandidate(entry: string) {
 
   renderWithProviders(<IdentityBoundCandidate />, { initialEntries: [entry] });
 }
+
+it("shows recomputed finite-menu budgets with their units and scope", async () => {
+  server.use(http.get(requestPath, () => HttpResponse.json(finiteCandidate)));
+  const query = new URLSearchParams({
+    candidateCase: "training-case",
+    candidate: ref.artifact_id,
+    candidateProfile: ref.manifest_profile_sha256,
+  });
+  renderAuthorizedCandidate(`/?${query}`);
+
+  const comparison = await screen.findByRole("region", {
+    name: "Conditional comparison within the selected menu",
+  });
+  expect(
+    within(comparison).getByText(
+      "Limited to the selected menu and its source table. It does not establish real-world effects or publication readiness.",
+    ),
+  ).toBeVisible();
+  expect(
+    within(comparison).getByText("training-case · edition-2026-01"),
+  ).toBeVisible();
+  expect(within(comparison).getByText("span-1")).toBeVisible();
+  expect(
+    within(comparison).getByText(finiteComparison.basis_sha256),
+  ).toBeVisible();
+  expect(within(comparison).getByText("60 eligible people")).toBeVisible();
+  expect(within(comparison).getByText("80 eligible people")).toBeVisible();
+  expect(within(comparison).getByText("40 budget units")).toBeVisible();
+  expect(within(comparison).getByText("option-a")).toBeVisible();
+  expect(within(comparison).getByText("38 budget units")).toBeVisible();
+  expect(within(comparison).getByText("57 eligible people")).toBeVisible();
+  expect(within(comparison).getByText("3 eligible people")).toBeVisible();
+  expect(
+    within(comparison).getByText("No choice identified for this budget."),
+  ).toBeVisible();
+});
+
+it("hides a finite-menu comparison when its source binding does not match", async () => {
+  const unboundCandidate = {
+    ...finiteCandidate,
+    context_sha256: "sha256:" + "e".repeat(64),
+  } satisfies components["schemas"]["ContextCandidateReading"];
+  server.use(http.get(requestPath, () => HttpResponse.json(unboundCandidate)));
+  const query = new URLSearchParams({
+    candidateCase: "training-case",
+    candidate: ref.artifact_id,
+    candidateProfile: ref.manifest_profile_sha256,
+  });
+  renderAuthorizedCandidate(`/?${query}`);
+
+  expect(await screen.findByText("Unverified model candidate")).toBeVisible();
+  expect(
+    screen.queryByRole("region", {
+      name: "Conditional comparison within the selected menu",
+    }),
+  ).not.toBeInTheDocument();
+});
+
+it("clears a finite-menu comparison when selection changes to a withdrawn candidate", async () => {
+  const requests: URL[] = [];
+  const withdrawn = {
+    ...finiteCandidate,
+    status: "blocked",
+    reason: "model_context_candidate_withdrawn",
+  } satisfies components["schemas"]["ContextCandidateReading"];
+  server.use(
+    http.get(requestPath, ({ request }) => {
+      const url = new URL(request.url);
+      requests.push(url);
+      return HttpResponse.json(
+        url.searchParams.get("artifact_id") === ref.artifact_id
+          ? finiteCandidate
+          : withdrawn,
+      );
+    }),
+  );
+  const query = new URLSearchParams({
+    candidateCase: "training-case",
+    candidate: ref.artifact_id,
+    candidateProfile: ref.manifest_profile_sha256,
+  });
+  renderSwitchableCandidate(`/?${query}`);
+  expect(
+    await screen.findByRole("region", {
+      name: "Conditional comparison within the selected menu",
+    }),
+  ).toBeVisible();
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Switch selected candidate" }),
+  );
+
+  expect(await screen.findByText("Candidate blocked")).toBeVisible();
+  expect(screen.getByText("model_context_candidate_withdrawn")).toBeVisible();
+  expect(
+    screen.queryByRole("region", {
+      name: "Conditional comparison within the selected menu",
+    }),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByText("option-a")).not.toBeInTheDocument();
+  expect(requests).toHaveLength(2);
+  expect(requests[1]?.searchParams.get("artifact_id")).toBe(
+    "sha256:" + "8".repeat(64),
+  );
+  expect(requests[1]?.searchParams.get("manifest_profile_sha256")).toBe(
+    "sha256:" + "9".repeat(64),
+  );
+});
 
 it("requires exact confirmation before the selected candidate reaches the provider", async () => {
   const requests: URL[] = [];

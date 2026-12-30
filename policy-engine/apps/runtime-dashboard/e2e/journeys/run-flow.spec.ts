@@ -40,7 +40,7 @@ test.describe("runtime-dashboard run flow", () => {
     await installDashboardTestState(page);
   });
 
-  test("@smoke launches an NL run, monitors tabs, and opens the audit report plus deck", async ({
+  test("@smoke launches an NL run, exports the audit report, and refuses an unbound deck", async ({
     page,
   }) => {
     const metadata = readFixtureMetadata();
@@ -56,14 +56,39 @@ test.describe("runtime-dashboard run flow", () => {
             request_id: "playwright-launch-nl",
             source_kinds: ["core_run"],
           },
+          effective_execution_profile: "dev",
+          job_id: "playwright-launch-nl-job",
           run_id: metadata.core_run_id,
           status: "accepted",
         },
       },
     ]);
 
+    const authSessionResponsePromise = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        url.pathname === "/api/v1/auth/me" &&
+        response.request().method() === "GET"
+      );
+    });
     await page.goto("/compose");
+    const authSessionResponse = await authSessionResponsePromise;
+    expect(authSessionResponse.ok()).toBe(true);
+    const authSession = (await authSessionResponse.json()) as {
+      control_actor_ref?: string;
+      auth_session_revision?: string;
+    };
+    expect(authSession.control_actor_ref).toMatch(/^sha256:[a-f0-9]{64}$/u);
+    expect(authSession.auth_session_revision).toMatch(/^sha256:[a-f0-9]{64}$/u);
     await waitForDashboardSurface(page, "composer");
+    const discardDraft = page.getByRole("button", {
+      name: "Discard draft",
+      exact: true,
+    });
+    if (await discardDraft.isVisible().catch(() => false)) {
+      await discardDraft.click();
+      await expect(discardDraft).toHaveCount(0);
+    }
 
     await page.getByTestId("composer-mode-nl").click();
     await page
@@ -72,13 +97,13 @@ test.describe("runtime-dashboard run flow", () => {
         "Assess the macro outlook, show blockers first, and replan if evidence quality is low.",
       );
 
-    await page
-      .getByTestId(/llm-profile-/)
-      .first()
-      .click();
+    const selectedProfile = page.getByTestId(/llm-profile-/).first();
+    await selectedProfile.click();
+    await expect(selectedProfile).toHaveAttribute("aria-pressed", "true");
     await page
       .getByTestId("composer-nl-data-snapshot")
       .fill(metadata.data_snapshot_artifact_id);
+    await expect(selectedProfile).toHaveAttribute("aria-pressed", "true");
     await page.getByTestId("composer-launch-nl").click();
 
     await expect(page).toHaveURL(/\/runs\/.+\/overview/, {
@@ -90,6 +115,7 @@ test.describe("runtime-dashboard run flow", () => {
     if (!launchedRunId) {
       throw new Error(`Could not determine launched run id from ${page.url()}`);
     }
+    expect(launchedRunId).toBe(metadata.core_run_id);
 
     await page.getByTestId("run-tab-link-governance").click();
     await waitForDashboardSurface(page, "run-governance");
@@ -148,10 +174,49 @@ test.describe("runtime-dashboard run flow", () => {
     await openDeckLink.evaluate((element) => {
       element.scrollIntoView({ block: "center", inline: "nearest" });
     });
+    const deckPaperResponsePromise = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        response.request().method() === "GET" &&
+        decodeURIComponent(url.pathname) ===
+          `/api/v1/runs/${launchedRunId}/paper`
+      );
+    });
     await openDeckLink.click();
     await expect(page).toHaveURL(new RegExp(`/runs/${launchedRunId}/deck`));
-    await expect(page.getByTestId("run-deck-page")).toBeVisible();
-    await expect(page.getByTestId("run-deck-slide-evidence")).toBeVisible();
+    const deckPaperResponse = await deckPaperResponsePromise;
+    expect(deckPaperResponse.status()).toBe(200);
+    const deckPaper = (await deckPaperResponse.json()) as {
+      basis_binding?: {
+        binding_status?: string;
+        decision_validity_status?: string;
+        issues?: string[];
+        predicate_class?: string;
+      };
+      run?: { run_id?: string };
+    };
+    expect(deckPaper.run?.run_id).toBe(launchedRunId);
+    expect(deckPaper.basis_binding).toMatchObject({
+      binding_status: "limited",
+      decision_validity_status: "not_established",
+      predicate_class: "not_established",
+    });
+    expect(deckPaper.basis_binding?.issues).toContain(
+      "decision_packet_not_registered",
+    );
+    const unavailableDeck = page.getByTestId("run-deck-basis-unestablished");
+    await expect(unavailableDeck).toBeVisible();
+    await expect(unavailableDeck).toHaveAttribute(
+      "data-run-deck-basis-reason",
+      "run_paper_basis_not_current",
+    );
+    await expect(unavailableDeck).toHaveAttribute(
+      "data-run-deck-basis-may-authorize",
+      "false",
+    );
+    await expect(unavailableDeck).toContainText("Run deck is unavailable.");
+    await expect(unavailableDeck).toContainText("limited");
+    await expect(unavailableDeck).toContainText("No");
   });
 
   test("keeps the focused run through virtualization and pointer movement", async ({

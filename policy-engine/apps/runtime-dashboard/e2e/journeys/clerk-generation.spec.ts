@@ -1,7 +1,10 @@
 import { expect, test, type Route } from "@playwright/test";
 
 import { ClerkSseFixture } from "../helpers/clerk-sse-fixture";
-import { installDashboardTestState } from "../helpers/runtime-dashboard";
+import {
+  installDashboardTestState,
+  selectExactModelRecipient,
+} from "../helpers/runtime-dashboard";
 
 type LaunchResponse = {
   effective_execution_profile: "dev" | "research" | "governed" | "production";
@@ -86,11 +89,7 @@ function fetchWithVerifiedFixtureSession(route: Route) {
 test("@smoke native Clerk stream follows the selected conversation through reload", async ({
   baseURL,
   page,
-}, testInfo) => {
-  test.skip(
-    testInfo.project.name !== "chromium",
-    "Native EventSource journey is scoped to desktop Chromium.",
-  );
+}) => {
   test.setTimeout(45_000);
   const oldPrompt = "UI01 old stream question alpha";
   const currentPrompt = "UI01 selected conversation question beta";
@@ -170,6 +169,7 @@ test("@smoke native Clerk stream follows the selected conversation through reloa
 
     const input = page.getByPlaceholder("Ask a policy question...");
     await expect(input).toBeVisible();
+    await selectExactModelRecipient(page, "gpt5_mini_gateway");
     await input.fill(oldPrompt);
     await page.getByRole("button", { name: "Analyze" }).click();
     await expect
@@ -200,6 +200,9 @@ test("@smoke native Clerk stream follows the selected conversation through reloa
       .getByRole("button", { name: "Close", exact: true })
       .click();
 
+    // Creating a conversation clears its recipient selection; bind the exact
+    // profile again before sending the new prompt.
+    await selectExactModelRecipient(page, "gpt5_mini_gateway");
     await input.fill(currentPrompt);
     const secondLaunchRequest = page.waitForRequest(
       (request) =>
@@ -239,7 +242,9 @@ test("@smoke native Clerk stream follows the selected conversation through reloa
     const finishedAt = new Date().toISOString();
     expect(
       stream.sendSnapshot(currentRunId, {
+        cursor: finishedAt,
         finished_at: finishedAt,
+        run_id: currentRunId,
         status: "completed",
       }),
     ).toBe(1);

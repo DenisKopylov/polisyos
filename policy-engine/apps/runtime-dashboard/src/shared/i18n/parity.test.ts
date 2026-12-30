@@ -753,6 +753,8 @@ const V32_GENERATION_BOUND_COMPLETION_LOCALE_ADDITIONS_SET = new Set<string>(
 const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   ...CONDITIONAL_MODEL_COPY_RU.keys(),
   ...RUN_AND_DOCUMENT_SCOPE_LOCALE_ADDITIONS_SET,
+  "pages.login.sessionRecoveryBody",
+  "pages.login.sessionRecoveryTitle",
   // Read-only human-decision position inventory and explicit non-consent states.
   "pages.runs.report.humanDecision.positions.currentAdvice",
   "pages.runs.report.humanDecision.positions.currentObjections",
@@ -1619,6 +1621,19 @@ const FRAMING_AND_MEASUREMENT_KEYS = new Set([
   "clerk.contextCandidate.endpoint",
   "clerk.contextCandidate.exactConfirmation",
   "clerk.contextCandidate.expiresAt",
+  "clerk.contextCandidate.finiteBasis",
+  "clerk.contextCandidate.finiteBasisDigest",
+  "clerk.contextCandidate.finiteBudget",
+  "clerk.contextCandidate.finiteChoice",
+  "clerk.contextCandidate.finiteComparison",
+  "clerk.contextCandidate.finiteComparisonLimit",
+  "clerk.contextCandidate.finiteCost",
+  "clerk.contextCandidate.finiteDenominator",
+  "clerk.contextCandidate.finiteMenu",
+  "clerk.contextCandidate.finiteNoChoice",
+  "clerk.contextCandidate.finiteReach",
+  "clerk.contextCandidate.finiteShortfall",
+  "clerk.contextCandidate.finiteTarget",
   "clerk.contextCandidate.gatewayRequestId",
   "clerk.contextCandidate.grantDigest",
   "clerk.contextCandidate.inputDigest",
@@ -3018,9 +3033,9 @@ const RU_HTML_ADDITION_VALUES =
 const LEGACY_CONTINUITY_RU_KEY_COUNT = 2485;
 const LEGACY_CONTINUITY_RU_KEY_SET_SHA256 =
   "246672ca2e2a483b99142b0b00b6918ff66519b16a5963a0cdc52c9b55a88de0";
-// pages.composer.nlHelp now requires one enabled profile. All other legacy values are unchanged.
+// NL help and login recovery copy were corrected; all other legacy values are unchanged.
 const LEGACY_CONTINUITY_RU_LEAF_VALUE_SHA256 =
-  "ae5ca8e7d3af17b42f240c765d47a4a66bb9da234cd9bee47410d8bc4beeeac7";
+  "05f919ca0d267d877ae998a5b92df621b33a73826255e8b42c75b0378a1985ef";
 const RU_E02_EXTENSION_ROOTS = [
   "common.admissionRecovery",
   "pages.composer.dataSource.profileSha256",
@@ -3706,7 +3721,7 @@ describe("locale catalogs", () => {
     );
     expect(
       crypto.createHash("sha256").update(JSON.stringify(added)).digest("hex"),
-    ).toBe("afaec6eab39a3c4a9108d899d37af0902605bceac77e4a19ddbf0633cd5fc415");
+    ).toBe("90113a90fab0a95927793f1214f3590099efdde4ffccd594e782db6d0e7efe1d");
     const planning = allRuLeaves.filter(([path]) =>
       PROGRAM_PLANNING_KEYS.has(path),
     );

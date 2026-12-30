@@ -16,6 +16,15 @@ const fixtureMetadataPath = path.resolve(
 const includeQuarantine = process.env.PLAYWRIGHT_INCLUDE_QUARANTINE === "1";
 const sourceBoundProfileFixture =
   process.env.POLISYOS_DASHBOARD_SOURCE_BOUND_PROFILE_FIXTURE === "1";
+const configuredWebServerTimeoutMs = Number.parseInt(
+  process.env.PLAYWRIGHT_WEB_SERVER_TIMEOUT_MS ?? "120000",
+  10,
+);
+const webServerTimeoutMs =
+  Number.isSafeInteger(configuredWebServerTimeoutMs) &&
+  configuredWebServerTimeoutMs > 0
+    ? configuredWebServerTimeoutMs
+    : 120_000;
 const verifiedClerkFixtureArg = sourceBoundProfileFixture
   ? ""
   : " --include-verified-clerk-session";
@@ -83,7 +92,7 @@ export default defineConfig({
       cwd: policyEngineRoot,
       // A healthy process may belong to a different fixture session.
       reuseExistingServer: sourceBoundProfileFixture && !process.env.CI,
-      timeout: sourceBoundProfileFixture ? 600_000 : 120_000,
+      timeout: sourceBoundProfileFixture ? 600_000 : webServerTimeoutMs,
       env: {
         POLISYOS_LLM_SIMULATION_MODE: "1",
       },
@@ -93,7 +102,7 @@ export default defineConfig({
       url: "http://127.0.0.1:5173",
       cwd: dashboardRoot,
       reuseExistingServer: !process.env.CI,
-      timeout: 120_000,
+      timeout: webServerTimeoutMs,
       env: {
         RUNTIME_API_URL: "http://127.0.0.1:8000",
         VITE_DISABLE_RUNS_LIVE: "true",

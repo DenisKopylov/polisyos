@@ -3,6 +3,7 @@ import { expect, test } from "@playwright/test";
 import {
   applyRuntimeApiScenario,
   installDashboardTestState,
+  selectExactModelRecipient,
 } from "../helpers/runtime-dashboard";
 
 const INTERFACE_MODE_STORAGE_KEY = "polisyos.runtime.interface-mode";
@@ -108,6 +109,7 @@ test.describe("runtime-dashboard control operational failures", () => {
     await page
       .getByPlaceholder("Ask a policy question...")
       .fill("Run a production canary with a real provider preflight.");
+    await selectExactModelRecipient(page, "gpt5_mini_gateway");
     await page.getByRole("button", { name: "Analyze" }).click();
 
     const failurePanel = page.getByRole("region", {

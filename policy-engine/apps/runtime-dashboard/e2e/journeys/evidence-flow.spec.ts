@@ -3,6 +3,7 @@ import { expect, test } from "@playwright/test";
 import type { DataPreviewResponse } from "../../src/api/hooks/usePreviewFetchPlan";
 
 import {
+  applyRuntimeApiScenario,
   installDashboardTestState,
   readFixtureMetadata,
   waitForDashboardSurface,
@@ -66,11 +67,34 @@ test.describe("runtime-dashboard evidence flow", () => {
     page,
   }) => {
     const metadata = readFixtureMetadata();
+    const promotionId = metadata.promotion_candidate_id;
+    const approvePath = `/api/v1/control/data/promotion/${promotionId}/approve`;
+    const rejectPath = `/api/v1/control/data/promotion/${promotionId}/reject`;
     const previewRequests: Array<{
       allow_fallback?: boolean;
       fetch_plan?: { plan_id?: string };
     }> = [];
     const blockedExternalRequests: string[] = [];
+    await applyRuntimeApiScenario(page, "ok", [
+      {
+        matcher: approvePath,
+        method: "POST",
+        status: 403,
+        body: {
+          code: "step_up_required",
+          detail: "A fresh step-up assertion is required.",
+        },
+      },
+      {
+        matcher: rejectPath,
+        method: "POST",
+        status: 403,
+        body: {
+          code: "step_up_required",
+          detail: "A fresh step-up assertion is required.",
+        },
+      },
+    ]);
     // Preview is answered locally so the journey exercises the dashboard
     // mutation/UI without contacting a live data connector.
     await page.route("**/*", async (route) => {
@@ -101,7 +125,7 @@ test.describe("runtime-dashboard evidence flow", () => {
         return;
       }
 
-      await route.continue();
+      await route.fallback();
     });
 
     await page.goto(
@@ -135,9 +159,6 @@ test.describe("runtime-dashboard evidence flow", () => {
     await promotionButton.click();
     await expect(page).toHaveURL(/focus=promotion/);
 
-    const promotionId = metadata.promotion_candidate_id;
-    const approvePath = `/api/v1/control/data/promotion/${promotionId}/approve`;
-    const rejectPath = `/api/v1/control/data/promotion/${promotionId}/reject`;
     const decisionRequests: string[] = [];
     page.on("request", (request) => {
       const pathname = new URL(request.url()).pathname;

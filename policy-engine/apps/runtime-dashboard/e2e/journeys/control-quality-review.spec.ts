@@ -4,6 +4,7 @@ import {
   applyRuntimeApiScenario,
   installDashboardTestState,
   readFixtureMetadata,
+  selectExactModelRecipient,
 } from "../helpers/runtime-dashboard";
 
 const INTERFACE_MODE_STORAGE_KEY = "polisyos.runtime.interface-mode";
@@ -155,6 +156,7 @@ test.describe("runtime-dashboard human-review calibration", () => {
     await page
       .getByPlaceholder("Ask a policy question...")
       .fill("Review production approval calibration.");
+    await selectExactModelRecipient(page, "gpt5_mini_gateway");
     await page.getByRole("button", { name: "Analyze" }).click();
 
     const approvalPanel = page.getByRole("region", {

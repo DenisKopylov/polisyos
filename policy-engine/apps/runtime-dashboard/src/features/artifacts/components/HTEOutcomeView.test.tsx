@@ -255,6 +255,28 @@ describe("HTEOutcomeView", () => {
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
   });
 
+  it("shows a legacy point while its bound fields are unavailable", () => {
+    const legacy = legacyLimitedProjection();
+    legacy.ate_ci_lower = null;
+    legacy.ate_ci_upper = null;
+    const parsed = parseDecisionPacketHTEProjection({
+      hte_projection_status: "legacy_limited",
+      hte: null,
+      hte_legacy_limited: legacy,
+    });
+    if (parsed.status !== "valid") {
+      throw new Error("Expected a valid limited legacy point preview.");
+    }
+
+    renderWithProviders(<HTEOutcomeView outcome={parsed.outcome} />);
+
+    expect(screen.getByTestId("hte-legacy-ate")).toHaveTextContent("0.25");
+    expect(screen.getByTestId("hte-legacy-bounds")).toHaveTextContent(
+      "Not established",
+    );
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+  });
+
   it("shows unavailable legacy parse output without numeric values or links", () => {
     const parsed = parseDecisionPacketHTEProjection({
       hte_projection_status: "legacy_limited",

@@ -1,6 +1,12 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { installDashboardTestState } from "../helpers/runtime-dashboard";
+import {
+  applyRuntimeApiScenario,
+  clearRuntimeApiScenarios,
+  installDashboardTestState,
+  readFixtureMetadata,
+  waitForDashboardSurface,
+} from "../helpers/runtime-dashboard";
 
 const TYPOGRAPHY_SAMPLE = "0123456789 'ʼ− ІіЇїЄєҐґ ₴";
 const FONT_SAMPLE_TEST_ID = "ux12-font-glyph-sample";
@@ -311,6 +317,8 @@ for (const { theme, contrast, forcedColors } of THEMES) {
     await page.emulateMedia({ contrast, forcedColors });
     await installDashboardTestState(page, { theme });
     await page.goto("/welcome");
+    await waitForDashboardSurface(page, "welcome");
+    await expect(page).toHaveURL(/\/welcome(?:\?.*)?$/u);
     const root = page.locator("html");
     await expect(root).toHaveAttribute("lang", "uk");
     await expect(root).toHaveAttribute("data-theme", theme);
@@ -327,6 +335,8 @@ for (const { theme, contrast, forcedColors } of THEMES) {
     await expect(heading).toBeVisible();
     await expect(primary).toBeVisible();
     await expect(secondary).toBeVisible();
+    await expect(primary).toHaveCSS("font-family", /Manrope/u);
+    await expect(primary).toHaveCSS("height", /^\d+(?:\.\d+)?px$/u);
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
     const sizes = await hero.evaluate((element) => {
       const heading = element.querySelector("h1")!;
@@ -381,28 +391,50 @@ for (const { theme, contrast, forcedColors } of THEMES) {
 
     await page.goto("/login?next=%2Fcompose");
     const recovery = page.getByTestId("login-page");
+    const genericLoginHeading = recovery.getByRole("heading");
+    await expect(genericLoginHeading).toHaveText("Увійдіть, щоб продовжити");
+    await expect(recovery.getByTestId("login-session-recovery")).toHaveCount(0);
+
+    await page.goto("/compose");
+    await waitForDashboardSurface(page, "composer");
+    const metadata = readFixtureMetadata();
+    await page.getByTestId("composer-mode-nl").click();
+    await page
+      .getByTestId("composer-nl-brief")
+      .fill("Trigger runtime recovery flow for dashboard coverage.");
+    await page
+      .getByTestId(/llm-profile-/)
+      .first()
+      .click();
+    await page
+      .getByTestId("composer-nl-data-snapshot")
+      .fill(metadata.data_snapshot_artifact_id);
+    await applyRuntimeApiScenario(page, "401");
+    await page.getByTestId("composer-launch-nl").click();
+    await waitForDashboardSurface(page, "login");
+    await expect(page).toHaveURL(
+      /\/login\?next=%2Fcompose&reason=(?:runtime_unauthorized|auth_refresh_failed)/u,
+    );
+    const sessionRecovery = page.getByTestId("login-session-recovery");
     const recoveryHeading = recovery.getByRole("heading");
-    await expect(recoveryHeading).toHaveText("Сесія runtime завершилась");
-    const recoveryLabel = recovery.getByText("Відновлення сесії", {
-      exact: true,
-    });
-    const reason = recovery.getByText(/^Atlas перехопив відповідь 401/u);
+    await expect(recoveryHeading).toHaveText("Увійдіть, щоб продовжити");
     const returnDestination = recovery.getByText(/\/compose/u);
     const retry = recovery.getByRole("button", {
-      name: "Спробувати сесію знову",
+      name: "Відкрити сторінку ще раз",
     });
-    await expect(recoveryLabel).toBeVisible();
-    await expect(reason).toBeVisible();
+    await expect(sessionRecovery).toBeVisible();
+    await expect(sessionRecovery).toHaveText(
+      "Не вдалося підтвердити сесію runtime. Увійдіть, щоб відкрити потрібну сторінку.",
+    );
     await expect(returnDestination).toBeVisible();
     await expect(retry).toBeEnabled();
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
-    await testInfo.attach("session-expired-recovery", {
+    await testInfo.attach("session-recovery", {
       body: await recovery.screenshot({ animations: "disabled", scale: "css" }),
       contentType: "image/png",
     });
     ratios.recoveryHeading = await contrastUnderText(recoveryHeading);
-    ratios.recoveryLabel = await contrastUnderText(recoveryLabel);
-    ratios.recoveryReason = await contrastUnderText(reason);
+    ratios.recoveryMessage = await contrastUnderText(sessionRecovery);
     ratios.recoveryDestination = await contrastUnderText(returnDestination);
     ratios.recoveryAction = await contrastUnderText(retry);
     await testInfo.attach("ux12-text-contrast", {
@@ -413,5 +445,66 @@ for (const { theme, contrast, forcedColors } of THEMES) {
       const minimum = name.endsWith("Heading") ? 3 : 4.5;
       expect.soft(ratio, name).toBeGreaterThanOrEqual(minimum);
     }
+
+    await clearRuntimeApiScenarios(page);
+    const restoredSessionResponse = page.waitForResponse((response) => {
+      return new URL(response.url()).pathname === "/api/v1/auth/me";
+    });
+    await retry.click();
+    await expect(page).toHaveURL(/\/compose(?:\?.*)?$/u);
+    await waitForDashboardSurface(page, "composer");
+    expect((await restoredSessionResponse).ok()).toBe(true);
   });
 }
+
+test("@s2ab measures governance targets on both overview layouts", async ({
+  page,
+}, testInfo) => {
+  const metadata = readFixtureMetadata();
+  const overviewScreens = [
+    {
+      name: "summary",
+      path: `/runs/${encodeURIComponent(metadata.core_run_id)}/overview`,
+    },
+    {
+      name: "expanded trust",
+      path: `/runs/${encodeURIComponent(metadata.core_run_id)}/overview?trust=expanded`,
+    },
+  ];
+
+  await installDashboardTestState(page);
+  for (const screen of overviewScreens) {
+    await page.goto(screen.path);
+    await waitForDashboardSurface(page, "run-overview");
+
+    const controls = page.getByTestId("governance-pass-grid-controls");
+    await expect(controls).toBeVisible();
+    const measurements = await controls
+      .getByRole("button")
+      .evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const bounds = button.getBoundingClientRect();
+          return {
+            label: button.getAttribute("aria-label"),
+            width: bounds.width,
+            height: bounds.height,
+          };
+        }),
+      );
+
+    expect(
+      measurements.length,
+      `${screen.name} on ${testInfo.project.name}`,
+    ).toBeGreaterThan(0);
+    for (const control of measurements) {
+      expect(
+        control.width,
+        `${screen.name} ${control.label} width on ${testInfo.project.name}`,
+      ).toBeGreaterThanOrEqual(24);
+      expect(
+        control.height,
+        `${screen.name} ${control.label} height on ${testInfo.project.name}`,
+      ).toBeGreaterThanOrEqual(24);
+    }
+  }
+});

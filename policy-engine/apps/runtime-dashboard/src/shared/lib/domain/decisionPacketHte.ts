@@ -1766,11 +1766,14 @@ function parseLegacyLimited(
     if (!boundedString(warning, 0, 512)) return null;
     parsedWarnings.push(warning);
   }
+  const lower = value.ate_ci_lower;
+  const upper = value.ate_ci_upper;
+  const boundsPairValid =
+    (lower === null && upper === null) ||
+    (lower !== null && upper !== null && lower <= upper);
   const availabilityValues = [
     value.method,
     value.ate,
-    value.ate_ci_lower,
-    value.ate_ci_upper,
     value.n_samples,
     value.n_features,
     value.n_subgroups,
@@ -1785,8 +1788,10 @@ function parseLegacyLimited(
     value.availability === "available"
       ? !allAvailabilityValuesPresent ||
         value.parse_warning !== null ||
-        (value.ate_ci_lower as number) > (value.ate_ci_upper as number)
+        !boundsPairValid
       : anyAvailabilityValuePresent ||
+        lower !== null ||
+        upper !== null ||
         value.parse_warning !== "hte_result_parse_failed" ||
         features.length !== 0 ||
         warnings.length !== 0

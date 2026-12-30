@@ -16,7 +16,10 @@ import {
   subscribeRuntimeApiEvents,
   type RuntimeApiEvent,
 } from "@/api/runtimeApiEvents";
-import { buildLoginNavigationTarget } from "@/features/auth";
+import {
+  buildLoginNavigationTarget,
+  type LoginRedirectReason,
+} from "@/features/auth";
 import { LOGIN_PATH } from "@/shared/lib/constants";
 import { useLogger } from "@/shared/telemetry/logger";
 
@@ -44,13 +47,18 @@ export function RuntimeApiProvider({ children }: PropsWithChildren) {
   const lastIncidentAtRef = useRef<number>(0);
   const redirectingRef = useRef(false);
 
-  const redirectToLogin = useEffectEvent((reason: string) => {
+  const redirectToLogin = useEffectEvent((reason: LoginRedirectReason) => {
     if (redirectingRef.current || location.pathname === LOGIN_PATH) {
       return;
     }
 
     const nextPath = `${location.pathname}${location.search}${location.hash}`;
-    const loginTarget = buildLoginNavigationTarget(nextPath);
+    const loginTarget = buildLoginNavigationTarget(
+      nextPath,
+      undefined,
+      undefined,
+      reason,
+    );
     redirectingRef.current = true;
     setIncident(null);
     logger.warn({

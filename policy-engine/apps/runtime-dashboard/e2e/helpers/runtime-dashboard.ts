@@ -492,6 +492,16 @@ export async function installDashboardTestState(
   );
 }
 
+/** Select an exact enabled model profile before a journey launches analysis. */
+export async function selectExactModelRecipient(page: Page, profileId: string) {
+  const profileSelect = page.getByLabel("Choose one model recipient");
+  const exactOption = profileSelect.locator(`option[value="${profileId}"]`);
+  await expect(profileSelect).toBeEnabled();
+  await expect(exactOption).toHaveCount(1);
+  await profileSelect.selectOption(profileId);
+  await expect(profileSelect).toHaveValue(profileId);
+}
+
 export async function waitForDashboardSurface(
   page: Page,
   surface: SurfaceReadyKey,

@@ -3274,9 +3274,13 @@ describe("LaunchRunPage", () => {
         "pages.composer.constraintScopePlaceholder",
       ),
     ).toHaveLength(1);
-    expect(
-      screen.getByPlaceholderText("pages.composer.constraintScopePlaceholder"),
-    ).toHaveValue("");
+    await waitFor(() =>
+      expect(
+        screen.getByPlaceholderText(
+          "pages.composer.constraintScopePlaceholder",
+        ),
+      ).toHaveValue(""),
+    );
   });
 
   it("submits a full profile-qualified data-view request from the workflow composer", async () => {

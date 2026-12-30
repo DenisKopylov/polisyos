@@ -35,12 +35,13 @@ describe("GovernancePassGrid", () => {
 
     renderWithProviders(<GovernancePassGrid passes={passes} />);
 
+    expect(screen.getByTestId("governance-pass-grid-controls")).toBeVisible();
     for (const pass of passes) {
-      expect(
-        screen.getByRole("button", {
-          name: `${pass.label}: ${pass.status}`,
-        }),
-      ).toHaveAttribute("data-owner-status", pass.status);
+      const item = screen.getByRole("button", {
+        name: `${pass.label}: ${pass.status}`,
+      });
+      expect(item).toHaveAttribute("data-owner-status", pass.status);
+      expect(item).toHaveClass("size-6", "shrink-0");
     }
     expect(
       screen.getByTestId("governance-pass-grid-owner-states"),

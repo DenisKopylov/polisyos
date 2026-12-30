@@ -208,7 +208,9 @@ describe("ClerkHistoryList using the Runtime query", () => {
     renderHistory();
 
     await waitFor(() =>
-      expect(screen.getByText("/login?next=%2Fruns")).toBeVisible(),
+      expect(
+        screen.getByText("/login?next=%2Fruns&reason=auth_refresh_failed"),
+      ).toBeVisible(),
     );
     expect(
       screen.queryByRole("link", { name: en.clerk.newAnalysis }),

@@ -449,6 +449,25 @@ describe("parseDecisionPacketHTEProjection", () => {
     },
   );
 
+  it("retains a legacy point value when both confidence bounds are absent", () => {
+    const candidate = legacyLimitedProjection();
+    candidate.ate_ci_lower = null;
+    candidate.ate_ci_upper = null;
+
+    expect(
+      parseLegacyProjectionForTest(candidate as Record<string, unknown>),
+    ).toMatchObject({
+      status: "valid",
+      outcome: {
+        kind: "legacy_limited",
+        ate: candidate.ate,
+        ate_ci_lower: null,
+        ate_ci_upper: null,
+        authority_status: "limited_display_only",
+      },
+    });
+  });
+
   it("rejects an available legacy DTO with a parse warning", () => {
     const candidate = legacyLimitedProjection() as Record<string, unknown>;
     candidate.parse_warning = "hte_result_parse_failed";

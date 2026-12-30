@@ -633,4 +633,42 @@ describe("useClerkProblemFraming", () => {
     act(() => result.current.confirmFrame(pointer.frameId));
     expect(result.current.acceptedSelection).toEqual(pointer);
   });
+
+  it("ignores a saved revision read that finishes after the framing screen changes", async () => {
+    const pending = deferred<{
+      data: Readback;
+      response: { ok: boolean };
+    }>();
+    getMock.mockReturnValueOnce(pending.promise);
+    const pointer: FramingSelectionPointer = {
+      caseId: CASE_ID,
+      frameId: "percentage_point_change",
+      frameScopeRef: POINTS_SCOPE,
+      revisionRef: artifactRef("revision-2"),
+    };
+    const { result } = renderHook(() => useClerkProblemFraming());
+
+    let restore!: Promise<void>;
+    act(() => {
+      restore = result.current.restore(pointer);
+    });
+    const signal = (getMock.mock.calls[0]?.[1] as { signal: AbortSignal })
+      .signal;
+    expect(result.current.status).toBe("loading");
+
+    act(() => result.current.invalidateDraft("A revised question."));
+    expect(signal.aborted).toBe(true);
+
+    await act(async () => {
+      pending.resolve({
+        data: makeReadback("revision-2"),
+        response: { ok: true },
+      });
+      await restore;
+    });
+
+    expect(result.current.readback).toBeNull();
+    expect(result.current.acceptedSelection).toBeNull();
+    expect(result.current.status).toBe("idle");
+  });
 });

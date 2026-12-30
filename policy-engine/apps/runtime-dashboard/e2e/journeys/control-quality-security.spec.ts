@@ -4,6 +4,7 @@ import {
   applyRuntimeApiScenario,
   installDashboardTestState,
   readFixtureMetadata,
+  selectExactModelRecipient,
 } from "../helpers/runtime-dashboard";
 
 const INTERFACE_MODE_STORAGE_KEY = "polisyos.runtime.interface-mode";
@@ -135,6 +136,7 @@ test.describe("runtime-dashboard control security quality gates", () => {
     await page
       .getByPlaceholder("Ask a policy question...")
       .fill("Run deterministic security quality checks.");
+    await selectExactModelRecipient(page, "gpt5_mini_gateway");
     await page.getByRole("button", { name: "Analyze" }).click();
 
     const qualityPanel = page.getByRole("region", { name: "Control quality" });

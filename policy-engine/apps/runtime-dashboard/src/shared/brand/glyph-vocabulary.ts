@@ -2,9 +2,9 @@
  * Source of truth for the PolicyOS glyph alphabet.
  *
  * The ten radicals listed in `GLYPH_NAMES` are the full alphabet (ADR-045).
- * `DOMAIN_VOCABULARY` maps every term in the 18-word domain vocabulary to a
- * single radical. A domain term must map to exactly one radical; a radical
- * may carry one or two terms. Expanding the alphabet or the vocabulary
+ * `DOMAIN_VOCABULARY` maps every term in the 29-term domain vocabulary to a
+ * single radical. A domain term must map to exactly one radical; each radical
+ * carries two or three terms. Expanding the alphabet or the vocabulary
  * requires an ADR.
  *
  * The `pnpm test:glyph-vocabulary` script parses
@@ -41,7 +41,7 @@ export const GLYPH_ANCHORS: Record<GlyphName, string> = {
 };
 
 /**
- * 18-term domain vocabulary → glyph radical. Adding a term without a mapped
+ * 29-term domain vocabulary → glyph radical. Adding a term without a mapped
  * radical is a review-blocker. The full set of terms is closed and matches
  * the domain vocabulary anchored by Phase 1.0.
  */
@@ -81,7 +81,9 @@ export type DomainTerm = keyof typeof DOMAIN_VOCABULARY;
 
 export function resolveGlyphForTerm(term: string): GlyphName | null {
   const normalized = term.trim().toLowerCase();
-  return DOMAIN_VOCABULARY[normalized] ?? null;
+  return Object.hasOwn(DOMAIN_VOCABULARY, normalized)
+    ? DOMAIN_VOCABULARY[normalized]
+    : null;
 }
 
 export function isGlyphName(value: unknown): value is GlyphName {

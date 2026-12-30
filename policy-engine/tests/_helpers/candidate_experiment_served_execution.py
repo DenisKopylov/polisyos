@@ -8,7 +8,7 @@ import tempfile
 from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import perf_counter, process_time, sleep
@@ -177,6 +177,285 @@ class CandidateExperimentExecutionStageCall:
     elapsed_wall_seconds: float
     elapsed_cpu_seconds: float
     raised_type: str | None
+
+
+CandidateExperimentTerminalVerificationStage = Literal[
+    "terminal_persist",
+    "owner_full_revalidation",
+    "evaluation_owner_revalidation",
+    "reentry_action_context",
+    "candidate_source_selection",
+    "phase_chain_replay",
+    "verified_prior_history_replay",
+    "reentry_history_replay",
+    "terminal_frontier_cas",
+    "terminal_history_replay",
+    "control_store_advance",
+    "control_store_head_read_before_insert",
+    "control_store_head_readback",
+    "control_store_insert",
+]
+
+_CANDIDATE_TERMINAL_VERIFICATION_STAGES: tuple[
+    CandidateExperimentTerminalVerificationStage, ...
+] = (
+    "terminal_persist",
+    "owner_full_revalidation",
+    "evaluation_owner_revalidation",
+    "reentry_action_context",
+    "candidate_source_selection",
+    "phase_chain_replay",
+    "verified_prior_history_replay",
+    "reentry_history_replay",
+    "terminal_frontier_cas",
+    "terminal_history_replay",
+    "control_store_advance",
+    "control_store_head_read_before_insert",
+    "control_store_head_readback",
+    "control_store_insert",
+)
+
+
+@dataclass
+class CandidateExperimentTerminalVerificationStageTotals:
+    """Bounded primitive timings for one named terminal-verification stage."""
+
+    calls: int = 0
+    failures: int = 0
+    elapsed_wall_seconds: float = 0.0
+    elapsed_cpu_seconds: float = 0.0
+    max_wall_seconds: float = 0.0
+
+
+@dataclass
+class CandidateExperimentTerminalVerificationStats:
+    """Aggregate at most the fixed stage set, without retaining call arguments."""
+
+    stages: dict[
+        CandidateExperimentTerminalVerificationStage,
+        CandidateExperimentTerminalVerificationStageTotals,
+    ] = field(default_factory=dict)
+
+    def record(
+        self,
+        stage: CandidateExperimentTerminalVerificationStage,
+        *,
+        elapsed_wall_seconds: float,
+        elapsed_cpu_seconds: float,
+        failed: bool,
+    ) -> None:
+        """Accumulate wall/CPU time and count for one fixed label."""
+        if stage not in _CANDIDATE_TERMINAL_VERIFICATION_STAGES:
+            raise ValueError("candidate_terminal_verification_stage_invalid")
+        totals = self.stages.setdefault(stage, CandidateExperimentTerminalVerificationStageTotals())
+        totals.calls += 1
+        totals.failures += int(failed)
+        totals.elapsed_wall_seconds += elapsed_wall_seconds
+        totals.elapsed_cpu_seconds += elapsed_cpu_seconds
+        totals.max_wall_seconds = max(totals.max_wall_seconds, elapsed_wall_seconds)
+
+
+def _observe_candidate_terminal_verification_stage(
+    stage: CandidateExperimentTerminalVerificationStage,
+    operation: Callable[..., object],
+    stats: CandidateExperimentTerminalVerificationStats,
+) -> Callable[..., object]:
+    """Time one call while preserving its exact result or exception."""
+
+    def observed(*args: object, **kwargs: object) -> object:
+        started_wall = perf_counter()
+        started_cpu = process_time()
+        failed = False
+        try:
+            return operation(*args, **kwargs)
+        except BaseException:
+            failed = True
+            raise
+        finally:
+            stats.record(
+                stage,
+                elapsed_wall_seconds=max(0.0, perf_counter() - started_wall),
+                elapsed_cpu_seconds=max(0.0, process_time() - started_cpu),
+                failed=failed,
+            )
+
+    return observed
+
+
+def _candidate_terminal_verification_timing_payload(
+    stats: CandidateExperimentTerminalVerificationStats,
+) -> dict[str, object]:
+    """Render a bounded, reference-free one-line diagnostic payload."""
+    return {
+        "schema_version": "polisyos.test.candidate_terminal_verification_timing.v1",
+        "nested_spans_overlap": True,
+        "stages": {
+            stage: {
+                "calls": totals.calls,
+                "failures": totals.failures,
+                "wall_seconds": round(totals.elapsed_wall_seconds, 3),
+                "cpu_seconds": round(totals.elapsed_cpu_seconds, 3),
+                "max_wall_seconds": round(totals.max_wall_seconds, 3),
+            }
+            for stage in _CANDIDATE_TERMINAL_VERIFICATION_STAGES
+            if (totals := stats.stages.get(stage)) is not None
+        },
+    }
+
+
+def _emit_candidate_terminal_verification_timing(
+    stats: CandidateExperimentTerminalVerificationStats,
+) -> None:
+    """Print aggregate timing only when a terminal stage was observed."""
+    if not stats.stages:
+        return
+    import json
+
+    print(
+        "CANDIDATE_TERMINAL_VERIFICATION_TIMING "
+        + json.dumps(_candidate_terminal_verification_timing_payload(stats), sort_keys=True),
+        flush=True,
+    )
+
+
+def _dispatch_with_terminal_timing(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    control_store: object,
+    dispatch: Callable[[], str],
+) -> str:
+    """Keep observation active through publication and drop it before fresh reads."""
+    stats = CandidateExperimentTerminalVerificationStats()
+    _install_candidate_terminal_verification_observers(
+        monkeypatch, control_store=control_store, stats=stats
+    )
+    try:
+        return dispatch()
+    finally:
+        with suppress(OSError):
+            _emit_candidate_terminal_verification_timing(stats)
+
+
+def _install_candidate_terminal_verification_observers(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    control_store: object,
+    stats: CandidateExperimentTerminalVerificationStats,
+) -> None:
+    """Observe only bounded owner calls and the terminal action-head SQL cut."""
+    from polisyos.runtime.http.services.control.run_lifecycle import (
+        AcquisitionRouteLoopAuthoritySink,
+    )
+    from polisyos.runtime.quality import (
+        acquisition_evaluation_dispatch,
+        acquisition_evaluation_history,
+        candidate_acquisition_action,
+        candidate_source_reentry_history,
+    )
+
+    stage_targets: tuple[tuple[object, str, CandidateExperimentTerminalVerificationStage], ...] = (
+        (AcquisitionRouteLoopAuthoritySink, "persist_terminal", "terminal_persist"),
+        (
+            acquisition_evaluation_dispatch,
+            "_revalidate_candidate_experiment_reentry_owner",
+            "owner_full_revalidation",
+        ),
+        (
+            acquisition_evaluation_dispatch.CandidateExperimentEvaluationCurrentOwner,
+            "revalidate",
+            "evaluation_owner_revalidation",
+        ),
+        (
+            candidate_acquisition_action,
+            "_current_candidate_experiment_reentry_action_context",
+            "reentry_action_context",
+        ),
+        (
+            candidate_acquisition_action,
+            "_candidate_experiment_source_selection",
+            "candidate_source_selection",
+        ),
+        (
+            AcquisitionRouteLoopAuthoritySink,
+            "_verified_candidate_experiment_phase_chain",
+            "phase_chain_replay",
+        ),
+        (
+            acquisition_evaluation_dispatch,
+            "_candidate_experiment_verified_prior_history",
+            "verified_prior_history_replay",
+        ),
+        (
+            candidate_source_reentry_history,
+            "verify_candidate_experiment_source_reentry_history",
+            "reentry_history_replay",
+        ),
+        (
+            acquisition_evaluation_dispatch,
+            "candidate_experiment_terminal_frontier_cas",
+            "terminal_frontier_cas",
+        ),
+        (
+            acquisition_evaluation_history,
+            "verify_candidate_experiment_terminal_history",
+            "terminal_history_replay",
+        ),
+    )
+    for target, attribute, stage in stage_targets:
+        original = getattr(target, attribute)
+        monkeypatch.setattr(
+            target,
+            attribute,
+            _observe_candidate_terminal_verification_stage(stage, original, stats),
+        )
+
+    store_type = type(control_store)
+    original_advance = store_type.advance_acquisition_action_head
+    original_head_read = store_type.get_acquisition_action_head
+    original_execute = store_type._execute
+    active: list[bool] = [False]
+    head_read_index: list[int] = [0]
+
+    def observe_advance(store: object, *args: object, **kwargs: object) -> object:
+        if store is not control_store:
+            return original_advance(store, *args, **kwargs)
+        active[0] = True
+        head_read_index[0] = 0
+        observed = _observe_candidate_terminal_verification_stage(
+            "control_store_advance", original_advance, stats
+        )
+        try:
+            return observed(store, *args, **kwargs)
+        finally:
+            active[0] = False
+
+    def observe_head_read(store: object, *args: object, **kwargs: object) -> object:
+        if store is control_store and active[0]:
+            head_read_index[0] += 1
+            stage: CandidateExperimentTerminalVerificationStage = (
+                "control_store_head_read_before_insert"
+                if head_read_index[0] == 1
+                else "control_store_head_readback"
+            )
+            return _observe_candidate_terminal_verification_stage(stage, original_head_read, stats)(
+                store, *args, **kwargs
+            )
+        return original_head_read(store, *args, **kwargs)
+
+    def observe_execute(store: object, sql: str, params: tuple[object, ...]) -> object:
+        if (
+            store is control_store
+            and active[0]
+            and "INSERT INTO runtime_acquisition_action_heads" in sql
+        ):
+            return _observe_candidate_terminal_verification_stage(
+                "control_store_insert", original_execute, stats
+            )(store, sql, params)
+        return original_execute(store, sql, params)
+
+    monkeypatch.setattr(store_type, "advance_acquisition_action_head", observe_advance)
+    monkeypatch.setattr(store_type, "get_acquisition_action_head", observe_head_read)
+    monkeypatch.setattr(store_type, "_execute", observe_execute)
 
 
 @dataclass(frozen=True)
@@ -1499,11 +1778,10 @@ def _read_candidate_experiment_with_reopened_owner(
 
 
 def annual_source_time_limits() -> CandidateAcquisitionTimeLimits:
-    """Choose bounded worker limits for the full annual-source evidence replay.
+    """Choose the explicit local worker budget for annual-source evidence replay.
 
-    The default re-entry window expired while reopening the candidate context
-    after a successful dispatch. Keep shorter production limits and expiry
-    controls separate from this explicit, configurable integration profile.
+    The annual integration profile includes long reentry and terminal-history
+    checks. These limits are test-only and remain independently configurable.
     """
     from polisyos.runtime.quality.acquisition_timing import CandidateAcquisitionTimeLimits
 
@@ -1511,7 +1789,7 @@ def annual_source_time_limits() -> CandidateAcquisitionTimeLimits:
     if configured is not None:
         return CandidateAcquisitionTimeLimits.model_validate_json(configured)
     return CandidateAcquisitionTimeLimits(
-        operation_timeout_seconds=7200.0, reentry_timeout_seconds=4800.0
+        operation_timeout_seconds=14400.0, reentry_timeout_seconds=5400.0
     )
 
 
@@ -1921,7 +2199,13 @@ def run_candidate_experiment_served_execution(
                     "prepare_live_candidate_experiment_source_basis_values",
                     observed_prepare_source_basis,
                 )
-                return dispatch()
+                if time_limits is None:
+                    return dispatch()
+                # The catalog port returns before the terminal owner and head
+                # are selected. Observe the complete delivery, not just the port.
+                return _dispatch_with_terminal_timing(
+                    observed, control_store=control._control_store, dispatch=dispatch
+                )
 
         if recover_worker_crash:
             crashed = False

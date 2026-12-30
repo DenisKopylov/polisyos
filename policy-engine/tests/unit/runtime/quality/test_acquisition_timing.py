@@ -181,8 +181,10 @@ def test_annual_source_timing_profile_is_scoped_and_reports_expiry(
     baseline = timing.CandidateAcquisitionTimeLimits()
     monkeypatch.delenv(key, raising=False)
     selected = annual_source_time_limits()
-    assert selected.operation_timeout_seconds > selected.reentry_timeout_seconds
-    assert selected.reentry_timeout_seconds > baseline.reentry_timeout_seconds
+    assert selected.operation_timeout_seconds == 14400.0
+    assert selected.reentry_timeout_seconds == 5400.0
+    assert baseline.operation_timeout_seconds == 3600.0
+    assert baseline.reentry_timeout_seconds == 1200.0
     monkeypatch.setenv(key, '{"operation_timeout_seconds":1,"reentry_timeout_seconds":0.5}')
     limits = annual_source_time_limits()
     assert limits.reentry_timeout_seconds == 0.5
@@ -196,3 +198,90 @@ def test_annual_source_timing_profile_is_scoped_and_reports_expiry(
     monkeypatch.setenv(key, '{"operation_timeout_seconds":0}')
     with pytest.raises(ValidationError):
         annual_source_time_limits()
+
+
+def test_terminal_verification_timing_is_bounded_and_preserves_operation(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Print primitive timings while returning or re-raising the original outcome."""
+    from tests._helpers import candidate_experiment_served_execution as served_execution
+
+    wall = iter((1.0, 3.0, 4.0, 7.0))
+    cpu = iter((10.0, 12.0, 15.0, 16.0))
+    monkeypatch.setattr(served_execution, "perf_counter", lambda: next(wall))
+    monkeypatch.setattr(served_execution, "process_time", lambda: next(cpu))
+    stats = served_execution.CandidateExperimentTerminalVerificationStats()
+
+    success = served_execution._observe_candidate_terminal_verification_stage(
+        "owner_full_revalidation", lambda: "same-result", stats
+    )
+    assert success() == "same-result"
+
+    marker = ValueError("preserve exact failure")
+
+    def fail() -> object:
+        raise marker
+
+    refused = served_execution._observe_candidate_terminal_verification_stage(
+        "owner_full_revalidation", fail, stats
+    )
+    with pytest.raises(ValueError) as caught:
+        refused()
+    assert caught.value is marker
+
+    payload = served_execution._candidate_terminal_verification_timing_payload(stats)
+    assert payload["nested_spans_overlap"] is True
+    assert payload["stages"] == {
+        "owner_full_revalidation": {
+            "calls": 2,
+            "failures": 1,
+            "wall_seconds": 5.0,
+            "cpu_seconds": 3.0,
+            "max_wall_seconds": 3.0,
+        }
+    }
+    served_execution._emit_candidate_terminal_verification_timing(stats)
+    output = capsys.readouterr().out
+    assert output.startswith("CANDIDATE_TERMINAL_VERIFICATION_TIMING ")
+    assert "same-result" not in output
+    assert "preserve exact failure" not in output
+
+
+def test_delivery_timing_includes_head_write_after_catalog_return(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Exercise installation on real owner methods and the delivery boundary."""
+    import json
+
+    from tests._helpers import candidate_experiment_served_execution as served
+
+    class ProbeStore:
+        def get_acquisition_action_head(self) -> int:
+            return 17
+
+        def _execute(self, sql: str, params: tuple[object, ...]) -> int:
+            return 1
+
+        def advance_acquisition_action_head(self) -> int:
+            assert self.get_acquisition_action_head() == 17
+            self._execute("INSERT INTO runtime_acquisition_action_heads", ())
+            return self.get_acquisition_action_head()
+
+    store = ProbeStore()
+    original = ProbeStore.advance_acquisition_action_head
+
+    def dispatch() -> str:
+        assert store.advance_acquisition_action_head() == 17
+        return "retained"
+
+    with monkeypatch.context() as scope:
+        assert (
+            served._dispatch_with_terminal_timing(scope, control_store=store, dispatch=dispatch)
+            == "retained"
+        )
+    assert ProbeStore.advance_acquisition_action_head is original
+    payload = json.loads(
+        capsys.readouterr().out.split("CANDIDATE_TERMINAL_VERIFICATION_TIMING ")[-1]
+    )
+    for name in ("control_store_advance", "control_store_insert", "control_store_head_readback"):
+        assert payload["stages"][name]["calls"] == 1

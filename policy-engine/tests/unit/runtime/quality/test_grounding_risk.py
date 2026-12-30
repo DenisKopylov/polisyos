@@ -22,6 +22,8 @@ from tests.unit.runtime.quality.test_grounding_bind import (
     _false_analog_probe,
     _pure_synonym_probe,
     _reference,
+    _tax_atom,
+    _with_contested_edge,
 )
 
 
@@ -34,6 +36,63 @@ def test_refused_candidate_does_not_spend_any_admission_budget() -> None:
     assert result.decision == "abstain"
     assert result.production_promotable is False
     assert result.risk_ledger.total_spend == 0.0
+
+
+def test_unconfirmed_support_cannot_charge_before_confirmed_singleton(tmp_path: Path) -> None:
+    """Only a singleton with confirmed scoped support can enter run admission."""
+    reference = _reference(include_legal_associations=False)
+    engine = GroundingRelationEngine(reference)
+    candidate = engine.certificate_for(_pure_synonym_probe(engine), proposal_id="support-gate")
+    tax_atom = _tax_atom(engine)
+    contested_reference = _with_contested_edge(reference, tax_atom.edge_scope[0])
+    budget = GroundingRunBudget.for_contract_testing(tmp_path, run_id="support-gate-run")
+
+    # Isolate the live scoped-support predicate; other tests keep replay and epoch checks on.
+    denied_gate = GroundingBindGate.for_contract_testing(
+        contested_reference,
+        calibration_seed_anchor=True,
+        disable_certificate_revalidation=True,
+        disable_epoch_binding=True,
+        run_budget=budget,
+    )
+    denied = denied_gate.certificate_for(candidate)
+
+    assert candidate.selected_relation == "exact"
+    assert denied.decision == "abstain"
+    assert denied.decisive_reason == "robust_singleton_empty"
+    assert denied.safe_t.safe_atom_ids == ()
+    exact_candidates = [item for item in denied.safe_t.candidates if item.relation == "exact"]
+    assert len(exact_candidates) == 1
+    assert exact_candidates[0].safe is False
+    assert exact_candidates[0].reason == "support_not_confirmed"
+    assert exact_candidates[0].support_statuses[tax_atom.edge_scope[0]] == "contested"
+    assert exact_candidates[0].support_statuses == {
+        key: str(value["status"])
+        for key, value in sorted(
+            contested_reference.reference_lift(exact_candidates[0].support_edge_scope).items()
+        )
+    }
+    assert denied.risk_ledger.total_spend == 0.0
+    assert budget.to_payload()["admission_count"] == 0
+
+    allowed_gate = GroundingBindGate.for_contract_testing(
+        reference,
+        calibration_seed_anchor=True,
+        run_budget=budget,
+    )
+    allowed = allowed_gate.certificate_for(candidate)
+
+    assert allowed.decision == "bind"
+    assert allowed.safe_t.robust_singleton is True
+    assert allowed.safe_t.safe_atom_ids == (allowed.bound_atom_id,)
+    bound_candidates = [item for item in allowed.safe_t.candidates if item.safe]
+    assert len(bound_candidates) == 1
+    assert all(status == "confirmed" for status in bound_candidates[0].support_statuses.values())
+    assert allowed.run_admission is not None
+    assert allowed.run_admission.status == "admitted"
+    assert allowed.run_admission.charged_this_attempt == 0.01
+    assert allowed.production_promotable is False
+    assert budget.to_payload()["admission_count"] == 1
 
 
 def _exercise(tmp_path: Path):

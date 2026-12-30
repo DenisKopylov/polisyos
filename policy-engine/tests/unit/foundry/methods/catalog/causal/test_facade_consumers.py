@@ -97,6 +97,30 @@ def test_supported_facade_monkeypatch_executes_real_leaf_and_restores(
     assert identification.id_with_oracle_fallback is original
 
 
+def test_direct_api_consumer_opens_only_the_engine_binding_and_rejects_its_removal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real API owner is consumed directly; private module names are not exports."""
+    api = importlib.import_module(f"{causal_engine.__name__}.api")
+    assert api.CausalEngine is causal_engine.CausalEngine
+    assert api.__all__ == ["CausalEngine"]
+    assert causal_engine.__all__ == ["CausalEngine", "DataReadinessBlockedError"]
+    assert "_discovery" not in vars(api)
+    assert "_identification" not in vars(api)
+
+    namespace: dict[str, object] = {}
+    exec(f"from {api.__name__} import *", namespace)  # noqa: S102
+    assert set(namespace) - {"__builtins__"} == set(api.__all__)
+    namespace.clear()
+    exec(f"from {api.__name__} import CausalEngine", namespace)  # noqa: S102
+    assert namespace["CausalEngine"] is api.CausalEngine
+
+    with monkeypatch.context() as patch:
+        patch.delattr(api, "CausalEngine")
+        with pytest.raises(ImportError):
+            exec(f"from {api.__name__} import CausalEngine", {})  # noqa: S102
+
+
 def test_export_identity_proxy_misses_deleted_monkeypatch_bridge(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -523,8 +547,6 @@ def test_repository_literal_facade_imports_resolve() -> None:
         for filename, module, binding in (
             ("__init__.py", "artifacts", "_artifacts"),
             ("api.py", "artifacts", "_artifacts"),
-            ("api.py", "discovery", "_discovery"),
-            ("api.py", "identification", "_identification"),
             ("discovery.py", "artifacts", "_artifacts"),
             ("estimation.py", "artifacts", "_artifacts"),
             ("identification.py", "artifacts", "_artifacts"),
@@ -536,6 +558,31 @@ def test_repository_literal_facade_imports_resolve() -> None:
         for row in internal_sibling_occurrences
     }
     assert expected_internal_absolute <= actual_internal
+    api_path = (
+        f"policy-engine/src/{_CAUSAL_PREFIX.replace('.', '/')}/causal_engine/api.py"
+    )
+    expected_api_imports = {
+        (
+            api_path,
+            f"{_CAUSAL_PREFIX}.causal_engine.{module}",
+            (binding,),
+            import_form,
+        )
+        for module, binding, import_form in (
+            ("artifacts", "_artifacts", "absolute"),
+            ("artifacts", "CausalEngineArtifactsMixin", "relative"),
+            ("discovery", "CausalEngineDiscoveryMixin", "relative"),
+            ("estimation", "CausalEngineEstimationMixin", "relative"),
+            ("identification", "CausalEngineIdentificationMixin", "relative"),
+            ("sensitivity", "CausalEngineSensitivityMixin", "relative"),
+        )
+    }
+    actual_api_imports = {
+        (row["path"], row["module"], tuple(row["names"]), row["import_form"])
+        for row in internal_sibling_occurrences
+        if row["path"] == api_path
+    }
+    assert actual_api_imports == expected_api_imports
     assert parsed + len(gaps) == len(paths)
     assert occurrences  # An empty measurement cannot qualify the supported consumers.
 

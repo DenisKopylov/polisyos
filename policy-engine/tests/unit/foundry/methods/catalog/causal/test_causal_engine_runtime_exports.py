@@ -21,9 +21,9 @@ from polisyos.foundry.methods.catalog.causal.causal_engine import (
 )
 
 EXPECTED_ORDERED_BINDINGS_SHA256 = (
-    "e7ed9d8a1621debc039e8bf83e68b9267d70b214b2bd24147eabd37524b32fa2"
+    "58b2b2bbb106c956c45c5709335f43ee3c587a7f7a658a9e1dfb9266afde1d19"
 )
-EXPECTED_SORTED_BINDINGS_SHA256 = "4919b9f2996da073e05112aee64489a6b7aa0e2866e08a18dcd24483db662bb2"
+EXPECTED_SORTED_BINDINGS_SHA256 = "dbe2361ce980a298d6b512f6bb746efc849bfa8a3bfe5444467ddf32d35c64cb"
 EXPECTED_CURATED_IR_ROUTES = (
     ("ArtifactRefModel", "polisyos.ir", "polisyos.ir.registry.refs"),
     ("ArtifactStore", "polisyos.ir", "polisyos.ir.artifacts"),
@@ -56,6 +56,15 @@ EXPECTED_CURATED_IR_ROUTES = (
     ("put_json_artifact", "polisyos.ir", "polisyos.ir.artifacts"),
 )
 MIXIN_MODULES = (discovery, estimation, identification, sensitivity)
+PRIVATE_ARTIFACT_BINDINGS = frozenset(
+    {
+        "_dml_observational_fields",
+        "_dml_positivity_payload",
+        "_TwinBindingError",
+        "_twin_condition",
+        "_twin_level",
+    }
+)
 
 
 def _module_runtime_bindings(module: ast.Module) -> set[str]:
@@ -105,9 +114,11 @@ def _assert_import_bindings_are_exact_owner_objects(module: ast.Module) -> None:
 def test_artifact_exports_equal_its_source_derived_runtime_bindings() -> None:
     names = artifacts.__all__
     tree = ast.parse(Path(artifacts.__file__).read_text(encoding="utf-8"))
+    runtime_bindings = _module_runtime_bindings(tree)
 
     assert len(names) == len(set(names))
-    assert set(names) == _module_runtime_bindings(tree)
+    assert runtime_bindings >= PRIVATE_ARTIFACT_BINDINGS
+    assert set(names) == runtime_bindings - PRIVATE_ARTIFACT_BINDINGS
     assert hashlib.sha256("\n".join(names).encode()).hexdigest() == (
         EXPECTED_ORDERED_BINDINGS_SHA256
     )
@@ -116,6 +127,32 @@ def test_artifact_exports_equal_its_source_derived_runtime_bindings() -> None:
     )
     assert all(hasattr(artifacts, name) for name in names)
     assert len(EXPECTED_CURATED_IR_ROUTES) == 29
+
+
+def test_private_artifact_bindings_remain_internal_and_outside_star_imports() -> None:
+    """Private bindings stay addressable by internal consumers, not module exports."""
+    assert PRIVATE_ARTIFACT_BINDINGS.isdisjoint(artifacts.__all__)
+    assert all(hasattr(artifacts, name) for name in PRIVATE_ARTIFACT_BINDINGS)
+
+    namespace: dict[str, object] = {}
+    exec(f"from {artifacts.__name__} import *", namespace)  # noqa: S102
+    assert set(namespace) - {"__builtins__"} == set(artifacts.__all__)
+    assert PRIVATE_ARTIFACT_BINDINGS.isdisjoint(namespace)
+
+    assert estimation.__dict__["_artifacts"] is artifacts
+    source = ast.parse(Path(estimation.__file__).read_text(encoding="utf-8"))
+    artifact_attributes = {
+        node.attr
+        for node in ast.walk(source)
+        if isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "_artifacts"
+    }
+    assert {
+        "_dml_observational_fields",
+        "_dml_positivity_payload",
+        "_TwinBindingError",
+    } <= artifact_attributes
 
 
 def test_runtime_imports_keep_the_exact_objects_from_their_owner_modules() -> None:

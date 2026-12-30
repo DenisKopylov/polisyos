@@ -223,10 +223,16 @@ def served_blocked_generic_source_case(
     selected_problem = problem
     if selected_problem is None:
         problem_data = _fiscal_problem().model_dump(mode="json")
-        problem_data["nl_provenance"]["raw_request"] = (
-            "Evaluate one bounded tax subsidy and estimate the FY2026 opening balance in USD. "
+        raw_request = (
+            "Evaluate one bounded tax subsidy using the public-benefit fund's opening cash in USD. "
             "Do not promote generated candidates."
         )
+        problem_data["nl_provenance"]["raw_request"] = raw_request
+        for constraint in problem_data["constraints"]:
+            if constraint.get("constraint_id") == "shadow_only":
+                source_text = constraint["source_text"]
+                assert source_text in raw_request
+                constraint["description"] = source_text
         selected_problem = DesignProblem.model_validate(problem_data)
     if deployment_security is not None and deployment_security_factory is not None:
         raise ValueError("served_security_bundle_and_factory_are_mutually_exclusive")
@@ -344,6 +350,16 @@ def served_blocked_generic_source_case(
     with TestClient(app) as client:
         service = app.state._control_service
         stop_embedded_control_worker(service)
+        from tests._helpers.local_nl_fixture import install_local_nl_fixture
+
+        llm_profile_id = install_local_nl_fixture(
+            service,
+            controlled_candidate_gateway,
+            tmp_path,
+            model_id=model_id,
+            questions=(selected_problem.nl_provenance.raw_request,),
+            include_consolidation=False,
+        )
         if before_dispatch is not None:
             before_dispatch(
                 service=service,
@@ -364,6 +380,7 @@ def served_blocked_generic_source_case(
             json={
                 "request": selected_problem.nl_provenance.raw_request,
                 "llm_model": model_id,
+                "llm_profile_ids": [llm_profile_id],
                 "max_iterations": 1,
                 "run_budget_usd": 5.0,
                 "run_budget_scope": "metered_paid_producers_and_bounded_candidate",

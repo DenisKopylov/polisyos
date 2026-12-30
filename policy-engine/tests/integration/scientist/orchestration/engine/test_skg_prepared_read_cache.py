@@ -130,9 +130,7 @@ def _seed_skg(path: Path) -> None:
     try:
         connection.execute("CREATE TABLE ac_skg_versions(version_id INTEGER)")
         connection.execute("INSERT INTO ac_skg_versions VALUES (7)")
-        connection.execute(
-            "CREATE TABLE ac_skg_articles(openalex_id VARCHAR, retracted BOOLEAN)"
-        )
+        connection.execute("CREATE TABLE ac_skg_articles(openalex_id VARCHAR, retracted BOOLEAN)")
         connection.execute("INSERT INTO ac_skg_articles VALUES ('W1', FALSE)")
         connection.execute(
             """

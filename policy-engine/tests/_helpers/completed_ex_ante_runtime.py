@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from _helpers.control_worker import dispatch_one_control_job
 from polisyos.core.artifacts import artifact_ref_identity_key, validate_core_model_json_artifact
@@ -39,9 +39,16 @@ def launch_completed_workflow(
     return launch, job
 
 
-def selected_ex_ante_request(prepared: dict[str, Any]) -> WorkflowRunRequest:
-    """Prepare the selected request without executing or forging a result."""
+def selected_ex_ante_request(
+    prepared: dict[str, Any],
+    *,
+    control_plane_transition: Literal["workspace_loop", "legacy_shadow"],
+) -> WorkflowRunRequest:
+    """Prepare a selected candidate-vector request without fabricating a result."""
     from polisyos.core.contracts.method_input import RegistrySlotInputPortSource
+
+    if prepared.get("candidate_entity_vector_inputs") is None:
+        raise ValueError("completed_ex_ante_selected_candidate_vectors_required")
 
     plan = ExecutionPlan(
         schema_version="1.2",
@@ -68,13 +75,12 @@ def selected_ex_ante_request(prepared: dict[str, Any]) -> WorkflowRunRequest:
         trinity_bundle_ref=prepared["trinity_ref"],
         registry_bundle_ref=prepared["registry_ref"],
         params={
-            "control_plane_transition": "legacy_shadow",
+            # This witness must reach the policy-design Foundry graph. The
+            # execution plan and metric binding alone do not select that DAG.
+            "workflow_id": "scientist_policy_design",
+            "control_plane_transition": control_plane_transition,
             "capture_method_metric_environment": True,
-            **(
-                {"candidate_entity_vector_inputs": prepared["candidate_entity_vector_inputs"]}
-                if prepared.get("candidate_entity_vector_inputs") is not None
-                else {}
-            ),
+            "candidate_entity_vector_inputs": prepared["candidate_entity_vector_inputs"],
             "method_metric_bindings": [
                 {
                     "objective_id": "objective_ex_ante_mean_change",
@@ -88,10 +94,18 @@ def selected_ex_ante_request(prepared: dict[str, Any]) -> WorkflowRunRequest:
 
 
 def launch_completed_ex_ante_source(
-    service: Any, prepared: dict[str, Any], principal: RuntimePrincipal
+    service: Any,
+    prepared: dict[str, Any],
+    principal: RuntimePrincipal,
+    *,
+    control_plane_transition: Literal["legacy_shadow"],
 ) -> dict[str, Any]:
-    """Execute prepared inputs through real Runtime, compiler and projection owners."""
-    launch, job = launch_completed_workflow(service, selected_ex_ante_request(prepared), principal)
+    """Execute the candidate-only method producer and read its actual selection."""
+    launch, job = launch_completed_workflow(
+        service,
+        selected_ex_ante_request(prepared, control_plane_transition=control_plane_transition),
+        principal,
+    )
     with tenant_scope(None, tenant_id=principal.tenant_id, cell_id=principal.cell_id):
         selected = service.get_method_execution_selection(
             run_id=launch.run_id, tenant_id=principal.tenant_id, cell_id=principal.cell_id
@@ -103,6 +117,9 @@ def launch_completed_ex_ante_source(
         selected,
         job.progress.get("phase"),
         job.progress.get("quality_scorecard", {}).get("quality_status"),
+        job.progress.get("method_execution_producer_diagnostic"),
+        job.progress.get("failure"),
+        job.method_execution_selection,
     )
     assert selected.metric_verification_status == "verified", selected
     assert selected.source_candidate_ref == prepared["candidate_ref"]

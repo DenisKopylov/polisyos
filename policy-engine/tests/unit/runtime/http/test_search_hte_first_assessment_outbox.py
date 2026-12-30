@@ -1698,7 +1698,10 @@ def test_owned_hte_outbox_records_first_assessment_without_authority_promotion(
         assert isinstance(selection, dict)
         selected_hte = selection.get("hte")
         assert isinstance(selected_hte, dict)
-        assert selected_hte.get("kind") == "interval_estimate", selected_hte
+        assert selected_hte.get("kind") == "interval_estimate", (
+            f"source_mode={source_mode}; selected_hte="
+            f"{json.dumps(selected_hte, ensure_ascii=False, sort_keys=True)}"
+        )
         outcome_ref = HTEOutcomeRef.model_validate(selection.get("hte_outcome_ref"), strict=True)
         inference_basis_ref = ATEInferenceBasisRef.model_validate(
             selection.get("inference_basis_ref"), strict=True

@@ -16,6 +16,9 @@ from _helpers.completed_ex_ante_runtime import (
 )
 from _helpers.control_worker import stop_embedded_control_worker
 from unit.runtime.http.test_observational_method_runtime import (
+    c48_authorized_comparison_runtime_api_env as c48_authorized_comparison_runtime_api_env,
+)
+from unit.runtime.http.test_observational_method_runtime import (
     c48_isolated_runtime_api_env as c48_isolated_runtime_api_env,
 )
 from unit.scientist.nodes.builtins.decide.test_policy_runtime_method_metrics import (
@@ -28,7 +31,6 @@ from polisyos.core.contracts.foundry import ExecPlan, MethodExecutionBundle, Pro
 from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.foundry.execute import read_state_snapshot_inputs_bounded
 from polisyos.runtime.http.execution_policy import RuntimePrincipal
-from polisyos.runtime.http.security import build_fixture_identity_claims
 from polisyos.scientist.nodes.builtins.decide import policy_runtime_method_metrics
 from polisyos.scientist.orchestration.engine.state import ExperimentState
 
@@ -39,11 +41,11 @@ def test_identical_inputs_complete_two_real_sources_and_refuse_duplicate_ranking
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Two real jobs reproduce mean1; duplicate identity never becomes a frontier."""
-    env: dict[str, Any] = request.getfixturevalue("c48_isolated_runtime_api_env")
+    env: dict[str, Any] = request.getfixturevalue("c48_authorized_comparison_runtime_api_env")
     service = env["app"].state._control_service
     stop_embedded_control_worker(service)
     store = service._artifact_store
-    principal = RuntimePrincipal.from_user_claims(build_fixture_identity_claims())
+    principal = RuntimePrincipal.from_user_claims(env["comparison_claims"])
     assert principal.authenticated and principal.fixture_identity
     assert (principal.tenant_id, principal.cell_id) == (env["tenant_a"], env["cell_a"])
     scope = {"tenant_id": principal.tenant_id, "cell_id": principal.cell_id}
@@ -55,8 +57,21 @@ def test_identical_inputs_complete_two_real_sources_and_refuse_duplicate_ranking
             artifact_store=store,
             scenario_values=(11.0, 18.0, 44.0),
             prepare_only=True,
+            state_vector_source=True,
         )
-    sources = [launch_completed_ex_ante_source(service, prepared, principal) for _ in range(2)]
+    assert set(prepared["candidate_entity_vector_inputs"]["by_port"]) == {
+        "baseline",
+        "scenario",
+    }
+    sources = [
+        launch_completed_ex_ante_source(
+            service,
+            prepared,
+            principal,
+            control_plane_transition="legacy_shadow",
+        )
+        for _ in range(2)
+    ]
     assert len({row["launch"].job_id for row in sources}) == 2
     assert len({row["launch"].run_id for row in sources}) == 2
     contracts = []

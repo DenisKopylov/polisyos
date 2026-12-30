@@ -15,7 +15,11 @@ from typing import Any, Self
 from uuid import uuid4
 
 import pytest
-from _helpers.completed_ex_ante_runtime import launch_completed_ex_ante_source
+from _helpers.completed_ex_ante_runtime import (
+    launch_completed_ex_ante_source,
+    launch_completed_workflow,
+    selected_ex_ante_request,
+)
 from _helpers.control_worker import stop_embedded_control_worker
 
 from polisyos.core.artifacts import load_core_json_artifact, validate_core_model_json_artifact
@@ -78,6 +82,7 @@ from polisyos.scientist.nodes.builtins.decide.run_policy_blueprint_runtime impor
     _PolicyRuntimeWorkflowEngine,
 )
 from polisyos.scientist.nodes.builtins.state_keys import (
+    ARTIFACT_JUDGE_VERDICT_REF,
     ARTIFACT_OPTIMIZATION_AMBIGUITY_CERTIFICATE_REF,
     ARTIFACT_POLICY_OUTPUT_BUNDLE_REF,
     ARTIFACT_VALIDATION_REPORT_REF,
@@ -329,7 +334,9 @@ def _launch_with_ad01_cas_failure_diagnostics(
                                 {
                                     "phase": "workflow_dispatch_and_source_readback",
                                     "dependency": "content_addressed_storage",
-                                    "operation_label": resilience._runtime_cas_operation_label(func),
+                                    "operation_label": resilience._runtime_cas_operation_label(
+                                        func
+                                    ),
                                     "blocking_wait": exc.diagnostic(),
                                 }
                             )
@@ -369,7 +376,12 @@ def _launch_with_ad01_cas_failure_diagnostics(
             completed_ex_ante_runtime, "dispatch_one_control_job", dispatch_with_scope
         )
         try:
-            return launch_completed_ex_ante_source(service, prepared, principal)
+            return launch_completed_ex_ante_source(
+                service,
+                prepared,
+                principal,
+                control_plane_transition="legacy_shadow",
+            )
         except Exception:
             with capture_lock:
                 events = captured.copy()
@@ -454,7 +466,11 @@ def test_real_completed_owner_is_reselected_for_current_vector_write(
     assert (principal.tenant_id, principal.cell_id) == (tenant, cell)
     with tenant_scope(None, tenant_id=tenant, cell_id=cell):
         prepared = _exercise_public_execute_method_metric_source(
-            tmp_path / "source", monkeypatch, artifact_store=store, prepare_only=True
+            tmp_path / "source",
+            monkeypatch,
+            artifact_store=store,
+            prepare_only=True,
+            state_vector_source=True,
         )
     completed = _launch_with_ad01_cas_failure_diagnostics(service, prepared, principal, monkeypatch)
     with tenant_scope(None, tenant_id=tenant, cell_id=cell):
@@ -502,6 +518,67 @@ def test_real_completed_owner_is_reselected_for_current_vector_write(
         } <= roles
 
 
+def test_default_workflow_without_design_signal_keeps_candidate_result_in_legacy_shadow(
+    runtime_api_env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The default DAG can emit a candidate result without promoting its authority."""
+    service = runtime_api_env["app"].state._control_service
+    stop_embedded_control_worker(service)
+    store = service._artifact_store
+    tenant, cell = runtime_api_env["tenant_a"], runtime_api_env["cell_a"]
+    principal = RuntimePrincipal.from_user_claims(build_fixture_identity_claims())
+    assert principal.authenticated and principal.fixture_identity
+    assert (principal.tenant_id, principal.cell_id) == (tenant, cell)
+    with tenant_scope(None, tenant_id=tenant, cell_id=cell):
+        prepared = _exercise_public_execute_method_metric_source(
+            tmp_path / "default-source",
+            monkeypatch,
+            artifact_store=store,
+            prepare_only=True,
+            state_vector_source=True,
+        )
+    request = selected_ex_ante_request(prepared, control_plane_transition="legacy_shadow")
+    params = dict(request.params)
+    params.pop("workflow_id")
+    request = request.model_copy(update={"params": params})
+    launch, job = launch_completed_workflow(service, request, principal)
+
+    assert job.state == "completed" and job.progress["phase"] == "legacy_workflow_shadow"
+    assert job.progress["authority_path"] == "legacy_shadow"
+    approval_projection = job.progress.get("approval_projection")
+    assert isinstance(approval_projection, dict)
+    assert approval_projection.get("state") == "candidate_only"
+    assert approval_projection.get("eligible") is False
+    assert "legacy_shadow_candidate_only" in approval_projection.get("reasons", [])
+    from polisyos.core.contracts.runtime import GraphMethodExecutionSelection
+
+    assert job.method_execution_selection is not None
+    job_selection = GraphMethodExecutionSelection.model_validate(job.method_execution_selection)
+    assert job_selection.run_id == launch.run_id
+    assert job_selection.source_candidate_ref == prepared["candidate_ref"]
+    with tenant_scope(None, tenant_id=tenant, cell_id=cell):
+        selected = service.get_method_execution_selection(
+            run_id=launch.run_id, tenant_id=tenant, cell_id=cell
+        )
+        state_ref = service._legacy_scientist_final_state_ref(job=job)
+        assert state_ref is not None
+        final_state = validate_core_model_json_artifact(ExperimentState, store, state_ref)
+    assert final_state.params["workflow_id"] == "scientist_default"
+    assert selected == job_selection
+    assert job_selection.metric_verification_status == "verified"
+    assert (
+        final_state.artifacts_index["simulation_result_ref"] == job_selection.simulation_result_ref
+    )
+    assert (
+        final_state.artifacts_index["method_execution_bundle_ref"]
+        == job_selection.method_execution_bundle_ref
+    )
+    assert (
+        final_state.artifacts_index["method_metric_binding_set_ref"]
+        == job_selection.method_metric_binding_set_ref
+    )
+
+
 def test_measured_zero_is_not_an_empty_or_partial_funnel_approval(
     runtime_api_env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -519,6 +596,7 @@ def test_measured_zero_is_not_an_empty_or_partial_funnel_approval(
             monkeypatch,
             artifact_store=store,
             prepare_only=True,
+            state_vector_source=True,
             baseline_values=baseline,
             scenario_values=(12.0, 18.0),
         )
@@ -956,23 +1034,18 @@ def _assert_zero_funnel_projection(
             built = BuildPolicyOutputBundleNode().execute(
                 ctx, ExperimentState.model_validate_json(state.model_dump_json())
             )
-            # Candidate scope retains audit evidence when the independent
-            # analyst-facing publication gate refuses this incomplete case.
-            assert built.status == "fail" and built.error.code == "phase5_validation_failed"
-            assert ARTIFACT_POLICY_OUTPUT_BUNDLE_REF not in built.state.artifacts_index
-            validation_ref = built.state.artifacts_index[ARTIFACT_VALIDATION_REPORT_REF]
-            (bundle_edge,) = [
-                edge
-                for edge in fresh_store.get_manifest(validation_ref).inputs
-                if edge.role == "artifact"
-            ]
-            assert bundle_edge.manifest_profile_sha256
-            bundle_ref = ArtifactRef(
-                artifact_id=bundle_edge.artifact_id,
-                kind="scientist.policy_artifact_bundle",
-                media_type="application/json",
-                manifest_profile_sha256=bundle_edge.manifest_profile_sha256,
+            # Candidate-only output keeps its replayable audit while withholding
+            # Phase-5 publication and judge authority.
+            assert built.status == "ok", built.error
+            assert ARTIFACT_POLICY_OUTPUT_BUNDLE_REF in built.state.artifacts_index
+            assert ARTIFACT_VALIDATION_REPORT_REF not in built.state.artifacts_index
+            assert ARTIFACT_JUDGE_VERDICT_REF not in built.state.artifacts_index
+            assert any(
+                event.code == "policy_output_bundle.candidate_only_not_published"
+                and event.attrs.get("publication_authorization") == "not_established"
+                for event in built.events
             )
+            bundle_ref = built.state.artifacts_index[ARTIFACT_POLICY_OUTPUT_BUNDLE_REF]
             bundle = load_policy_artifact_bundle(fresh_store, bundle_ref)
             audit = load_replayable_audit_bundle(fresh_store, bundle.replayable_audit_bundle_ref)
             recorded = audit.runtime_params_snapshot["funnel_outcome"]

@@ -16,6 +16,10 @@ from polisyos.fabric.connectors.sources.event_stream import EventStreamConnector
 from polisyos.fabric.data_plane import streaming
 from polisyos.fabric.data_plane.cursor_store import CursorStore
 from polisyos.fabric.data_plane.watermark import WindowPolicy
+from polisyos.fabric.quality.processing_guarantees import (
+    OutOfOrderPolicy,
+    stream_processing_contract,
+)
 from polisyos.runtime.http.services.lineage import LineageService
 from tests._helpers.source_progress import finite_source_reader
 
@@ -69,6 +73,9 @@ async def test_selected_window_withholds_withdrawn_contributor_and_preserves_ind
             runtime_options=streaming.StreamRuntimeOptions(
                 batch_size=1,
                 window_policy=WindowPolicy(strategy=WindowStrategy.TUMBLING, size=10),
+                processing_contract=stream_processing_contract().model_copy(
+                    update={"out_of_order": OutOfOrderPolicy(max_lateness_seconds=0)}
+                ),
             ),
         )
         assert len(result.chunk_refs) == 4 and len(result.window_refs) == 2

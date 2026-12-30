@@ -469,6 +469,34 @@ def test_tumbling_late_correction_is_order_independent_across_restart() -> None:
     ]
 
 
+def test_tumbling_300_second_lateness_retains_rows_across_restore() -> None:
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    policy = WindowPolicy(WindowStrategy.TUMBLING, size=10, timestamp_field="event_time")
+    rows = [
+        {"event_time": (base + timedelta(seconds=5)).isoformat(), "value": "first"},
+        {"event_time": (base + timedelta(seconds=9)).isoformat(), "value": "second"},
+    ]
+    accumulator = StreamWindowAccumulator(policy, allowed_lateness_seconds=300)
+    assert accumulator.add_rows(rows) == []
+    state = json.loads(json.dumps(accumulator.snapshot(), sort_keys=True))
+    assert [len(bucket["rows"]) for bucket in state["time_buckets"]] == [2]
+    assert accumulator.buffered_rows() == 2
+
+    resumed = StreamWindowAccumulator(policy, allowed_lateness_seconds=300)
+    resumed.restore(state)
+    assert resumed.snapshot() == state
+    _assert_accounting(resumed)
+
+    (emission,) = resumed.add_rows(
+        [{"event_time": (base + timedelta(seconds=310)).isoformat(), "value": "advance"}]
+    )
+    assert emission.row_count == 2
+    assert [row["value"] for row in emission.rows] == ["first", "second"]
+    assert resumed.buffered_rows() == 1
+    assert [len(bucket["rows"]) for bucket in resumed.snapshot()["time_buckets"]] == [1]
+    _assert_accounting(resumed)
+
+
 def test_tumbling_window_rejects_event_behind_committed_watermark() -> None:
     base = datetime(2026, 1, 1, tzinfo=UTC)
     first_bucket = int(base.timestamp() // 10)

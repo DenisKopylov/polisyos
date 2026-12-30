@@ -60,7 +60,7 @@ from polisyos.fabric.connectors.http_limits import read_bounded_response_body
 from polisyos.fabric.io.atomic import atomic_write_text, fsync_parent
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import AsyncIterator, Iterable, Mapping
 
     from polisyos.fabric.connectors.contracts.schema import DataSchema
 
@@ -746,6 +746,72 @@ class APISimulator:
 # ---------------------------------------------------------------------------
 
 
+class _MockContentStream:
+    """Expose fixture bytes through an aiohttp-style incremental body reader."""
+
+    def __init__(self, body: bytes, *, expected_length: str | None = None) -> None:
+        self._body = body
+        self._expected_length = expected_length
+        self._offset = 0
+        self._closed = False
+
+    def iter_chunked(self, chunk_size: int, /) -> AsyncIterator[bytes]:
+        """Yield at most ``chunk_size`` unread bytes at a time."""
+        if type(chunk_size) is not int or chunk_size < 1:
+            raise ValueError("chunk_size must be a positive integer")
+        return self._iterate_chunks(chunk_size)
+
+    async def _iterate_chunks(self, chunk_size: int) -> AsyncIterator[bytes]:
+        while not self._closed and self._offset < len(self._body):
+            end = min(self._offset + chunk_size, len(self._body))
+            chunk = self._body[self._offset : end]
+            self._offset = end
+            yield chunk
+        if (
+            not self._closed
+            and self._expected_length is not None
+            and str(len(self._body)) != self._expected_length
+        ):
+            import aiohttp
+
+            raise aiohttp.ClientPayloadError(
+                "replay fixture body does not match its declared Content-Length"
+            )
+
+    async def read(self) -> bytes:
+        """Read the remaining fixture bytes, raising on a truncated fixture."""
+        parts: list[bytes] = []
+        async for chunk in self.iter_chunked(max(1, len(self._body))):
+            parts.append(chunk)
+        return b"".join(parts)
+
+    def at_eof(self) -> bool:
+        """Return whether the fixture stream has been exhausted or closed."""
+        return self._closed or self._offset >= len(self._body)
+
+    def close(self) -> None:
+        """Stop further reads from this response stream."""
+        self._closed = True
+        self._offset = len(self._body)
+
+
+def _mock_response_expected_length(headers: dict[str, str]) -> str | None:
+    """Return a normalized identity-body length without parsing unbounded integers."""
+    content_encoding = ""
+    raw_length: str | None = None
+    for key, value in headers.items():
+        normalized_key = key.casefold()
+        if normalized_key == "content-encoding":
+            content_encoding = value.strip().casefold()
+        elif normalized_key == "content-length":
+            raw_length = value
+    if content_encoding not in {"", "identity"}:
+        return None
+    if raw_length is None or not raw_length.isascii() or not raw_length.isdecimal():
+        return None
+    return raw_length.lstrip("0") or "0"
+
+
 class _MockResponse:
     """
     Minimal response object that satisfies aiohttp.ClientResponse duck-typing.
@@ -758,18 +824,35 @@ class _MockResponse:
         self.status = status
         self.headers = headers
         self._body = body
+        self._body_cache: bytes | None = None
+        self.content = _MockContentStream(
+            body,
+            expected_length=_mock_response_expected_length(headers),
+        )
 
     async def read(self) -> bytes:
-        return self._body
+        if self._body_cache is None:
+            self._body_cache = await self.content.read()
+        return self._body_cache
 
     async def json(self, **kwargs: object) -> object:
-        return json.loads(self._body.decode("utf-8"))
+        del kwargs
+        return json.loads((await self.read()).decode("utf-8"))
 
     async def text(self, **kwargs: object) -> str:
-        return self._body.decode("utf-8")
+        del kwargs
+        return (await self.read()).decode("utf-8")
+
+    def close(self) -> None:
+        """Close the fixture response body stream."""
+        self.content.close()
+
+    def release(self) -> None:
+        """Release this response and prevent any further body reads."""
+        self.close()
 
     async def __aenter__(self) -> _MockResponse:
         return self
 
     async def __aexit__(self, *_: object) -> None:
-        pass
+        self.release()

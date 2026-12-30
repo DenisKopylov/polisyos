@@ -274,6 +274,168 @@ class TestAPISimulatorReplay:
             assert response.status == 200
 
     @pytest.mark.asyncio
+    async def test_replay_response_stream_reads_exact_limit_in_chunks_and_closes(
+        self, fixture_dir: tuple[Path, str, str]
+    ) -> None:
+        """A replayed body supports bounded incremental reads through exhaustion."""
+        from polisyos.fabric.connectors.http_limits import read_bounded_response_body
+
+        root, connector_id, dataset_id = fixture_dir
+        url = "http://localhost/api"
+        body = b'[{"id": 1}]'
+        simulator = APISimulator(
+            mode=SimulatorMode.REPLAY,
+            fixture_root=root,
+            connector_id=connector_id,
+            dataset_id=dataset_id,
+        )
+        progress: list[int] = []
+
+        async with simulator:
+            response = await simulator._handle_request("GET", url)
+            async with response:
+                selected = await read_bounded_response_body(
+                    response,
+                    connector_id=connector_id,
+                    url=url,
+                    max_response_bytes=len(body),
+                    max_decompressed_bytes=len(body),
+                    chunk_size=3,
+                    require_chunked=True,
+                    on_progress=progress.append,
+                )
+                assert selected == body
+                assert progress == [3, 6, 9, len(body)]
+                assert response.content.at_eof()
+                assert [chunk async for chunk in response.content.iter_chunked(3)] == []
+            assert response.content.at_eof()
+
+    @pytest.mark.asyncio
+    async def test_replay_response_stream_respects_over_limit_and_close(
+        self, fixture_dir: tuple[Path, str, str]
+    ) -> None:
+        """A replay stream cannot bypass the connector's bounded body reader."""
+        from polisyos.fabric.connectors.http_limits import (
+            HTTPBodyLimitExceededError,
+            read_bounded_response_body,
+        )
+
+        root, connector_id, dataset_id = fixture_dir
+        url = "http://localhost/api"
+        body = b'[{"id": 1}]'
+        simulator = APISimulator(
+            mode=SimulatorMode.REPLAY,
+            fixture_root=root,
+            connector_id=connector_id,
+            dataset_id=dataset_id,
+        )
+
+        async with simulator:
+            response = await simulator._handle_request("GET", url)
+            async with response:
+                with pytest.raises(HTTPBodyLimitExceededError):
+                    await read_bounded_response_body(
+                        response,
+                        connector_id=connector_id,
+                        url=url,
+                        max_response_bytes=len(body) - 1,
+                        max_decompressed_bytes=len(body) - 1,
+                        chunk_size=3,
+                        require_chunked=True,
+                    )
+                assert response.content.at_eof()
+            assert [chunk async for chunk in response.content.iter_chunked(3)] == []
+
+    @pytest.mark.asyncio
+    async def test_replay_response_stream_resumes_unread_bytes_after_cancellation(
+        self, fixture_dir: tuple[Path, str, str]
+    ) -> None:
+        """Cancellation after a chunk does not duplicate or lose the remaining body."""
+        import asyncio
+
+        root, connector_id, dataset_id = fixture_dir
+        url = "http://localhost/api"
+        body = b'[{"id": 1}]'
+        simulator = APISimulator(
+            mode=SimulatorMode.REPLAY,
+            fixture_root=root,
+            connector_id=connector_id,
+            dataset_id=dataset_id,
+        )
+
+        async with simulator:
+            response = await simulator._handle_request("GET", url)
+            async with response:
+                iterator = response.content.iter_chunked(3)
+                selected: list[bytes] = []
+
+                async def read_then_wait() -> None:
+                    selected.append(await anext(iterator))
+                    await asyncio.Event().wait()
+
+                task = asyncio.create_task(read_then_wait())
+                await asyncio.sleep(0)
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                await iterator.aclose()
+
+                remainder = [chunk async for chunk in response.content.iter_chunked(3)]
+                assert b"".join([*selected, *remainder]) == body
+                assert response.content.at_eof()
+
+    @pytest.mark.asyncio
+    async def test_replay_response_stream_rejects_declared_length_truncation(
+        self, tmp_path: Path
+    ) -> None:
+        """A short replay fixture cannot impersonate a complete HTTP response."""
+        import base64
+
+        import aiohttp
+
+        from polisyos.fabric.connectors.http_limits import read_bounded_response_body
+
+        connector_id = "truncated_connector"
+        dataset_id = "truncated_dataset"
+        url = "http://localhost/truncated"
+        body = b"short"
+        request_hash = _request_hash("GET", _canonicalize_url(url, None), "none", b"")
+        fixture = SimulatorFixture(
+            status_code=200,
+            headers={"Content-Length": "8"},
+            body=base64.b64encode(body).decode("ascii"),
+            captured_at="2026-01-01T00:00:00+00:00",
+            request_url=url,
+            request_method="GET",
+            request_hash=request_hash,
+            connector_id=connector_id,
+            dataset_id=dataset_id,
+            request_body_kind="none",
+            request_body="",
+        )
+        fixture.write(tmp_path / connector_id / dataset_id / f"{request_hash}.json")
+        simulator = APISimulator(
+            mode=SimulatorMode.REPLAY,
+            fixture_root=tmp_path,
+            connector_id=connector_id,
+            dataset_id=dataset_id,
+        )
+
+        async with simulator:
+            response = await simulator._handle_request("GET", url)
+            async with response:
+                with pytest.raises(aiohttp.ClientPayloadError, match="declared Content-Length"):
+                    await read_bounded_response_body(
+                        response,
+                        connector_id=connector_id,
+                        url=url,
+                        max_response_bytes=16,
+                        max_decompressed_bytes=16,
+                        chunk_size=3,
+                        require_chunked=True,
+                    )
+
+    @pytest.mark.asyncio
     async def test_replay_rejects_legacy_fixture_even_when_no_body_hash_matches(
         self, tmp_path: Path
     ) -> None:

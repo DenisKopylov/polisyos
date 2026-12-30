@@ -76,6 +76,13 @@ class _RegistryConnectionKwargs(TypedDict, total=False):
     _registration_binding: _ConnectorRegistrationBinding | None
 
 
+class _EventTimeStatus(TypedDict):
+    """Scalar event-time summary for one source in a streaming manifest."""
+
+    completeness: str
+    pending_rows: int
+
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
@@ -1486,7 +1493,7 @@ async def _run_streaming_windowed_async(
     total_late_quarantine_records = 0
     total_quarantined = 0
     total_pending_event_time_rows = 0
-    event_time_statuses: dict[str, object] = {}
+    event_time_statuses: dict[str, _EventTimeStatus] = {}
     cursor_ref: str | None = None
 
     for ds_connector_id, ds_dataset_id in datasets:
@@ -1545,8 +1552,11 @@ async def _run_streaming_windowed_async(
         )
         pending_event_time_rows = int(cursor_metadata.get("pending_event_time_rows", 0))
         total_pending_event_time_rows += pending_event_time_rows
+        raw_completeness = cursor_metadata.get("event_time_completeness", "not_established")
         event_time_statuses[namespace] = {
-            "completeness": cursor_metadata.get("event_time_completeness", "not_established"),
+            "completeness": (
+                raw_completeness if isinstance(raw_completeness, str) else "not_established"
+            ),
             "pending_rows": pending_event_time_rows,
         }
         if pending_event_time_rows:
@@ -1659,7 +1669,6 @@ async def _run_streaming_windowed_async(
                 "total_cdc_events": total_cdc_events,
                 "quarantined_rows": total_quarantined,
                 "pending_event_time_rows": total_pending_event_time_rows,
-                "event_time_statuses": event_time_statuses,
                 "source": f"streaming_windowed:{source}",
             },
             notes=[

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import subprocess
+import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -34,6 +37,7 @@ def _run_registered_stream_fixture(
     dataset_ids: tuple[str, ...] = ("ds1",),
     chunk_size: int,
     window_size: int,
+    window: dict[str, Any] | None = None,
     produce_snapshot: bool = True,
     metrics: MetricsRegistry | None = None,
     max_input_rows: int | None = None,
@@ -78,6 +82,11 @@ def _run_registered_stream_fixture(
                 FieldSpec(name="event_id", data_type=SchemaType.STRING, nullable=False),
                 FieldSpec(name="source_version", data_type=SchemaType.STRING, nullable=False),
                 FieldSpec(name="x", data_type=SchemaType.INT64, nullable=False),
+                *(
+                    (FieldSpec(name="event_time", data_type=SchemaType.STRING, nullable=False),)
+                    if any("event_time" in row for row in rows)
+                    else ()
+                ),
             ),
             primary_key=("event_id", "source_version"),
             required_completeness=0.0,
@@ -117,7 +126,7 @@ def _run_registered_stream_fixture(
         "streaming": {
             "partition_key": "default",
             "batch_size": max(1, chunk_size),
-            "window": {"strategy": "count", "size": window_size},
+            "window": window or {"strategy": "count", "size": window_size},
             **({"max_input_rows": max_input_rows} if max_input_rows is not None else {}),
         },
     }
@@ -224,6 +233,14 @@ class TestRunStreamingWindowed:
         assert result.mode_effective == "streaming_windowed"
         assert result.evidence_bundle_ref is not None
         assert result.data_snapshot_ref is not None
+        snapshots = _artifact_payloads(cas_root, kind="fabric.data_snapshot")
+        assert len(snapshots) == 1
+        from polisyos.core.contracts.fabric import DataSnapshot
+
+        snapshot = DataSnapshot.model_validate(snapshots[0])
+        assert snapshot.stats["pending_event_time_rows"] == 0
+        assert "event_time_statuses" not in snapshot.stats
+
         from polisyos.fabric.data_plane.cursor_store import CursorStore
 
         checkpoint = CursorStore(FileSystemCAS(cas_root)).find_latest_stream_checkpoint(
@@ -237,6 +254,157 @@ class TestRunStreamingWindowed:
         assert chunks[0]["data"] == rows
         assert chunks[0]["source_progress"]["predicate_class"] == "recomputed"
         assert chunks[0]["source_progress"]["transport"]["kind"] == "jsonl_file"
+
+    def test_event_time_statuses_remain_per_source_in_manifest(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        """Fresh artifact reads keep typed source detail out of scalar snapshot stats."""
+        from polisyos.core.contracts.fabric import DataSnapshot
+        from polisyos.fabric.ingestion.source_collection import source_namespace
+
+        dataset_ids = ("events_a", "events_b")
+        rows = [
+            {**_stream_row("evt-early", 1), "event_time": "2026-01-01T00:00:05Z"},
+            {**_stream_row("evt-late", 2), "event_time": "2026-01-01T00:05:10Z"},
+        ]
+        result, cas_root = _run_registered_stream_fixture(
+            tmp_path,
+            rows=rows,
+            dataset_ids=dataset_ids,
+            chunk_size=1,
+            window_size=1,
+            window={"strategy": "tumbling", "size": 10, "timestamp_field": "event_time"},
+        )
+        _run_registered_stream_fixture(
+            tmp_path,
+            rows=rows,
+            dataset_ids=("events_complete",),
+            chunk_size=1,
+            window_size=1,
+            window={"strategy": "count", "size": 1},
+        )
+
+        assert result.data_snapshot_ref is not None
+        snapshots = _artifact_payloads(cas_root, kind="fabric.data_snapshot")
+        manifests = _artifact_payloads(cas_root, kind="fabric.streaming_run_manifest")
+        assert len(snapshots) == len(manifests) == 2
+        assert sorted(
+            DataSnapshot.model_validate(snapshot).stats["pending_event_time_rows"]
+            for snapshot in snapshots
+        ) == [0, 2]
+        expected_status = {
+            "completeness": (
+                "bounded_lateness_only; source_finality_and_revision_semantics_not_established"
+            ),
+            "pending_rows": 1,
+        }
+        pending_manifest = next(
+            manifest
+            for manifest in manifests
+            if {item["dataset_id"] for item in manifest["datasets"]} == set(dataset_ids)
+        )
+        assert pending_manifest["event_time_statuses"] == {
+            source_namespace("stream.jsonl", dataset_id): expected_status
+            for dataset_id in dataset_ids
+        }
+        assert pending_manifest["pending_event_time_rows"] == 2
+        assert pending_manifest["total_windows"] == 2
+        complete_manifest = next(
+            manifest
+            for manifest in manifests
+            if {item["dataset_id"] for item in manifest["datasets"]} == {"events_complete"}
+        )
+        assert complete_manifest["event_time_statuses"] == {
+            source_namespace("stream.jsonl", "events_complete"): {
+                **expected_status,
+                "pending_rows": 0,
+            }
+        }
+        assert complete_manifest["pending_event_time_rows"] == 0
+
+        fresh_reader = """
+import sys
+from pathlib import Path
+
+from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.core.canon import from_canonical_bytes
+from polisyos.core.contracts.fabric import DataSnapshot
+from polisyos.fabric.ingestion.source_collection import source_namespace
+
+store = FileSystemCAS(Path(sys.argv[1]))
+records = {}
+for artifact_id in store.iter_artifact_ids():
+    manifest = store.get_manifest(artifact_id)
+    if manifest.kind in {"fabric.data_snapshot", "fabric.streaming_run_manifest"}:
+        records.setdefault(manifest.kind, []).append(
+            (artifact_id, from_canonical_bytes(store.get_bytes(artifact_id)))
+        )
+assert len(records["fabric.data_snapshot"]) == len(records["fabric.streaming_run_manifest"]) == 2
+expected_pending_rows = {
+    dataset_id: int(pending_rows)
+    for dataset_id, pending_rows in (argument.split("=", 1) for argument in sys.argv[2:])
+}
+snapshots_by_manifest = {}
+for snapshot_id, snapshot_payload in records["fabric.data_snapshot"]:
+    snapshot_manifest = store.get_manifest(snapshot_id)
+    snapshot_schema = snapshot_manifest.artifact_schema
+    assert (snapshot_schema.name, snapshot_schema.version) == (
+        "polisyos.core.DataSnapshot",
+        "0.2.0",
+    )
+    snapshot = DataSnapshot.model_validate(snapshot_payload)
+    assert "event_time_statuses" not in snapshot.stats
+    data_ref = next(item.artifact_id for item in snapshot_manifest.inputs if item.role == "data_ref")
+    snapshots_by_manifest[str(data_ref)] = snapshot
+assert set(snapshots_by_manifest) == {
+    str(manifest_id) for manifest_id, _payload in records["fabric.streaming_run_manifest"]
+}
+for manifest_id, manifest_payload in records["fabric.streaming_run_manifest"]:
+    stream_manifest_schema = store.get_manifest(manifest_id).artifact_schema
+    assert (stream_manifest_schema.name, stream_manifest_schema.version) == (
+        "fabric.StreamingRunManifest",
+        "1.0",
+    )
+    expected = {
+        source_namespace("stream.jsonl", dataset_id): {
+            "completeness": (
+                "bounded_lateness_only; source_finality_and_revision_semantics_not_established"
+            ),
+            "pending_rows": expected_pending_rows[dataset_id],
+        }
+        for dataset_id in (item["dataset_id"] for item in manifest_payload["datasets"])
+    }
+    assert manifest_payload["event_time_statuses"] == expected
+    snapshot = snapshots_by_manifest[str(manifest_id)]
+    assert snapshot.stats["pending_event_time_rows"] == sum(
+        status["pending_rows"] for status in expected.values()
+    )
+"""
+        product_root = Path(__file__).resolve().parents[4]
+        environment = os.environ.copy()
+        environment["PYTHONPATH"] = os.pathsep.join(
+            (str(product_root / "src"), str(product_root), environment.get("PYTHONPATH", ""))
+        )
+        fresh_read = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                fresh_reader,
+                str(cas_root),
+                "events_a=1",
+                "events_b=1",
+                "events_complete=0",
+            ],
+            cwd=product_root,
+            env=environment,
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=60,
+        )
+        assert fresh_read.returncode == 0, f"fresh read failed: {fresh_read.stderr}"
 
     def test_registered_stream_records_normalized_pull_and_verified_window_metrics(
         self,

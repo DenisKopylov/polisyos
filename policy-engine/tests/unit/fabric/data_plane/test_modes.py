@@ -790,6 +790,28 @@ def _make_real_replay_case(tmp_path, fixture_body: bytes | None):
             recorded_at="2026-09-26T00:00:00+00:00",
         )
     )
+    cache_selections: list[bool] = []
+    stale_cache_fetches: list[bool] = []
+    fetched_rows: list[object] = []
+
+    def _result(rows: list[dict[str, object]]) -> FetchResult[object]:
+        now = datetime.now(UTC)
+        digest = "sha256:" + "a" * 64
+        return FetchResult(
+            data=rows,
+            row_count=len(rows),
+            schema_id="test.http-replay",
+            schema_version="1.0.0",
+            version=DataVersion(
+                strategy=VersionStrategy.CONTENT_HASH,
+                value=digest,
+                timestamp=now,
+                content_hash=digest,
+            ),
+            fetched_at=now,
+            completeness=1.0,
+            quality_tier=QualityTier.BRONZE,
+        )
 
     class _HTTPFixtureConnector:
         metadata = None
@@ -801,31 +823,26 @@ def _make_real_replay_case(tmp_path, fixture_body: bytes | None):
             async with aiohttp.ClientSession() as session:
                 async with session.get(handle.config.url) as response:
                     rows = await response.json()
-            now = datetime.now(UTC)
-            digest = "sha256:" + "a" * 64
-            return FetchResult(
-                data=rows,
-                row_count=len(rows),
-                schema_id="test.http-replay",
-                schema_version="1.0.0",
-                version=DataVersion(
-                    strategy=VersionStrategy.CONTENT_HASH,
-                    value=digest,
-                    timestamp=now,
-                    content_hash=digest,
-                ),
-                fetched_at=now,
-                completeness=1.0,
-                quality_tier=QualityTier.BRONZE,
-            )
+            fetched_rows.append(rows)
+            return _result(rows)
+
+    class _StaleCacheConnector:
+        metadata = None
+
+        async def fetch(self, handle, request):
+            del handle, request
+            stale_cache_fetches.append(True)
+            return _result([{"value": 999}])
 
     class _Registry:
         def get(
             self, requested_connector_id: str, *, enable_cache: bool = True
-        ) -> _HTTPFixtureConnector:
+        ) -> _HTTPFixtureConnector | _StaleCacheConnector:
             assert requested_connector_id == connector_id
-            assert not enable_cache
-            return _HTTPFixtureConnector()
+            cache_selections.append(enable_cache)
+            # Model the outcome that replay must prevent: a prior normalized
+            # response can differ from the bytes in the selected record session.
+            return _StaleCacheConnector() if enable_cache else _HTTPFixtureConnector()
 
         async def get_connection(
             self,
@@ -850,6 +867,9 @@ def _make_real_replay_case(tmp_path, fixture_body: bytes | None):
         "dataset_id": dataset_id,
         "url": url,
         "canonical_url": canonical_url,
+        "cache_selections": cache_selections,
+        "stale_cache_fetches": stale_cache_fetches,
+        "fetched_rows": fetched_rows,
     }
 
 
@@ -933,6 +953,9 @@ def test_run_replay_mode_fixture_failure_stays_in_replay_transport(
     assert len(simulators) == 1
     assert simulators[0].call_count == 1
     assert simulators[0].call_log[0]["url"] == case["canonical_url"]
+    assert case["cache_selections"] == [False]
+    assert case["stale_cache_fetches"] == []
+    assert case["fetched_rows"] == []
     assert native_requests == []
     assert ordinary_calls == []
 
@@ -970,8 +993,335 @@ def test_run_replay_mode_uses_recorded_bytes_without_native_transport(
     assert len(simulators) == 1
     assert simulators[0].call_count == 1
     assert simulators[0].call_log[0]["url"] == case["canonical_url"]
+    assert case["cache_selections"] == [False]
+    assert case["stale_cache_fetches"] == []
+    assert case["fetched_rows"] == [[{"value": 7}]]
     assert native_requests == []
     assert ordinary_calls == []
+
+
+def test_run_replay_mode_bypasses_real_poisoned_connector_cache(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """Replay uses the selected HTTP bytes even when the real registry cache is warm."""
+    import base64
+    from datetime import UTC, datetime, timedelta
+
+    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.fabric.connectors.base import ConnectionHandle, FetchRequest
+    from polisyos.fabric.connectors.cache import (
+        CachingConnectorProxy,
+        ConnectorCacheStore,
+        TTLPolicy,
+    )
+    from polisyos.fabric.connectors.reference.rest_json import GenericRESTConnector
+    from polisyos.fabric.connectors.registry import ConnectorRegistry
+    from polisyos.fabric.connectors.testing.simulator import (
+        SimulatorFixture,
+        _canonicalize_url,
+        _request_hash,
+    )
+    from polisyos.fabric.data_plane import modes as modes_mod
+    from polisyos.fabric.data_plane.replay_store import RecordSession, ReplayStore
+    from polisyos.fabric.ingestion import resolve_ingestion_dependencies
+    from polisyos.ir.connectors import DataVersion, FetchResult, QualityTier, VersionStrategy
+
+    connector_id = GenericRESTConnector.connector_id
+    dataset_id = "rows"
+    url = "https://replay-cache-fixture.invalid/data"
+    connection_config = ConnectionConfig(url=url, headers={"X-REST-DataPath": "data"})
+    health_check_url = _canonicalize_url(url, {})
+    health_check_hash = _request_hash("GET", health_check_url, "none", b"")
+    canonical_url = _canonicalize_url(url, {"limit": 100, "page": "1"})
+    request_hash = _request_hash("GET", canonical_url, "none", b"")
+    recorded_body = b'{"data":[{"value":7}]}'
+    cas_root = tmp_path / "replay-cas"
+    replay_ref = ReplayStore(FileSystemCAS(cas_root)).save_record_session(
+        RecordSession(
+            session_id="test-replay-with-warm-cache",
+            fixtures=[
+                SimulatorFixture(
+                    status_code=200,
+                    headers={"Content-Type": "application/json"},
+                    body=base64.b64encode(b'{"data":[]}').decode("ascii"),
+                    captured_at="2026-09-26T00:00:00+00:00",
+                    request_url=health_check_url,
+                    request_method="GET",
+                    request_hash=health_check_hash,
+                    connector_id=connector_id,
+                    dataset_id=dataset_id,
+                    request_body_kind="none",
+                    request_body="",
+                ).to_dict(),
+                SimulatorFixture(
+                    status_code=200,
+                    headers={"Content-Type": "application/json"},
+                    body=base64.b64encode(recorded_body).decode("ascii"),
+                    captured_at="2026-09-26T00:00:00+00:00",
+                    request_url=canonical_url,
+                    request_method="GET",
+                    request_hash=request_hash,
+                    connector_id=connector_id,
+                    dataset_id=dataset_id,
+                    request_body_kind="none",
+                    request_body="",
+                ).to_dict(),
+            ],
+            recorded_at="2026-09-26T00:00:00+00:00",
+        )
+    )
+    request = FetchRequest(
+        dataset_id=dataset_id,
+        include_metadata=True,
+        include_schema=True,
+        retryable=None,
+        page_size=None,
+    )
+    now = datetime.now(UTC)
+    digest = "sha256:" + "b" * 64
+    stale_result = FetchResult(
+        data=[{"value": 999}],
+        row_count=1,
+        schema_id="test.http-replay-stale-cache",
+        schema_version="1.0.0",
+        version=DataVersion(
+            strategy=VersionStrategy.CONTENT_HASH,
+            value=digest,
+            timestamp=now,
+            content_hash=digest,
+        ),
+        fetched_at=now,
+        completeness=1.0,
+        quality_tier=QualityTier.BRONZE,
+    )
+
+    registry = ConnectorRegistry()
+    cache_store = ConnectorCacheStore(
+        FileSystemCAS(tmp_path / "ordinary-cache-cas"),
+        TTLPolicy(ttl=timedelta(hours=1)),
+    )
+    registry.configure_cache(cache_store)
+    registry.register(GenericRESTConnector, config=connection_config)
+    cache_store.put(
+        request,
+        stale_result,
+        connector_id=connector_id,
+        source_config=connection_config,
+    )
+    cached = cache_store.get(
+        request,
+        connector_id=connector_id,
+        source_config=connection_config,
+    )
+    assert cached is not None
+    assert cached.result.data == [{"value": 999}]
+    fetched_rows: list[object] = []
+    original_fetch = GenericRESTConnector.fetch
+
+    async def _record_fetched_rows(self, handle, selected_request):
+        result = await original_fetch(self, handle, selected_request)
+        fetched_rows.append(result.data)
+        return result
+
+    monkeypatch.setattr(GenericRESTConnector, "fetch", _record_fetched_rows)
+    simulators, native_requests, ordinary_calls = _capture_replay_boundaries(monkeypatch)
+    cached_surface = registry.get(connector_id, enable_cache=True)
+    assert isinstance(cached_surface, CachingConnectorProxy)
+    warm_result = asyncio.run(
+        cached_surface.fetch(
+            ConnectionHandle(connector_id=connector_id, config=connection_config),
+            request,
+        )
+    )
+    assert warm_result.data == [{"value": 999}]
+    assert fetched_rows == []
+
+    try:
+        result = modes_mod.run_replay_mode(
+            connector_manifest={
+                "datasets": [{"connector_id": connector_id, "dataset_id": dataset_id}]
+            },
+            source="test",
+            license_name="MIT",
+            cas_root=cas_root,
+            replay_ref=replay_ref,
+            connection_config=connection_config,
+            produce_snapshot=False,
+            ingestion_dependencies=resolve_ingestion_dependencies(registry=cast("Any", registry)),
+        )
+        assert result.mode_effective == "replay"
+        assert result.datasets_fetched == 1
+        assert len(simulators) == 1
+        assert simulators[0].call_count == 2
+        assert [call["url"] for call in simulators[0].call_log] == [
+            health_check_url,
+            canonical_url,
+        ]
+        assert fetched_rows == [[{"value": 7}]]
+        assert native_requests == []
+        assert ordinary_calls == []
+        remaining_cache = cache_store.get(
+            request,
+            connector_id=connector_id,
+            source_config=connection_config,
+        )
+        assert remaining_cache is not None
+        assert remaining_cache.result.data == [{"value": 999}]
+    finally:
+        try:
+            asyncio.run(registry.shutdown_async())
+        finally:
+            cache_store.close()
+
+
+def test_run_record_mode_bypasses_real_poisoned_connector_cache(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """Recording fetches the current connector result instead of a warm cache entry."""
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import patch
+
+    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.fabric.connectors.base import ConnectionHandle, FetchRequest, HealthStatus
+    from polisyos.fabric.connectors.cache import (
+        CachingConnectorProxy,
+        ConnectorCacheStore,
+        TTLPolicy,
+    )
+    from polisyos.fabric.connectors.reference.rest_json import GenericRESTConnector
+    from polisyos.fabric.connectors.registry import ConnectorRegistry
+    from polisyos.fabric.data_plane import modes as modes_mod
+    from polisyos.fabric.data_plane.replay_store import ReplayStore
+    from polisyos.fabric.ingestion import resolve_ingestion_dependencies
+    from polisyos.ir.connectors import DataVersion, FetchResult, QualityTier, VersionStrategy
+
+    connector_id = GenericRESTConnector.connector_id
+    dataset_id = "rows"
+    connection_config = ConnectionConfig(
+        url="https://record-cache-fixture.invalid/data",
+        headers={"X-REST-DataPath": "data"},
+    )
+    request = FetchRequest(
+        dataset_id=dataset_id,
+        include_metadata=True,
+        include_schema=True,
+        retryable=None,
+        page_size=None,
+    )
+    now = datetime.now(UTC)
+
+    def _result(rows: list[dict[str, object]], schema_id: str) -> FetchResult[object]:
+        digest = "sha256:" + ("c" if schema_id.endswith("stale") else "d") * 64
+        return FetchResult(
+            data=rows,
+            row_count=len(rows),
+            schema_id=schema_id,
+            schema_version="1.0.0",
+            version=DataVersion(
+                strategy=VersionStrategy.CONTENT_HASH,
+                value=digest,
+                timestamp=now,
+                content_hash=digest,
+            ),
+            fetched_at=now,
+            completeness=1.0,
+            quality_tier=QualityTier.BRONZE,
+        )
+
+    stale_result = _result([{"value": 999}], "test.http-record-stale")
+    fresh_result = _result([{"value": 7}], "test.http-record")
+    registry = ConnectorRegistry()
+    cache_store = ConnectorCacheStore(
+        FileSystemCAS(tmp_path / "ordinary-cache-cas"),
+        TTLPolicy(ttl=timedelta(hours=1)),
+    )
+    registry.configure_cache(cache_store)
+    registry.register(GenericRESTConnector, config=connection_config)
+    cache_store.put(
+        request,
+        stale_result,
+        connector_id=connector_id,
+        source_config=connection_config,
+    )
+    cached = cache_store.get(
+        request,
+        connector_id=connector_id,
+        source_config=connection_config,
+    )
+    assert cached is not None
+    assert cached.result.data == [{"value": 999}]
+
+    fetched_rows: list[object] = []
+
+    async def _fresh_fetch(self, handle, selected_request):
+        del self, handle, selected_request
+        fetched_rows.append(fresh_result.data)
+        return fresh_result
+
+    async def _healthy(self, handle):
+        del self, handle
+        return HealthStatus(healthy=True, message="fixture transport disabled")
+
+    monkeypatch.setattr(GenericRESTConnector, "fetch", _fresh_fetch)
+    monkeypatch.setattr(GenericRESTConnector, "health_check", _healthy)
+    simulators, native_requests, ordinary_calls = _capture_replay_boundaries(monkeypatch)
+    cached_surface = registry.get(connector_id, enable_cache=True)
+    assert isinstance(cached_surface, CachingConnectorProxy)
+    warm_result = asyncio.run(
+        cached_surface.fetch(
+            ConnectionHandle(connector_id=connector_id, config=connection_config),
+            request,
+        )
+    )
+    assert warm_result.data == [{"value": 999}]
+    assert fetched_rows == []
+
+    cas_root = tmp_path / "record-cas"
+    try:
+        with patch.object(registry, "get", wraps=registry.get) as selected_get:
+            result = modes_mod.run_record_mode(
+                connector_manifest={
+                    "datasets": [{"connector_id": connector_id, "dataset_id": dataset_id}]
+                },
+                source="test",
+                license_name="MIT",
+                cas_root=cas_root,
+                connection_config=connection_config,
+                produce_snapshot=False,
+                ingestion_dependencies=resolve_ingestion_dependencies(
+                    registry=cast("Any", registry)
+                ),
+            )
+        assert selected_get.call_count >= 1
+        assert all(call.kwargs.get("enable_cache") is False for call in selected_get.call_args_list)
+        assert result.mode_effective == "record"
+        assert result.record_session_selected_ref is not None
+        assert fetched_rows == [[{"value": 7}]]
+        assert len(simulators) == 1
+        assert simulators[0].call_count == 0
+        assert native_requests == []
+        assert ordinary_calls == []
+        session = ReplayStore(FileSystemCAS(cas_root)).load_record_session(
+            result.record_session_selected_ref
+        )
+        assert session.connector_datasets == [
+            {"connector_id": connector_id, "dataset_id": dataset_id}
+        ]
+        assert session.fixtures == []
+        remaining_cache = cache_store.get(
+            request,
+            connector_id=connector_id,
+            source_config=connection_config,
+        )
+        assert remaining_cache is not None
+        assert remaining_cache.result.data == [{"value": 999}]
+    finally:
+        try:
+            asyncio.run(registry.shutdown_async())
+        finally:
+            cache_store.close()
 
 
 def test_run_streaming_windowed_legacy_path_uses_async_store_adapter(
@@ -1558,6 +1908,7 @@ def test_run_streaming_windowed_consumes_registered_and_legacy_result_summaries(
     captured_manifests: list[dict[str, object]] = []
     registry = object()
     no_op_metrics = SimpleNamespace(record_fabric_query=lambda **_kwargs: None)
+    pending_only = {"value": False}
     dependencies = resolve_ingestion_dependencies(
         registry=cast("Any", registry),
         tracer=cast("Any", object()),
@@ -1597,6 +1948,27 @@ def test_run_streaming_windowed_consumes_registered_and_legacy_result_summaries(
         dataset_id: str,
         **_kwargs: object,
     ) -> StreamDatasetRunResult:
+        if pending_only["value"]:
+            return StreamDatasetRunResult(
+                connector_id=connector_id,
+                dataset_id=dataset_id,
+                partition_key="default",
+                warnings=[],
+                final_cursor=CursorState(
+                    cursor_id="registered.stream:events",
+                    connector_id=connector_id,
+                    dataset_id=dataset_id,
+                    watermark_type=WatermarkType.OFFSET,
+                    watermark_value="2",
+                    created_at=datetime(2026, 1, 1, tzinfo=UTC),
+                    metadata={
+                        "pending_event_time_rows": 3,
+                        "event_time_completeness": (
+                            "bounded_lateness_only; source_finality_and_revision_semantics_not_established"
+                        ),
+                    },
+                ),
+            )
         return StreamDatasetRunResult(
             connector_id=connector_id,
             dataset_id=dataset_id,
@@ -1635,6 +2007,18 @@ def test_run_streaming_windowed_consumes_registered_and_legacy_result_summaries(
             chunks_processed=3,
             quarantined_rows=2,
             final_cursor_ref="legacy-cursor",
+            final_cursor=CursorState(
+                cursor_id="legacy.stream:events",
+                connector_id="legacy.stream",
+                dataset_id="events",
+                watermark_type=WatermarkType.OFFSET,
+                watermark_value="3",
+                created_at=datetime(2026, 1, 1, tzinfo=UTC),
+                metadata={
+                    "pending_event_time_rows": 0,
+                    "event_time_completeness": {"unsupported": "shape"},
+                },
+            ),
         )
 
     monkeypatch.setattr(streaming_mod, "process_stream_dataset", _registered_result)
@@ -1737,6 +2121,25 @@ def test_run_streaming_windowed_consumes_registered_and_legacy_result_summaries(
             "production_currentness": "not_established",
         }
     ]
+
+    pending_only["value"] = True
+    captured_manifests.clear()
+    pending_result = modes_mod.run_streaming_windowed(
+        connector_manifest={
+            "datasets": [{"connector_id": "registered.stream", "dataset_id": "events"}]
+        },
+        source="test",
+        license_name="MIT",
+        cas_root=tmp_path / ".polisyos",
+        produce_snapshot=True,
+    )
+    assert pending_result.data_snapshot_ref is None
+    assert pending_result.evidence_bundle_ref is None
+    assert pending_result.warnings == [
+        f"{source_namespace('registered.stream', 'events')}: 3 rows remain in open event-time "
+        "windows; source finality and revision semantics are not established"
+    ]
+    assert captured_manifests == []
 
 
 def test_non_dict_stream_rows_reach_quarantine_and_require_index_only_at_emission(

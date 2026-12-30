@@ -1314,6 +1314,10 @@ def run_connectors_ingestion(
             )
             if rest_binding is not None and type(rest_binding) is not RESTIngestionAttemptBinding:
                 raise TypeError("REST ingestion attempt binding is untyped")
+            # Recording and replay must reach the HTTP capture/replay boundary
+            # for every connector. A normalized-result cache hit would skip
+            # that boundary and could substitute bytes from another execution.
+            enable_cache = rest_binding is None and execution_context is None
 
             logger.info(
                 "connector_ingestion: fetching dataset %d/%d (%s:%s)",
@@ -1328,25 +1332,25 @@ def run_connectors_ingestion(
                     if _live_acquire_permit is None:
                         connector = resolved_dependencies.registry.get(
                             connector_id,
-                            enable_cache=rest_binding is None,
+                            enable_cache=enable_cache,
                         )
                     else:
                         connector = resolved_dependencies.registry.get(
                             connector_id,
-                            enable_cache=rest_binding is None,
+                            enable_cache=enable_cache,
                             _require_exact_live_class=True,
                         )
                 else:
                     if _live_acquire_permit is None:
                         connector = resolved_dependencies.registry.get(
                             connector_id,
-                            enable_cache=rest_binding is None,
+                            enable_cache=enable_cache,
                             _registration_binding=_registration_binding,
                         )
                     else:
                         connector = resolved_dependencies.registry.get(
                             connector_id,
-                            enable_cache=rest_binding is None,
+                            enable_cache=enable_cache,
                             _registration_binding=_registration_binding,
                             _require_exact_live_class=True,
                         )
@@ -1354,25 +1358,25 @@ def run_connectors_ingestion(
                 if _registration_binding is None:
                     if _live_acquire_permit is None:
                         connector = resolved_dependencies.registry.get(
-                            connector_id, enable_cache=rest_binding is None
+                            connector_id, enable_cache=enable_cache
                         )
                     else:
                         connector = resolved_dependencies.registry.get(
                             connector_id,
-                            enable_cache=rest_binding is None,
+                            enable_cache=enable_cache,
                             _require_exact_live_class=True,
                         )
                 else:
                     if _live_acquire_permit is None:
                         connector = resolved_dependencies.registry.get(
                             connector_id,
-                            enable_cache=rest_binding is None,
+                            enable_cache=enable_cache,
                             _registration_binding=_registration_binding,
                         )
                     else:
                         connector = resolved_dependencies.registry.get(
                             connector_id,
-                            enable_cache=rest_binding is None,
+                            enable_cache=enable_cache,
                             _registration_binding=_registration_binding,
                             _require_exact_live_class=True,
                         )

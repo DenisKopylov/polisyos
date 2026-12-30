@@ -1828,10 +1828,33 @@ def _restore_late_event_history(
         setattr(result, name, value)
 
 
-def _empty_stream_operator_state(policy: WindowPolicy) -> dict[str, Any]:
+def _stream_allowed_lateness_seconds(
+    policy: WindowPolicy,
+    processing_contract: ProcessingGuaranteeContract,
+) -> int:
+    """Return the event-time bound used by both live and empty operator state."""
+    if (
+        processing_contract.out_of_order.handling
+        in {OutOfOrderHandling.WATERMARK, OutOfOrderHandling.REORDER}
+        and policy.strategy == WindowStrategy.TUMBLING
+    ):
+        return processing_contract.out_of_order.max_lateness_seconds
+    return 0
+
+
+def _empty_stream_operator_state(
+    policy: WindowPolicy,
+    processing_contract: ProcessingGuaranteeContract,
+) -> dict[str, Any]:
     """Build an explicit empty state for a stream with no committed rows."""
     return _stream_operator_state(
-        StreamWindowAccumulator(policy),
+        StreamWindowAccumulator(
+            policy,
+            allowed_lateness_seconds=_stream_allowed_lateness_seconds(
+                policy,
+                processing_contract,
+            ),
+        ),
         _StreamOrderingState(),
     )
 
@@ -2988,17 +3011,15 @@ async def process_stream_dataset(
             partition_key=options.partition_key,
             processing_guarantee=processing_contract.guarantee_value,
         )
+        allowed_lateness_seconds = _stream_allowed_lateness_seconds(
+            options.window_policy,
+            processing_contract,
+        )
         accumulator = StreamWindowAccumulator(
             options.window_policy,
             max_rows=processing_contract.backpressure.max_buffered_rows,
             max_bytes=processing_contract.backpressure.max_buffered_bytes,
-            allowed_lateness_seconds=(
-                processing_contract.out_of_order.max_lateness_seconds
-                if processing_contract.out_of_order.handling
-                in {OutOfOrderHandling.WATERMARK, OutOfOrderHandling.REORDER}
-                and options.window_policy.strategy == WindowStrategy.TUMBLING
-                else 0
-            ),
+            allowed_lateness_seconds=allowed_lateness_seconds,
         )
         ordering_state = _StreamOrderingState()
         dedupe_horizon = _DedupeHorizon(
@@ -3603,7 +3624,10 @@ async def process_stream_dataset(
                     previous_cursor=committed_cursor,
                     empty_frontier=_empty_stream_frontier_checkpoint(
                         session,
-                        operator_state=_empty_stream_operator_state(options.window_policy),
+                        operator_state=_empty_stream_operator_state(
+                            options.window_policy,
+                            processing_contract,
+                        ),
                         source_progress_ref=source_progress_ref,
                         clock_profile=clock_profile,
                         schema_binding=schema_binding,
@@ -3706,7 +3730,10 @@ async def process_stream_dataset(
             previous_cursor=committed_cursor,
             empty_frontier=_empty_stream_frontier_checkpoint(
                 session,
-                operator_state=_empty_stream_operator_state(options.window_policy),
+                operator_state=_empty_stream_operator_state(
+                    options.window_policy,
+                    processing_contract,
+                ),
                 source_progress_ref=source_progress_ref,
                 clock_profile=clock_profile,
                 schema_binding=schema_binding,
@@ -3741,7 +3768,10 @@ async def process_stream_dataset(
             else:
                 checkpoint = _empty_stream_frontier_checkpoint(
                     session,
-                    operator_state=_empty_stream_operator_state(options.window_policy),
+                    operator_state=_empty_stream_operator_state(
+                        options.window_policy,
+                        processing_contract,
+                    ),
                     source_progress_ref=source_progress_ref,
                     clock_profile=clock_profile,
                     schema_binding=schema_binding,
@@ -3751,7 +3781,8 @@ async def process_stream_dataset(
             if "operator_state" not in frontier_metadata:
                 frontier_metadata["operator_state_required"] = True
                 frontier_metadata["operator_state"] = _empty_stream_operator_state(
-                    options.window_policy
+                    options.window_policy,
+                    processing_contract,
                 )
             frontier_metadata.setdefault("frontier_committed", committed_checkpoint is not None)
             frontier_metadata.setdefault(

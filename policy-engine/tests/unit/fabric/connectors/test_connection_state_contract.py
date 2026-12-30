@@ -6,6 +6,7 @@ import math
 import threading
 import warnings
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from typing import TypeGuard
 
 import pytest
@@ -218,6 +219,7 @@ async def _aiohttp_response(
         traces=[],
         loop=asyncio.get_running_loop(),
         session=None,
+        stream_writer=SimpleNamespace(output_size=0),
     )
     response._headers = headers
     response.content = content
@@ -485,6 +487,8 @@ class _StaticHeaders:
         self._value = value
 
     def get(self, key: str, /) -> object:
+        if key == "Content-Encoding":
+            return None
         assert key == "Content-Length"
         return self._value
 

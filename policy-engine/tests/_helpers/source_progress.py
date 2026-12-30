@@ -33,6 +33,7 @@ def finite_source_reader(
     snapshots: list[tuple[str, list[dict[str, Any]]]],
     event_fields: tuple[str, ...] = ("event_id",),
     version_fields: tuple[str, ...] = ("source_version",),
+    schema_fields: tuple[str, ...] = (),
     transport_path: Path | None = None,
     transport_fields: tuple[str, ...] = (),
     partition_key: str = "default",
@@ -56,7 +57,7 @@ def finite_source_reader(
             for key in row
             if transport_path is None or key != "_message_id"
         }
-        | set(event_fields + version_fields)
+        | set(event_fields + version_fields + schema_fields)
     )
     schema = DataSchema(
         schema_id=schema_id,

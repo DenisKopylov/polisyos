@@ -266,9 +266,10 @@ def _capacity_processing_contract(
     max_rows: int,
     max_bytes: int,
 ) -> Any:
-    """Build the declared backpressure strategy around the requested cap."""
+    """Build the declared cap with immediate event-time closure for window probes."""
     from polisyos.fabric.quality.processing_guarantees import (
         BackpressureStrategy,
+        OutOfOrderPolicy,
         stream_processing_contract,
     )
 
@@ -279,7 +280,12 @@ def _capacity_processing_contract(
     backpressure = contract.backpressure.model_copy(
         update={"strategy": BackpressureStrategy(strategy)}
     )
-    return contract.model_copy(update={"backpressure": backpressure})
+    return contract.model_copy(
+        update={
+            "backpressure": backpressure,
+            "out_of_order": OutOfOrderPolicy(max_lateness_seconds=0),
+        }
+    )
 
 
 def _dedupe_horizon_entries(checkpoint: Any) -> dict[tuple[tuple[str, object], ...], datetime]:
@@ -551,9 +557,13 @@ def test_b80_two_source_failure_then_fresh_snapshot_consumes_both_sources(
     from polisyos.core.canon import CanonSpec
     from polisyos.core.contracts.fabric import DataSnapshot
     from polisyos.fabric.connectors.sources.rest_json import RestJsonConnector
+    from polisyos.fabric.data_plane import modes as modes_module
     from polisyos.fabric.data_plane.modes import run_batch_incremental
     from polisyos.fabric.ingestion import resolve_ingestion_dependencies
-    from polisyos.fabric.ingestion.source_collection import SourceCollection, source_namespace
+    from polisyos.fabric.ingestion.source_collection import (
+        load_source_collection,
+        source_namespace,
+    )
     from polisyos.fabric.ingestion.source_progress import (
         ReconciledSourceFrame,
         SourceProgressAdmissionError,
@@ -570,6 +580,7 @@ def test_b80_two_source_failure_then_fresh_snapshot_consumes_both_sources(
             dataset_id="events",
             schema_id=f"fixture.{source}.events",
             snapshots=[(version, [])],
+            schema_fields=("event_time",),
         )
         for source, version in (("source_a", "a8"), ("source_b", "b4"))
     }
@@ -599,6 +610,42 @@ def test_b80_two_source_failure_then_fresh_snapshot_consumes_both_sources(
     }
     observed = []
     phase = {"value": "initial"}
+    connection_trace: list[tuple[str, str, str, str]] = []
+    original_get_connection = modes_module._CursorAwareRegistry.get_connection
+    original_release_connection = modes_module._CursorAwareRegistry.release_connection
+
+    async def _trace_get_connection(registry: Any, *args: Any, **kwargs: Any) -> Any:
+        handle = await original_get_connection(registry, *args, **kwargs)
+        connector_id = str(args[0])
+        connection_trace.append((phase["value"], "checkout", connector_id, handle.session_id))
+        return handle
+
+    async def _trace_release_connection(registry: Any, *args: Any, **kwargs: Any) -> None:
+        connector_id, handle = str(args[0]), args[1]
+        await original_release_connection(registry, *args, **kwargs)
+        connection_trace.append((phase["value"], "return", connector_id, handle.session_id))
+
+    def _assert_released_for_phase(phase_name: str) -> None:
+        events = [event for event in connection_trace if event[0] == phase_name]
+        checked_out = [(event[2], event[3]) for event in events if event[1] == "checkout"]
+        returned = [(event[2], event[3]) for event in events if event[1] == "return"]
+        assert len(checked_out) == len(returned) == 2
+        assert sorted(checked_out) == sorted(returned)
+        assert {connector_id for connector_id, _session_id in checked_out} == {
+            "fixture.source_a",
+            "fixture.source_b",
+        }
+
+    monkeypatch.setattr(
+        modes_module._CursorAwareRegistry,
+        "get_connection",
+        _trace_get_connection,
+    )
+    monkeypatch.setattr(
+        modes_module._CursorAwareRegistry,
+        "release_connection",
+        _trace_release_connection,
+    )
     real_fetch = ReconciledSourceFrame.replay_fetch
 
     def transient_io(frame, config, request):
@@ -629,11 +676,15 @@ def test_b80_two_source_failure_then_fresh_snapshot_consumes_both_sources(
 
     try:
         assert run().status == "completed"
+        _assert_released_for_phase("initial")
+        assert registry._connection_pools == {}
         write_source_history(readers["source_a"], [("a8", []), ("a9", [a9])])
         write_source_history(readers["source_b"], [("b4", []), ("b5", [b5])])
         phase["value"] = "fail-b"
         partial = run()
         assert partial.status == "partial" and partial.data_snapshot_ref is None
+        _assert_released_for_phase("fail-b")
+        assert registry._connection_pools == {}
         after_failure = CursorStore(FileSystemCAS(cas_root))
         assert (
             after_failure.find_latest_cursor("fixture.source_a", "events").watermark_value == "a9"
@@ -643,6 +694,7 @@ def test_b80_two_source_failure_then_fresh_snapshot_consumes_both_sources(
         )
         phase["value"] = "retry"
         complete = run()
+        _assert_released_for_phase("retry")
         assert complete.status == "completed" and complete.data_snapshot_ref is not None
         assert complete.evidence_bundle_ref is not None
         assert FileSystemCAS(cas_root).get_manifest(
@@ -672,7 +724,7 @@ def test_b80_two_source_failure_then_fresh_snapshot_consumes_both_sources(
         # Removal/adversarial control: drop the actual B member while retaining
         # A/B source evidence, all declarations and manifest inputs. The real
         # consumer must refuse rather than publish a superficially complete A.
-        collection = SourceCollection.model_validate(payload)
+        collection = load_source_collection(fresh_store, snapshot.data_ref).collection
         truncated = collection.model_copy(update={"sources": {a_key: collection.sources[a_key]}})
         manifest_view = fresh_store.get_manifest(snapshot.data_ref)
         bad_ref = fresh_store.put_json(
@@ -1398,6 +1450,9 @@ async def test_b84_restored_state_over_new_capacity_refuses_before_source_or_cas
             "sliding_time_rows",
         )
     )
+    retained_row_count += sum(
+        len(bucket.get("rows", ())) for bucket in accumulator_state.get("time_buckets", ())
+    )
     assert retained_row_count == 2, "the lower-cap restore must contain two actual retained rows"
     prior_ids = set(map(str, FileSystemCAS(cas_root).iter_artifact_ids()))
 
@@ -1593,6 +1648,9 @@ async def test_b84_live_operator_over_capacity_refuses_and_preserves_frontier(
                     "session_rows",
                     "sliding_time_rows",
                 )
+            )
+            before_third["retained_rows"] += sum(
+                len(bucket.get("rows", ())) for bucket in accumulator_state.get("time_buckets", ())
             )
         poll_calls["count"] += 1
         return await original_poll(session)
@@ -2204,7 +2262,7 @@ async def test_b83_live_event_key_cap_refuses_without_eviction_and_retries_from_
         {"event_id": "evt", "source_version": 1, "entity_id": "entity-1", "value": "a"},
         {"event_id": "evt", "source_version": 2, "entity_id": "entity-1", "value": "b"},
         {"event_id": "evt-c", "source_version": 1, "entity_id": "entity-2", "value": "c"},
-        {"event_id": "evt", "source_version": 1, "entity_id": "entity-1", "value": "a-redelivery"},
+        {"event_id": "evt", "source_version": 1, "entity_id": "entity-1", "value": "a"},
     ]
     dataset_id = "dedupe-live-cap"
     stream_path = tmp_path / "dedupe-live-cap.jsonl"
@@ -2585,12 +2643,12 @@ async def test_b83_first_accepted_key_expires_at_utc_86400_seconds_after_restart
             {
                 "at": (first_accepted + timedelta(seconds=86_399)).isoformat(),
                 "append": True,
-                "event": {**duplicate_v1, "value": "redelivery-before-expiry"},
+                "event": duplicate_v1,
             },
             {
                 "at": (first_accepted + timedelta(seconds=86_400)).isoformat(),
                 "append": True,
-                "event": {**duplicate_v1, "value": "redelivery-at-expiry"},
+                "event": duplicate_v1,
             },
         ],
     )
@@ -2622,6 +2680,49 @@ async def test_b83_first_accepted_key_expires_at_utc_86400_seconds_after_restart
         ): datetime.fromisoformat(timestamp)
         for encoded_key, timestamp in boundary_before_expiry["entries"].items()
     } == {key_v1: first_accepted, key_v2: first_accepted + timedelta(seconds=10)}
+
+    before_changed_content = CursorStore(FileSystemCAS(cas_root))
+    checkpoint_before_changed_content = before_changed_content.find_latest_stream_checkpoint(
+        "stream.jsonl", "horizon"
+    )
+    cursor_before_changed_content = before_changed_content.find_latest_cursor(
+        "stream.jsonl", "horizon"
+    )
+    assert (
+        checkpoint_before_changed_content is not None and cursor_before_changed_content is not None
+    )
+    artifacts_before_changed_content = tuple(
+        sorted(map(str, FileSystemCAS(cas_root).iter_artifact_ids()))
+    )
+    _changed_content_process, changed_content = run_worker(
+        "same-version-changed-content",
+        steps=[
+            {
+                "at": (first_accepted + timedelta(seconds=86_401)).isoformat(),
+                "append": True,
+                "event": {**duplicate_v1, "value": "changed-without-new-version"},
+            }
+        ],
+    )
+    assert changed_content["results"][0]["error_type"] == "StreamDedupeUnsupported"
+    assert "rows_emitted" not in changed_content["results"][0]
+    after_changed_content = CursorStore(FileSystemCAS(cas_root))
+    checkpoint_after_changed_content = after_changed_content.find_latest_stream_checkpoint(
+        "stream.jsonl", "horizon"
+    )
+    cursor_after_changed_content = after_changed_content.find_latest_cursor(
+        "stream.jsonl", "horizon"
+    )
+    assert checkpoint_after_changed_content is not None and cursor_after_changed_content is not None
+    assert checkpoint_after_changed_content.model_dump(mode="json") == (
+        checkpoint_before_changed_content.model_dump(mode="json")
+    )
+    assert cursor_after_changed_content.model_dump(mode="json") == (
+        cursor_before_changed_content.model_dump(mode="json")
+    )
+    assert tuple(sorted(map(str, FileSystemCAS(cas_root).iter_artifact_ids()))) == (
+        artifacts_before_changed_content
+    )
 
     expiry_store = FileSystemCAS(cas_root)
     final_checkpoint = CursorStore(expiry_store).find_latest_stream_checkpoint(
@@ -2705,6 +2806,54 @@ async def test_b83_missing_or_nonprimitive_event_version_refuses_without_fallbac
     assert after.find_latest_stream_checkpoint("stream.jsonl", dataset_id) is None
     assert after.find_latest_cursor("stream.jsonl", dataset_id) is None
     assert set(map(str, FileSystemCAS(cas_root).iter_artifact_ids())) == before_ids
+
+
+@pytest.mark.asyncio
+async def test_b83_finite_history_owner_refuses_unbound_stream_transport_before_effects(
+    tmp_path: Path,
+    stream_registry: ConnectorRegistry,
+) -> None:
+    """A finite history cannot stand in for an admitted JSONL replay transport."""
+    import polisyos.fabric.data_plane.streaming as streaming_module
+
+    dataset_id = "finite-history-without-jsonl"
+    row = {"event_id": "evt", "source_version": 1, "entity_id": "entity"}
+    stream_path = tmp_path / f"{dataset_id}.jsonl"
+    stream_path.write_text(json.dumps(row, sort_keys=True) + "\n", encoding="utf-8")
+    registry = _configure_stream_registry(stream_registry, stream_path)
+    reader = finite_source_reader(
+        tmp_path / "source-owner",
+        connector_id="stream.jsonl",
+        dataset_id=dataset_id,
+        schema_id="fixture.source_events",
+        snapshots=[("fixture-current", [row])],
+    )
+    cas_root = tmp_path / f"{dataset_id}-cas"
+    store = FileSystemCAS(cas_root)
+    before_ids = set(map(str, store.iter_artifact_ids()))
+    unsupported_type = getattr(streaming_module, "StreamDedupeUnsupported", RuntimeError)
+
+    with pytest.raises(
+        unsupported_type,
+        match="actual source replay transport is not established",
+    ) as exc_info:
+        await process_stream_dataset(
+            connector_id="stream.jsonl",
+            dataset_id=dataset_id,
+            store=store,
+            cursor_store=CursorStore(store),
+            sanitize_rows=_valid_rows,
+            runtime_options=_dedupe_options(max_dedupe_keys=2),
+            registry=registry,
+            source_progress_readers=(reader,),
+        )
+
+    assert type(exc_info.value).__name__ == "StreamDedupeUnsupported"
+    after = CursorStore(FileSystemCAS(cas_root))
+    assert after.find_latest_stream_checkpoint("stream.jsonl", dataset_id) is None
+    assert after.find_latest_cursor("stream.jsonl", dataset_id) is None
+    assert set(map(str, FileSystemCAS(cas_root).iter_artifact_ids())) == before_ids
+    assert registry._connection_pools == {}
 
 
 @pytest.mark.asyncio

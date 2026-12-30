@@ -41,6 +41,10 @@ from polisyos.fabric.data_plane.streaming import (
 )
 from polisyos.fabric.data_plane.watermark import WindowPolicy
 from polisyos.fabric.ingestion.source_progress import FiniteSourceProgressReader
+from polisyos.fabric.quality.processing_guarantees import (
+    OutOfOrderPolicy,
+    stream_processing_contract,
+)
 from tests._helpers.source_progress import finite_source_reader
 
 _ROW_COUNT = 41
@@ -249,7 +253,7 @@ def _assert_paused_frontier(root: Path, strategy: str) -> None:
     assert checkpoint.metadata["frontier_intent"]["state"] == "committed"
     assert checkpoint.metadata["rows_emitted"] == _INTERRUPTION
     accumulator = checkpoint.metadata["operator_state"]["accumulator"]
-    assert accumulator["version"] == 1
+    assert accumulator["version"] == StreamWindowAccumulator._STATE_VERSION
     assert accumulator["policy"]["strategy"] == strategy
     assert accumulator["ordinal"] == (5 if strategy == "sliding" else 2)
     pending_field = {
@@ -369,6 +373,9 @@ async def _worker(config: dict[str, Any]) -> None:
                 max_buffered_bytes=100_000,
                 ingestion_clock=lambda: _ORIGIN + timedelta(days=1),
                 window_policy=_policy(config["strategy"]),
+                processing_contract=stream_processing_contract().model_copy(
+                    update={"out_of_order": OutOfOrderPolicy(max_lateness_seconds=0)}
+                ),
             ),
             registry=registry,
             source_progress_readers=(owner,),

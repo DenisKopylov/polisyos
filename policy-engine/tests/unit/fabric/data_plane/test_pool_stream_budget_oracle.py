@@ -74,6 +74,11 @@ async def _pending_checkpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         }
         for value, second in ((1, 0), (2, 1), (3, 5))
     ]
+    # The source owner binds event/version and data fields; `_message_id` is
+    # transport metadata and is admitted only from the actual JSONL transport.
+    owner_rows = [
+        {key: value for key, value in row.items() if key != "_message_id"} for row in source_rows
+    ]
     source.write_text(
         "".join(json.dumps(row) + "\n" for row in source_rows),
         encoding="utf-8",
@@ -89,7 +94,7 @@ async def _pending_checkpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         connector_id="stream.jsonl",
         dataset_id="budget-oracle",
         schema_id="fixture.budget_oracle",
-        snapshots=[("source-v1", source_rows)],
+        snapshots=[("source-v1", owner_rows)],
         event_fields=("event_id",),
         version_fields=("source_version",),
         transport_path=source,

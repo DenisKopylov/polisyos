@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from itertools import pairwise
-from typing import TYPE_CHECKING, Annotated, ClassVar, Literal
+from typing import TYPE_CHECKING, Annotated, ClassVar, Literal, cast
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from polisyos.core.artifacts import (
     ArtifactRef,
@@ -35,6 +35,7 @@ from polisyos.core.contracts import (
     ProgramGraphRef,
     ResolvedLimit,
     SimulationResultRef,
+    StateSnapshotRef,
 )
 from polisyos.foundry.execute import (
     admit_execution_source,
@@ -60,6 +61,7 @@ from polisyos.runtime.quality.design_axes.coupling_composition import (
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts import FileSystemCAS, InputRef
+    from polisyos.foundry.contracts.state import GlobalState
     from polisyos.foundry.execute import ExecutionSourceAdmission
 
 _RULE = "policyos.layer2.s5.native_step_composition.v1"
@@ -122,6 +124,44 @@ class ExecutedComposition(BaseModel):
     def selected_rows_status(self) -> Literal["consumer_asserted"]:
         """Classify observer masks until native occurrence evidence binds them."""
         return "consumer_asserted"
+
+
+class SingleActuationProof(BaseModel):
+    """Bind one freshly recomputed native action to its exact rows and states.
+
+    This candidate-only witness describes one observed invocation. It does not
+    establish causal effects, joint interactions, policy admissibility, or
+    publication authority.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    proof_version: Literal["1.0"] = "1.0"
+    authority_purpose: Literal["candidate_replay_diagnostic"] = "candidate_replay_diagnostic"
+    selected_rows_status: Literal["recomputed"] = "recomputed"
+    composition_ref: ArtifactRef
+    step: _Index
+    plan_index: _Index
+    node_id: str = Field(min_length=1)
+    selected_rows: tuple[_Index, ...]
+    before_ref: StateSnapshotRef
+    after_ref: StateSnapshotRef
+
+    @field_validator("selected_rows")
+    @classmethod
+    def _ordered_rows(cls, value: tuple[int, ...]) -> tuple[int, ...]:
+        if value != tuple(sorted(set(value))):
+            raise ValueError("composition_single_actuation_rows_not_distinct")
+        return value
+
+    @model_validator(mode="after")
+    def _selected_artifact_profiles(self) -> SingleActuationProof:
+        if any(
+            ref.manifest_profile_sha256 is None
+            for ref in (self.composition_ref, self.before_ref, self.after_ref)
+        ):
+            raise ValueError("composition_single_actuation_profile_unselected")
+        return self
 
 
 class CompositionEvidenceReading(BaseModel):
@@ -225,6 +265,50 @@ class _InvocationObserver:
     def graph_finished(self, *, step: int, seed: int) -> None:
         del seed
         self.complete = step == 0
+
+
+class _SingleActuationObserver(_InvocationObserver):
+    """Capture one native call's pre-call state and exact boolean target mask."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.single_calls: list[tuple[int, int, str, tuple[int, ...], tuple[object, ...]]] = []
+
+    def mechanism_started(
+        self,
+        *,
+        step: int,
+        plan_index: int,
+        node_id: str,
+        state: object,
+        target_mask: object,
+        **values: object,
+    ) -> None:
+        if step == 0:
+            if target_mask is None:
+                raise ValueError("composition_single_actuation_native_mask_not_established")
+            mask = np.asarray(target_mask)
+            if mask.ndim != 1 or mask.dtype.kind != "b":
+                raise ValueError("composition_single_actuation_native_mask_shape_invalid")
+            from polisyos.foundry.execute import state_snapshot_value_projection
+
+            selected_rows = tuple(int(row) for row in np.flatnonzero(mask))
+            self.single_calls.append(
+                (
+                    step,
+                    plan_index,
+                    node_id,
+                    selected_rows,
+                    state_snapshot_value_projection(cast("GlobalState", state)),
+                )
+            )
+        super().mechanism_started(
+            step=step,
+            plan_index=plan_index,
+            node_id=node_id,
+            target_mask=target_mask,
+            **values,
+        )
 
 
 def _inputs(record: ExecutedComposition) -> list[InputRef]:
@@ -548,6 +632,161 @@ def execute_composed_program(
         return_selected_profile=True,
     )
     return execution, ref
+
+
+def recompute_single_actuation(
+    store: FileSystemCAS,
+    request: ExecuteRequest,
+    *,
+    candidate_ref: str,
+    composition_limit: ResolvedLimit | None = None,
+    direct_read_limits: CoreJsonReadLimits | None = None,
+) -> tuple[ArtifactRef, SingleActuationProof]:
+    """Run one selected native action and verify its mask against admitted inputs.
+
+    The proof binds the new composition result, one native invocation, its exact
+    target rows, and the complete pre/post state snapshots. It carries candidate
+    replay evidence only. It does not certify joint interactions, causal effects,
+    policy choice, admissibility, or publication authority.
+
+    Args:
+        store: CAS that owns the request and execution evidence.
+        request: Exact execution request with one selected intervention.
+        candidate_ref: Candidate identity to record with the fresh composition.
+        composition_limit: Optional selected capacity profile for this run.
+        direct_read_limits: Optional per-artifact direct JSON read limits.
+
+    Returns:
+        The newly persisted composition reference and its recomputed single-action
+        proof.
+
+    Raises:
+        TypeError: If request or direct read limits are not their exact contracts.
+        ValueError: If selection, execution, state, invocation, or target rows do
+            not reconcile to one admitted action.
+    """
+    if type(request) is not ExecuteRequest:
+        raise TypeError("composition_single_actuation_request_type_invalid")
+    request = ExecuteRequest.model_validate(request.model_dump(mode="python"))
+    if not isinstance(candidate_ref, str) or not candidate_ref.strip():
+        raise ValueError("composition_single_actuation_candidate_missing")
+    if request.actuation_selection_ref is None:
+        raise ValueError("composition_single_actuation_selection_missing")
+    selection = _direct_model(
+        ProgramGraphActuationSelection,
+        store,
+        request.actuation_selection_ref,
+        direct_read_limits,
+    )
+    if len(selection.selected_intervention_ids) != 1:
+        raise ValueError("composition_single_actuation_measure_count_mismatch")
+    participant_count = _selected_participant_count(
+        store, request, direct_read_limits=direct_read_limits
+    )
+    if participant_count != 1:
+        raise ValueError("composition_single_actuation_participant_count_mismatch")
+    require_composition_capacity(composition_limit, participant_count)
+
+    observer = _SingleActuationObserver()
+    execution = execute(store, request, observer=observer)
+    if not execution.ok or execution.simulation_result_ref is None or not observer.complete:
+        raise ValueError("composition_single_actuation_execution_not_established")
+    if len(observer.single_calls) != 1 or len(observer.returned) != 1:
+        raise ValueError("composition_single_actuation_invocation_count_mismatch")
+
+    record, admitted = _describe(
+        store,
+        execution.simulation_result_ref,
+        candidate_ref,
+        tuple(observer.returned),
+        composition_limit=composition_limit,
+        direct_read_limits=direct_read_limits,
+    )
+    basis = admitted.basis
+    if (
+        basis is None
+        or basis.effective_step != 0
+        or basis.execution_mode != "single_step"
+        or basis.actuation_selection_ref is None
+        or basis.request.model_dump(mode="json") != request.model_dump(mode="json")
+    ):
+        raise ValueError("composition_single_actuation_admitted_basis_mismatch")
+    admitted_selection = _direct_model(
+        ProgramGraphActuationSelection,
+        store,
+        basis.actuation_selection_ref,
+        direct_read_limits,
+    )
+    if (
+        artifact_ref_identity_key(basis.actuation_selection_ref)
+        != artifact_ref_identity_key(request.actuation_selection_ref)
+        or len(admitted_selection.selected_intervention_ids) != 1
+    ):
+        raise ValueError("composition_single_actuation_selection_mismatch")
+
+    step, plan_index, node_id, actual_rows, observed_before = observer.single_calls[0]
+    (participant,) = record.participants
+    if (
+        step != 0
+        or plan_index != participant.plan_index
+        or node_id != participant.node_id
+        or participant.selected_rows != actual_rows
+    ):
+        raise ValueError("composition_single_actuation_observation_mismatch")
+    from polisyos.foundry.execute import (
+        load_state_snapshot,
+        recompute_single_actuation_rows,
+        state_snapshot_value_projection,
+    )
+
+    before_state = load_state_snapshot(store, snapshot_ref=basis.bound_state_snapshot_ref)
+    if observed_before != state_snapshot_value_projection(before_state):
+        raise ValueError("composition_single_actuation_prestate_mismatch")
+    expected_rows = recompute_single_actuation_rows(
+        store, basis, node_id=node_id, plan_index=plan_index
+    )
+    if (
+        type(expected_rows) is not tuple
+        or expected_rows != tuple(sorted(set(expected_rows)))
+        or actual_rows != expected_rows
+    ):
+        raise ValueError("composition_single_actuation_rows_recomputation_mismatch")
+    after_ref = admitted.simulation_result.state_snapshot_ref
+    if after_ref is None:
+        raise ValueError("composition_single_actuation_poststate_missing")
+
+    ref = store.put_json(
+        record.model_dump(mode="json"),
+        PutOptions(
+            kind=record.ARTIFACT_KIND,
+            media_type=record.ARTIFACT_MEDIA_TYPE,
+            schema=SchemaInfo(
+                name=record.ARTIFACT_SCHEMA_NAME,
+                version="2.0" if record.composition_limit is not None else "1.0",
+            ),
+            producer=(_PROFILED_PRODUCER if record.composition_limit is not None else _PRODUCER),
+            inputs=_inputs(record),
+        ),
+        return_selected_profile=True,
+    )
+    reopened = read_executed_composition(
+        store,
+        ref,
+        composition_limit=composition_limit,
+        direct_read_limits=direct_read_limits,
+    )
+    if reopened != record or reopened.selected_rows_status != "consumer_asserted":
+        raise ValueError("composition_single_actuation_reopen_mismatch")
+    proof = SingleActuationProof(
+        composition_ref=ref,
+        step=step,
+        plan_index=plan_index,
+        node_id=node_id,
+        selected_rows=expected_rows,
+        before_ref=basis.bound_state_snapshot_ref,
+        after_ref=after_ref,
+    )
+    return ref, proof
 
 
 def read_executed_composition(

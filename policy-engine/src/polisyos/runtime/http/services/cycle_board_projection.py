@@ -214,9 +214,9 @@ def _governed_source_entry(packet: GovernedProjectionPacket) -> CycleBoardCompos
         availability=availability,
         artifact_content_hash=(source.artifact_content_hash if source is not None else None),
         source_dependency_hash=getattr(packet, "source_dependency_hash", None),
-        as_of=packet.as_of,
+        as_of=packet.freshness.source_as_of if availability != "available" else packet.as_of,
         freshness=None if availability == "not_established" else packet.freshness,
-        authoritative_for=() if availability == "not_established" else packet.authoritative_for,
+        authoritative_for=packet.authoritative_for if availability == "available" else (),
         may_not_use_for=packet.may_not_use_for,
         absence_reason=getattr(packet, "absence_reason", None),
     )

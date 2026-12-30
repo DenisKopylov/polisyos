@@ -10,6 +10,7 @@ _TIMING_STARTED_AT = _timing_perf_counter()
 import argparse
 import json
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -17,17 +18,22 @@ from tools.lib.timing import parse_args_for_timing, run_timed_entrypoint
 
 OUTPUT_PATH = "architecture/policy_design_case/layer3_gy_intervention_substrate_contract.json"
 SCHEMA_VERSION = "policyos.policy_design_case.layer3_gy.intervention_substrate_contract.v4"
-EXPECTED_REMOVE_PROPERTY_MUTATIONS = {
-    "unknown_op_admits",
-    "out_of_domain_clamps",
-    "dangling_map_binds_anyway",
-    "dead_route_succeeds",
-    "owner_slot_reference_binds_without_owner_validation",
-    "law_provision_reference_binds_without_l3_validation",
-    "world_slot_owner_derivation_disabled_drops_coverage",
-    "world_slot_hardcoded_bypass_rejected",
-    "unknown_family_defaults",
+EXPECTED_REMOVE_PROPERTY_SIGNALS = {
+    "unknown_op_admits": "knob_operator_unresolved",
+    "out_of_domain_clamps": "knob_parameter_out_of_domain",
+    "dangling_map_binds_anyway": "lex_map_knob_unresolved",
+    "dead_route_succeeds": "method_route_unresolved",
+    "owner_slot_reference_binds_without_owner_validation": "world_slot_unresolved",
+    "law_provision_reference_binds_without_l3_validation": "law_threshold_unresolved",
+    "world_slot_owner_derivation_disabled_drops_coverage": (
+        "world_slot_owner_derivation_coverage_collapsed"
+    ),
+    "world_slot_hardcoded_bypass_rejected": "knob_owner_mechanism_manifest_missing",
+    "unknown_family_defaults": "family_route_unresolved",
 }
+EXPECTED_REMOVE_PROPERTY_MUTATIONS = set(EXPECTED_REMOVE_PROPERTY_SIGNALS)
+LEGAL_PROVISION_MUTATION_ID = "law_provision_reference_binds_without_l3_validation"
+LEGAL_SOURCE_RELATION_REFUSAL_CODE = "legal_source_relation_verification_not_established"
 
 
 def declared_outputs() -> list[str]:
@@ -236,6 +242,128 @@ def _live_l6_release_limitations(repo_root: Path) -> dict[str, Any]:
     }
 
 
+def _law_review_refusal_threshold_ids(behavior_report: Mapping[str, Any]) -> list[str] | None:
+    """Find threshold IDs in one coherent, typed owner refusal."""
+    if behavior_report.get("status") != "fail":
+        return None
+    raw_issues = behavior_report.get("issues")
+    if not isinstance(raw_issues, list):
+        return None
+    reviews = [
+        row
+        for row in raw_issues
+        if isinstance(row, Mapping)
+        and row.get("code") == "intervention_substrate_law_review_not_established"
+    ]
+    thresholds = reviews[0].get("thresholds") if len(reviews) == 1 else None
+    if not isinstance(thresholds, list) or not thresholds:
+        return None
+    pairs = []
+    for row in thresholds:
+        if not isinstance(row, Mapping):
+            return None
+        threshold_id, as_of = row.get("threshold_id"), row.get("as_of")
+        if (
+            type(threshold_id) is not str
+            or not threshold_id.strip()
+            or type(as_of) is not str
+            or not as_of.strip()
+            or row.get("reason") != LEGAL_SOURCE_RELATION_REFUSAL_CODE
+        ):
+            return None
+        pairs.append((threshold_id, as_of))
+    return sorted({item[0] for item in pairs}) if len(set(pairs)) == len(pairs) else None
+
+
+def _required_mutation_diagnostic_issues(
+    behavior_report: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Report missing basis, a surviving mutation, and incoherent results distinctly."""
+    rows: dict[str, Mapping[str, Any]] = {}
+    duplicates: set[str] = set()
+    raw_rows = behavior_report.get("remove_property_mutations")
+    if not isinstance(raw_rows, list):
+        raw_rows = []
+    for row in raw_rows:
+        if isinstance(row, Mapping) and type(row.get("mutation_id")) is str:
+            mutation_id = row["mutation_id"]
+            if mutation_id in EXPECTED_REMOVE_PROPERTY_MUTATIONS:
+                if mutation_id in rows:
+                    duplicates.add(mutation_id)
+                else:
+                    rows[mutation_id] = row
+
+    missing = sorted(EXPECTED_REMOVE_PROPERTY_MUTATIONS.difference(rows))
+    incoherent: list[dict[str, str]] = [
+        {"mutation_id": mutation_id, "reason": "duplicate_result"}
+        for mutation_id in sorted(duplicates)
+    ]
+    not_red, mismatched, unestablished = [], [], []
+    for mutation_id, expected in EXPECTED_REMOVE_PROPERTY_SIGNALS.items():
+        row = rows.get(mutation_id)
+        if row is None or mutation_id in duplicates:
+            continue
+        status, actual = row.get("status"), row.get("actual_signal")
+        detail = {
+            "mutation_id": mutation_id,
+            "status": status if type(status) is str else type(status).__name__,
+            "expected_signal": expected,
+            "actual_signal": actual if type(actual) is str else type(actual).__name__,
+        }
+        if row.get("expected_red_signal") != expected:
+            incoherent.append({**detail, "reason": "expected_signal_mismatch"})
+        elif status == "red" and actual != expected:
+            mismatched.append(detail)
+        elif status == "not_established" and mutation_id == LEGAL_PROVISION_MUTATION_ID:
+            threshold_ids = (
+                _law_review_refusal_threshold_ids(behavior_report)
+                if actual == LEGAL_SOURCE_RELATION_REFUSAL_CODE
+                else None
+            )
+            if threshold_ids is None:
+                incoherent.append({**detail, "reason": "unestablished_without_typed_refusal"})
+            else:
+                unestablished.append({**detail, "threshold_ids": threshold_ids})
+        elif status in {"green", "unexpected"}:
+            not_red.append(detail)
+        elif status != "red":
+            incoherent.append({**detail, "reason": "unknown_or_inapplicable_status"})
+
+    issues = []
+    if missing:
+        issues.append(
+            {
+                "code": "intervention_substrate_required_mutation_missing",
+                "missing_mutations": missing,
+            }
+        )
+    for rows, code in (
+        (not_red, "intervention_substrate_required_mutation_not_red"),
+        (mismatched, "intervention_substrate_required_mutation_signal_mismatch"),
+        (incoherent, "intervention_substrate_required_mutation_status_incoherent"),
+    ):
+        if rows:
+            issues.append(
+                {
+                    "code": code,
+                    "mutation_ids": [row["mutation_id"] for row in rows],
+                    "mutation_observations": rows,
+                }
+            )
+    if unestablished:
+        issues.append(
+            {
+                "code": "intervention_substrate_required_mutation_basis_not_established",
+                "mutation_ids": [row["mutation_id"] for row in unestablished],
+                "reason_code": LEGAL_SOURCE_RELATION_REFUSAL_CODE,
+                "threshold_ids": sorted(
+                    {item for row in unestablished for item in row["threshold_ids"]}
+                ),
+            }
+        )
+    return issues
+
+
 def validate(repo_root: Path | None = None) -> dict[str, Any]:
     """Validate committed artifact drift and live behavior."""
 
@@ -260,30 +388,7 @@ def validate(repo_root: Path | None = None) -> dict[str, Any]:
         != methods.get("total")
     ):
         issues.append({"code": "intervention_substrate_method_route_coverage_below_gate"})
-    mutation_statuses = {
-        str(mutation.get("mutation_id")): str(mutation.get("status"))
-        for mutation in live["behavior_report"].get("remove_property_mutations", [])
-    }
-    missing_mutations = sorted(EXPECTED_REMOVE_PROPERTY_MUTATIONS.difference(mutation_statuses))
-    if missing_mutations:
-        issues.append(
-            {
-                "code": "intervention_substrate_required_mutation_missing",
-                "missing_mutations": missing_mutations,
-            }
-        )
-    non_red_required = sorted(
-        mutation_id
-        for mutation_id in EXPECTED_REMOVE_PROPERTY_MUTATIONS.intersection(mutation_statuses)
-        if mutation_statuses[mutation_id] != "red"
-    )
-    if non_red_required:
-        issues.append(
-            {
-                "code": "intervention_substrate_required_mutation_not_red",
-                "mutation_ids": non_red_required,
-            }
-        )
+    issues.extend(_required_mutation_diagnostic_issues(live["behavior_report"]))
     if not output_path.exists():
         issues.append({"code": "intervention_substrate_contract_missing", "path": OUTPUT_PATH})
     else:

@@ -1,0 +1,94 @@
+{
+  "behavior_report": {
+    "authority_limitations": [
+      {
+        "capability": "producer_missing",
+        "conjunct": "law_to_knob_correspondence_and_authorized_law_free_growth",
+        "reason": "Synthetic source-relative recognition is implemented; real legal-subject authority remains CORR-B1 and is not established by it.",
+        "status": "not_established"
+      }
+    ],
+    "coverage": {
+      "law_trace": {
+        "identity_hash": "sha256:a7e496f237b0d407cb996ab951bcddce86d690053b00b1f9b9b2ce1018da0332",
+        "identity_symmetric_difference": [],
+        "independent_identity_hash": "sha256:a7e496f237b0d407cb996ab951bcddce86d690053b00b1f9b9b2ce1018da0332",
+        "source_law_total": 3,
+        "total": 3,
+        "traced": 3,
+        "unresolved": 0
+      },
+      "method_route": {
+        "available": 4,
+        "total": 4,
+        "unavailable_python314": 0,
+        "unresolved": 0
+      },
+      "world_slot": {
+        "bound": 3,
+        "total": 3,
+        "unresolved": 0
+      }
+    },
+    "issues": [],
+    "remove_property_mutations": [
+      {
+        "actual_signal": "knob_operator_unresolved",
+        "expected_red_signal": "knob_operator_unresolved",
+        "mutation_id": "unknown_op_admits",
+        "status": "red"
+      },
+      {
+        "actual_signal": "knob_parameter_out_of_domain",
+        "expected_red_signal": "knob_parameter_out_of_domain",
+        "mutation_id": "out_of_domain_clamps",
+        "status": "red"
+      },
+      {
+        "actual_signal": "lex_map_knob_unresolved",
+        "expected_red_signal": "lex_map_knob_unresolved",
+        "mutation_id": "dangling_map_binds_anyway",
+        "status": "red"
+      },
+      {
+        "actual_signal": "method_route_unresolved",
+        "expected_red_signal": "method_route_unresolved",
+        "mutation_id": "dead_route_succeeds",
+        "status": "red"
+      },
+      {
+        "actual_signal": "world_slot_unresolved",
+        "expected_red_signal": "world_slot_unresolved",
+        "mutation_id": "owner_slot_reference_binds_without_owner_validation",
+        "status": "red"
+      },
+      {
+        "actual_signal": "law_threshold_unresolved",
+        "expected_red_signal": "law_threshold_unresolved",
+        "mutation_id": "law_provision_reference_binds_without_l3_validation",
+        "status": "red"
+      },
+      {
+        "actual_signal": "world_slot_owner_derivation_coverage_collapsed",
+        "expected_red_signal": "world_slot_owner_derivation_coverage_collapsed",
+        "mutation_id": "world_slot_owner_derivation_disabled_drops_coverage",
+        "status": "red"
+      },
+      {
+        "actual_signal": "knob_owner_mechanism_manifest_missing",
+        "expected_red_signal": "knob_owner_mechanism_manifest_missing",
+        "mutation_id": "world_slot_hardcoded_bypass_rejected",
+        "status": "red"
+      },
+      {
+        "actual_signal": "family_route_unresolved",
+        "expected_red_signal": "family_route_unresolved",
+        "mutation_id": "unknown_family_defaults",
+        "status": "red"
+      }
+    ],
+    "schema_version": "policyos.runtime.intervention_substrate_lift.v2",
+    "status": "pass"
+  },
+  "source_git_blob": "d42bd03aff1573b434348a46859ca3d2a4419800"
+}

@@ -670,7 +670,7 @@ def _materialize_runtime_source_overlay(tmp_path: Path) -> Path:
         destination.symlink_to(entry, target_is_directory=entry.is_dir())
     overlay_ledger = overlay_root / "src/polisyos/runtime/quality/confidence_ledger.py"
     overlay_ledger.unlink()
-    shutil.copyfile(
+    shutil.copy2(
         candidate_root / "src/polisyos/runtime/quality/confidence_ledger.py",
         overlay_ledger,
     )
@@ -687,6 +687,8 @@ def test_runtime_overlay_cannot_mutate_or_follow_checkout_edits(
     files = (Path("pyproject.toml"), Path("uv.lock"), ledger, sibling)
     for member in files:
         (workspace / member).write_bytes(b"original")
+        if os.name == "posix":
+            (workspace / member).chmod(0o640)
     monkeypatch.setattr(sys.modules[__name__], "_workspace_product_root", lambda: workspace)
     monkeypatch.setattr(sys.modules[__name__], "_candidate_product_root", lambda: workspace)
 
@@ -694,7 +696,12 @@ def test_runtime_overlay_cannot_mutate_or_follow_checkout_edits(
     for member in files:
         source, view = workspace / member, overlay / member
         assert not view.samefile(source), member
+        before = source.stat().st_mode
+        assert view.stat().st_mode == before, member
         source.write_bytes(b"later checkout revision")
+        if os.name == "posix":
+            source.chmod(0o600)
+        assert view.stat().st_mode == before, member
         assert view.read_bytes() == b"original"
         view.write_bytes(b"probe")
         assert source.read_bytes() == b"later checkout revision"

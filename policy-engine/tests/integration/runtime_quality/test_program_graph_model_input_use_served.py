@@ -1437,7 +1437,19 @@ def _run_activated_held_out_stock_scenario(
         (cycle,) = node.cycle_run.cycles
         execution_ref = cycle.simulation.generic_n5_execution_ref
         report_ref = cycle.model_input_routing_report_ref
-        assert execution_ref is not None and report_ref is not None
+        if execution_ref is None or report_ref is None:
+            raise AssertionError(
+                "initial selected-stock cycle omitted its blocked N5 execution or routing report: "
+                f"subject={cycle.design_problem_ref!r}, basis={cycle.design_problem_basis_ref!r}, "
+                f"terminal={cycle.terminal_kind!r}, sim_status={cycle.simulation.status!r}, "
+                f"profile_selection={cycle.simulation.generic_profile_selection_ref!r}, "
+                f"n4_source={cycle.simulation.generic_n4_source_ref!r}, "
+                f"n4_child_set={cycle.simulation.generic_n4_child_profile_set_ref!r}, "
+                f"n5_input={cycle.simulation.generic_n5_input_ref!r}, "
+                f"authority_blockers={cycle.simulation.authority_blockers!r}, "
+                f"diagnostics={cycle.simulation.diagnostics!r}, "
+                f"routing_report={report_ref!r}"
+            )
         original = parse_generic_cycle_simulation_n5_execution(
             read_core_json_artifact(store, execution_ref).value
         )

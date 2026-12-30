@@ -96,7 +96,10 @@ def _configure_stock_provider(
             "derived_from_content_hash": recording["recording_content_hash"],
         }
     )
+    from polisyos.scientist.agent.critic import _reviewed_bundle_ref
+
     (intervention,) = trinity.policy_spec.interventions
+    reviewed_bundle_ref = _reviewed_bundle_ref(trinity)
     stage_inputs = (
         (
             0,
@@ -113,6 +116,8 @@ def _configure_stock_provider(
         (
             9,
             {
+                "ir_ref": reviewed_bundle_ref,
+                "problem_frame_ref": problem.design_problem_id,
                 "verdict": "APPROVE",
                 "issues": [],
                 "alignment_score": 0.9,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from itertools import combinations
 from time import monotonic_ns
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
 
@@ -215,7 +216,8 @@ def finite_program_schedule(
             covered.update(item.protected_exposures)
             reserved.append(item)
 
-        remaining = [item for item in runnable if item not in reserved]
+        reserved_ids = {item.candidate_id for item in reserved}
+        remaining = [item for item in runnable if item.candidate_id not in reserved_ids]
         # Within unreserved capacity prefer expected progress per unit of work
         # and consider each mechanism once before refining prior mechanisms.
         remaining.sort(
@@ -403,7 +405,8 @@ def frontier_for_trials(
     metric_ids = {axis.metric_id for axis in axes}
     if not axes or not model_ids or len(metric_ids) != len(axes):
         raise ValueError("finite_program_invalid_frontier_axes")
-    if len(set(model_ids)) != len(model_ids) or any(not model_id for model_id in model_ids):
+    model_id_set = set(model_ids)
+    if len(model_id_set) != len(model_ids) or any(not model_id for model_id in model_ids):
         raise ValueError("finite_program_model_denominator_invalid")
     seen_ids: set[str] = set()
     for row in trials:
@@ -412,7 +415,7 @@ def frontier_for_trials(
         seen_ids.add(row.candidate_id)
         if row.status != "feasible":
             continue
-        if row.model_values.keys() != set(model_ids):
+        if row.model_values.keys() != model_id_set:
             raise ValueError("finite_program_incomplete_model_denominator")
         if any(row.model_values[model_id].keys() != metric_ids for model_id in model_ids):
             raise ValueError("finite_program_incomplete_metric_denominator")
@@ -422,11 +425,26 @@ def frontier_for_trials(
             for model in model_ids
             for axis in axes
         )
-    dominated: dict[str, tuple[str, ...]] = {}
-    for candidate, coordinates in values.items():
-        dominators = tuple(
-            other for other, trial in values.items() if dominates(trial, coordinates)
-        )
-        if dominators:
-            dominated[candidate] = dominators
+    # Equal values are neither a reason to discard a candidate nor a reason
+    # to repeat its dominance comparisons. Share the calculations while
+    # preserving all witness IDs and their ordering in the selected trials.
+    candidate_ids = tuple(values)
+    positions: dict[tuple[float, ...], list[int]] = {}
+    for index, coordinates in enumerate(values.values()):
+        positions.setdefault(coordinates, []).append(index)
+    witnessing_positions: dict[tuple[float, ...], list[int]] = {}
+    for left, right in combinations(positions, 2):
+        if dominates(left, right):
+            witnessing_positions.setdefault(right, []).extend(positions[left])
+        elif dominates(right, left):
+            witnessing_positions.setdefault(left, []).extend(positions[right])
+    witnesses = {
+        coordinates: tuple(candidate_ids[index] for index in sorted(indexes))
+        for coordinates, indexes in witnessing_positions.items()
+    }
+    dominated = {
+        candidate: witnesses[coordinates]
+        for candidate, coordinates in values.items()
+        if coordinates in witnesses
+    }
     return tuple(key for key in values if key not in dominated), dominated

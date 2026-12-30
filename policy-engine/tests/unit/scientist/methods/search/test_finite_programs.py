@@ -1,9 +1,21 @@
 from __future__ import annotations
 
+from itertools import permutations
+from math import perm
+from typing import TYPE_CHECKING
+
 import pytest
 from pydantic import ValidationError
 
-from polisyos.core.artifacts import ArtifactRef
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    FileSystemCAS,
+    ProducerInfo,
+    PutOptions,
+    SchemaInfo,
+    load_core_json_artifact,
+)
+from polisyos.scientist.methods.search import finite_programs as owner
 from polisyos.scientist.methods.search.finite_programs import (
     FiniteProgramAxis,
     FiniteProgramBudget,
@@ -14,6 +26,9 @@ from polisyos.scientist.methods.search.finite_programs import (
     frontier_for_trials,
     run_finite_program_search,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def _ref(index: int) -> ArtifactRef:
@@ -118,6 +133,66 @@ def test_frontier_matches_independent_pairwise_oracle_for_42_candidates_and_two_
     assert {key: set(value) for key, value in dominated.items()} == expected_dominated
     assert set(shuffled_frontier) == expected_frontier
     assert {key: set(value) for key, value in shuffled_dominated.items()} == expected_dominated
+
+
+def test_frontier_shares_identical_comparisons_and_keeps_distinct_witnesses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    axes = _axes()
+    models = ("today", "shift")
+    # Six incomparable outcome vectors, their six dominated counterparts and
+    # five distinct programs per vector, interleaved in candidate order.
+    trials = tuple(
+        _trial(
+            f"program:{copy}:{inferior}:{tradeoff}",
+            index + 1,
+            {
+                model: {
+                    "coverage": float(12 + tradeoff - 2 * inferior - shift),
+                    "cost": float(1 + tradeoff + 4 * inferior + shift),
+                    "harm": float(4 + inferior),
+                }
+                for shift, model in enumerate(models)
+            },
+        )
+        for index, (copy, inferior, tradeoff) in enumerate(
+            (copy, inferior, tradeoff)
+            for copy in range(5)
+            for inferior in range(2)
+            for tradeoff in range(6)
+        )
+    )
+    unseen = _trial("unseen", 999, {}, status="open", reasons=("joint_trial_limit",))
+    expected_frontier, expected_dominated = _independent_oracle(axes, models, (*trials, unseen))
+    assert len(expected_frontier) == 30
+    ordered_ids = tuple(trial.candidate_id for trial in trials)
+    actual_dominates = owner.dominates
+    comparisons = 0
+
+    def count_comparison(left: tuple[float, ...], right: tuple[float, ...]) -> bool:
+        nonlocal comparisons
+        comparisons += 1
+        return actual_dominates(left, right)
+
+    monkeypatch.setattr(owner, "dominates", count_comparison)
+    frontier, dominated = frontier_for_trials(axes, models, (*trials, unseen))
+    assert frontier == tuple(key for key in ordered_ids if key in expected_frontier)
+    assert dominated == {
+        key: tuple(item for item in ordered_ids if item in candidates)
+        for key, candidates in expected_dominated.items()
+    }
+    assert comparisons <= perm(12, 2)
+    assert "unseen" not in dominated
+
+    # Removing one high-coverage program leaves its equally valued siblings
+    # as independent candidates and witnesses.
+    last = "program:4:0:5"
+    dropped = tuple(trial for trial in trials if trial.candidate_id != last)
+    after_front, after_dominated = frontier_for_trials(axes, models, dropped)
+    assert after_front == tuple(key for key in frontier if key != last)
+    assert after_dominated == {
+        key: tuple(item for item in from_all if item != last) for key, from_all in dominated.items()
+    }
 
 
 def test_unknown_cost_stays_open_until_measurement_changes_the_frontier() -> None:
@@ -647,3 +722,158 @@ def test_three_action_order_search_matches_exact_oracle_and_preserves_open_remai
         assert early_by_id[candidate_id].reasons == ("joint_trial_limit",)
     assert early_by_id[incompatible].status == "excluded"
     assert early_by_id[missing_required].status == "excluded"
+
+
+def test_budget_and_capacity_move_the_frontier_for_executed_ordered_programs(
+    tmp_path: Path,
+) -> None:
+    """Compare executed synthetic programs against an exact two-group oracle."""
+    orders = tuple(sorted("".join(order) for order in permutations("GTS")))
+    programs = (*orders, "GT", "GTT", "GTSS", "GTTS")
+    cases = ("world",)
+    axes = (
+        FiniteProgramAxis(metric_id="protected", unit="points", direction="maximize"),
+        FiniteProgramAxis(metric_id="broader", unit="points", direction="maximize"),
+        FiniteProgramAxis(metric_id="cost", unit="slots", direction="minimize"),
+    )
+    store = FileSystemCAS(tmp_path)
+    options = PutOptions(
+        kind="scientist.search.finite_program_fixture",
+        media_type="application/json",
+        schema=SchemaInfo(name="policyos.test.OrderedProgramOutcome", version="1.0"),
+        producer=ProducerInfo(component=__name__, version="1"),
+    )
+    metrics = ("protected", "broader", "cost")
+
+    def execute(program: str) -> tuple[int, int, int]:
+        protected = broader = cost = 0
+        for action in program:
+            if action == "G":
+                protected += 1
+                cost += 1
+            elif action == "T":
+                if protected:
+                    protected += 3
+                    cost += 2
+                else:
+                    broader += 2
+                    cost += 3
+            elif action == "S":
+                broader += 3 if protected >= 4 else 1
+                cost += 2
+        return protected, broader, cost
+
+    def exact(program: str) -> tuple[int, int, int]:
+        before, after = program.split("G")
+        before_training, _, after_training = after.partition("T")
+        protected = 1 + 3 * after.count("T")
+        broader = (
+            2 * before.count("T")
+            + before.count("S")
+            + before_training.count("S")
+            + 3 * after_training.count("S")
+        )
+        cost = 1 + 3 * before.count("T") + 2 * (after.count("T") + program.count("S"))
+        return protected, broader, cost
+
+    def run(
+        selected: tuple[str, ...],
+        capacity: int,
+        count: int,
+        strategy: owner.FiniteProgramStrategy = "coverage_reserved",
+    ) -> owner.FiniteProgramRun:
+        candidates = tuple(
+            FiniteProgramCandidate(
+                candidate_id=program,
+                mechanism_id="".join(sorted(program)),
+                cheap_score=float(program.startswith("T")),
+                effort_limit=1,
+                protected_exposures=("rare_high_reach",) if program == "GTTS" else (),
+            )
+            for program in selected
+        )
+
+        def evaluate(candidate: FiniteProgramCandidate) -> FiniteProgramOutcome:
+            protected, broader, cost = execute(candidate.candidate_id)
+            values = dict(zip(metrics, (protected, broader, cost), strict=True))
+            reason = "protected_floor" if protected < 4 else "capacity" if cost > capacity else None
+            ref = store.put_json(
+                {"program": candidate.candidate_id, "capacity": capacity, "measured": values},
+                options,
+                return_selected_profile=True,
+            )
+            return FiniteProgramOutcome(
+                status="infeasible" if reason else "feasible",
+                reasons=(reason,) if reason else (),
+                joint_result_ref=ref,
+                model_values={"world": values},
+                work_units=1,
+            )
+
+        result = run_finite_program_search(
+            candidates,
+            FiniteProgramBudget(joint_trials=count, work_units=count, protected_trials=1),
+            strategy,
+            evaluate,
+        )
+        assert tuple(row.candidate_id for row in result.trials) == selected
+        return result
+
+    def compare(
+        run: owner.FiniteProgramRun, capacity: int
+    ) -> tuple[set[str], set[tuple[int, int, int]]]:
+        oracle = []
+        for index, row in enumerate(run.trials):
+            point = exact(row.candidate_id)
+            if point[0] >= 4 and point[2] <= capacity:
+                exact_values = dict(zip(metrics, point, strict=True))
+                oracle.append(_trial(row.candidate_id, index + 1, {"world": exact_values}))
+        winners, _ = _independent_oracle(axes, cases, tuple(oracle))
+        seen = {row.candidate_id for row in run.trials if row.work_units}
+        expected, _ = _independent_oracle(
+            axes, cases, tuple(row for row in oracle if row.candidate_id in seen)
+        )
+        observed, _ = frontier_for_trials(axes, cases, run.trials)
+        assert set(observed) == expected
+        assert len(seen) == run.native_stage_b == len(run.scheduled)
+        reader = FileSystemCAS(store.root)
+        for row in run.trials:
+            if row.candidate_id in seen:
+                assert row.joint_result_ref is not None
+                receipt = load_core_json_artifact(reader, row.joint_result_ref)
+                assert receipt["program"] == row.candidate_id
+                assert receipt["capacity"] == capacity
+                observed_point = tuple(receipt["measured"][key] for key in metrics)
+                expected_point = exact(row.candidate_id)
+                assert observed_point == expected_point
+                protected, _, cost = expected_point
+                reason = (
+                    "protected_floor" if protected < 4 else "capacity" if cost > capacity else None
+                )
+                assert row.status == ("infeasible" if reason else "feasible")
+                assert row.reasons == ((reason,) if reason else ())
+                assert receipt["measured"] == row.model_values["world"]
+            else:
+                assert row.status == "open" and row.joint_result_ref is None
+        return set(observed), {exact(key) for key in winners} - {exact(key) for key in observed}
+
+    full, full_gap = compare(run(programs, 7, len(programs)), 7)
+    assert full == {"GTS", "GT", "GTT", "GTSS", "GTTS"} and not full_gap
+    baseline = run(programs, 7, 2, "approximation_first")
+    reserved = run(programs, 7, 2)
+    assert baseline.native_stage_b == reserved.native_stage_b == 2
+    assert baseline.budget.work_units == reserved.budget.work_units == 2
+    observed_base, base_gap = compare(baseline, 7)
+    observed_reserved, reserve_gap = compare(reserved, 7)
+    assert not observed_base and observed_reserved == {"GTTS"}
+    assert len(base_gap) == 5 and len(reserve_gap) == 4
+    assert reserved.scheduled[0] == "GTTS"
+
+    low_capacity, low_capacity_gap = compare(run(programs, 5, len(programs)), 5)
+    assert low_capacity == {"GT", "GTT", "GTS"} and not low_capacity_gap
+    best = max(full, key=lambda key: (*exact(key)[:2], -exact(key)[2]))
+    assert best == "GTTS"
+    shortened = tuple(program for program in programs if program != best)
+    after_removal, after_removal_gap = compare(run(shortened, 7, len(shortened)), 7)
+    assert after_removal == full - {best} and not after_removal_gap
+    assert max(after_removal, key=lambda key: (*exact(key)[:2], -exact(key)[2])) == "GTT"

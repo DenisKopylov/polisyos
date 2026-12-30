@@ -360,6 +360,96 @@ def test_expansion_replays_small_oracle_and_bounds_large_work(
         )
 
 
+def test_full_registry_reads_verified_pages_once_per_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = build_candidate_mechanism_case(tmp_path, operator_kinds=("income_tax",))
+    grammars = tuple(
+        case.persist_grammar(
+            district_funding_policy(
+                f"policy_{index}",
+                district_funding_action(f"action_{index}", operator="income_tax", rate=rate),
+            )
+        )
+        for index, rate in enumerate((".10", ".20"))
+    )
+    request = CandidateMechanismExpansionRequest.model_validate(
+        {**case.request.model_dump(mode="python"), "grammar_refs": grammars, "composition_depth": 2}
+    )
+    whole = _profile(max_page_sequences=4)
+    whole_ref = execute_candidate_mechanism_expansion_page(
+        case.store, request, trust=case.trust, profile=whole
+    )
+    split = _profile(max_page_sequences=2)
+    first_ref = execute_candidate_mechanism_expansion_page(
+        case.store, request, trust=case.trust, profile=split
+    )
+    last_ref = execute_candidate_mechanism_expansion_page(
+        artifacts.FileSystemCAS(case.store.root),
+        request,
+        trust=case.trust,
+        profile=split,
+        predecessor_ref=first_ref,
+        read_limits=_LIMITS,
+    )
+
+    reads: list[artifacts.ArtifactRef] = []
+    classifications: list[int] = []
+    load_page = growth_owner._load_page
+    classify = growth_owner._sequence_result
+
+    def count_reads(
+        store: artifacts.FileSystemCAS, ref: artifacts.ArtifactRef, limits: CoreJsonReadLimits
+    ) -> growth_owner._ExpansionPage:
+        reads.append(ref)
+        return load_page(store, ref, limits)
+
+    def count_classifications(
+        prepared: growth_owner._PreparedExpansion, index: int
+    ) -> growth_owner.CandidateMechanismSequence:
+        classifications.append(index)
+        return classify(prepared, index)
+
+    monkeypatch.setattr(growth_owner, "_load_page", count_reads)
+    monkeypatch.setattr(growth_owner, "_sequence_result", count_classifications)
+
+    def reopen(
+        ref: artifacts.ArtifactRef, profile: CandidateMechanismExpansionProfile
+    ) -> growth_owner.CandidateMechanismExpandedRegistryRead:
+        return read_candidate_mechanism_expansion_registry(
+            artifacts.FileSystemCAS(case.store.root),
+            ref,
+            trust=case.trust,
+            profile=profile,
+            read_limits=_LIMITS,
+        )
+
+    unpartitioned = reopen(whole_ref, whole)
+    assert reads == [whole_ref]
+    assert classifications == [0, 1, 2, 3]
+    reads.clear()
+    classifications.clear()
+    partitioned = reopen(last_ref, split)
+    assert reads == [last_ref, first_ref, last_ref]
+    assert classifications == [0, 1, 2, 3]
+    assert partitioned.model_dump(exclude={"registry_ref"}) == unpartitioned.model_dump(
+        exclude={"registry_ref"}
+    )
+
+    member, _ = case.store._paths(first_ref.artifact_id)
+    saved = member.read_bytes()
+    parked = member.with_name(member.name + ".parked")
+    # Keep the reference and manifest unchanged while changing the stored member.
+    member.rename(parked)
+    try:
+        member.write_bytes(b"{" + b" " * (len(saved) - 1))
+        with pytest.raises(ValueError):
+            reopen(last_ref, split)
+    finally:
+        parked.replace(member)
+    assert reopen(last_ref, split) == partitioned
+
+
 def test_completed_expansion_reaches_real_n6_and_incomplete_cannot(tmp_path: Path) -> None:
     from polisyos.runtime.quality.design_search_portfolio import (
         DesignSearchProgram,

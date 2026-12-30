@@ -33,7 +33,7 @@ from polisyos.runtime.quality.candidate_mechanism_registry import (
 from polisyos.runtime.quality.world_model_record import world_model_artifact_views
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
     from polisyos.core.artifacts import CoreJsonReadLimits
     from polisyos.ir.kernel import MechanismTypeRegistry
@@ -323,6 +323,21 @@ def _sequence_result(prepared: _PreparedExpansion, index: int) -> CandidateMecha
         return CandidateMechanismSequence(index=index, mechanism_keys=keys, exclusion=exclusion)
 
 
+def _encoded_size(value: object) -> int:
+    return len(canon.to_canonical_bytes(value, canon.CanonSpec(forbid_floats=False)))
+
+
+def _page_size_without_rows(header: dict[str, object]) -> int:
+    # The header is the normalized JSON object without its sequences key. Its
+    # canonical size grows by exactly this key and array when rows are empty.
+    return _encoded_size(header) + len(',"sequences":[]')
+
+
+def _page_size_slack(total_sequences: int) -> int:
+    digits = (total_sequences.bit_length() * 30103) // 100000 + 1
+    return 2 * digits + 64
+
+
 def _build_page(
     prepared: _PreparedExpansion,
     profile: CandidateMechanismExpansionProfile,
@@ -355,36 +370,88 @@ def _build_page(
             sequences=sequences,
         )
 
-    def encoded_size(value: object) -> int:
-        return len(canon.to_canonical_bytes(value, canon.CanonSpec(forbid_floats=False)))
-
     empty = render(())
-    estimated = encoded_size(empty.model_dump(mode="json"))
-    if estimated > profile.max_page_bytes:
+    empty_size = _page_size_without_rows(empty.model_dump(mode="json", exclude={"sequences"}))
+    if empty_size > profile.max_page_bytes:
         raise ValueError("candidate_expansion_page_bytes_budget_exceeded")
     # Canonical row sizes can be accumulated without serializing the whole page
     # for every candidate. Allow for changing cursor/coverage metadata, then
     # check the exact final representation before persisting it.
-    digits = (prepared.total_sequences.bit_length() * 30103) // 100000 + 1
-    slack = 2 * digits + 64
+    slack = _page_size_slack(prepared.total_sequences)
     sequences: list[CandidateMechanismSequence] = []
+    sizes: list[int] = []
+    rows_size = 0
     end = min(prepared.total_sequences, start + profile.max_page_sequences)
     for index in range(start, end):
         outcome = _sequence_result(prepared, index)
-        size = encoded_size(outcome.model_dump(mode="json")) + bool(sequences)
-        if estimated + size > profile.max_page_bytes + slack:
+        size = _encoded_size(outcome.model_dump(mode="json")) + bool(sequences)
+        if empty_size + rows_size + size > profile.max_page_bytes + slack:
             break
         sequences.append(outcome)
-        estimated += size
-    page = render(tuple(sequences))
-    while encoded_size(page.model_dump(mode="json")) > profile.max_page_bytes:
+        sizes.append(size)
+        rows_size += size
+    while True:
+        page = render(tuple(sequences))
+        size = (
+            _page_size_without_rows(page.model_dump(mode="json", exclude={"sequences"})) + rows_size
+        )
+        if size <= profile.max_page_bytes:
+            break
         if not sequences:
             raise ValueError("candidate_expansion_page_bytes_budget_exceeded")
         sequences.pop()
-        page = render(tuple(sequences))
+        rows_size -= sizes.pop()
     if not sequences and start < prepared.total_sequences:
         raise ValueError("candidate_expansion_sequence_bytes_budget_exceeded")
     return page
+
+
+def _verify_page(prepared: _PreparedExpansion, page: _ExpansionPage) -> None:
+    profile = _selected_profile(prepared.request, page.work_profile)
+    available = min(profile.max_page_sequences, prepared.total_sequences - page.start_index)
+    if len(page.sequences) < available:
+        # Re-derive the boundary when bytes, rather than the row count,
+        # limited the original producer. A shorter saved prefix can be forged.
+        if page != _build_page(prepared, profile, page.start_index, page.predecessor_ref):
+            raise ValueError("candidate_expansion_page_semantic_replay_mismatch")
+        return
+    is_first = page.predecessor_ref is None
+    if (
+        page.space_fingerprint != prepared.fingerprint
+        or page.provider != prepared.provider
+        or page.base_candidates != (prepared.base_candidates if is_first else ())
+        or page.base_exclusions != (prepared.base_exclusions if is_first else ())
+    ):
+        raise ValueError("candidate_expansion_page_semantic_replay_mismatch")
+
+    # The normal producer always emits the complete normalized schema. Count
+    # it row by row so omitted defaults in stored JSON cannot bypass its byte
+    # envelope. Page boundary fields were checked by the typed loader.
+    header = page.model_dump(mode="json", exclude={"sequences"})
+    full_header_size = _page_size_without_rows(header)
+    empty_remaining = page.total_sequences - page.start_index
+    header.update(
+        remaining_sequences=empty_remaining,
+        next_index=page.start_index if empty_remaining else None,
+        coverage=(
+            "open_selected_sequence_space"
+            if empty_remaining
+            else "complete_selected_sequence_space"
+        ),
+    )
+    empty_size = _page_size_without_rows(header)
+    if empty_size > profile.max_page_bytes:
+        raise ValueError("candidate_expansion_page_semantic_replay_mismatch")
+    rows_size = max(0, len(page.sequences) - 1)
+    for row in page.sequences:
+        if row != _sequence_result(prepared, row.index):
+            raise ValueError("candidate_expansion_page_semantic_replay_mismatch")
+        rows_size += _encoded_size(row.model_dump(mode="json"))
+    if (
+        full_header_size + rows_size > profile.max_page_bytes
+        or empty_size + rows_size > profile.max_page_bytes + _page_size_slack(page.total_sequences)
+    ):
+        raise ValueError("candidate_expansion_page_semantic_replay_mismatch")
 
 
 def _inputs(page: _ExpansionPage) -> list[artifacts.InputRef]:
@@ -424,12 +491,14 @@ def _verify_chain(
     trust: CurrentPolicyTrust,
     profile: CandidateMechanismExpansionProfile,
     limits: CoreJsonReadLimits,
+    on_verified_page: Callable[[_PreparedExpansion, _ExpansionPage], None] | None = None,
 ) -> tuple[_PreparedExpansion, _ExpansionPage, tuple[artifacts.ArtifactRef, ...], int, int]:
     page_refs: list[artifacts.ArtifactRef] = []
     seen: set[tuple[object, ...]] = set()
     current: artifacts.ArtifactRef | None = ref
     replayed = 0
     replay_budget = 0
+    first_page: _ExpansionPage | None = None
     request: CandidateMechanismExpansionRequest | None = None
     bounded_limits = artifacts.CoreJsonReadLimits(
         max_bytes=min(limits.max_bytes, profile.max_page_bytes),
@@ -447,6 +516,10 @@ def _verify_chain(
         page = _load_page(store, current, bounded_limits)
         if request is None:
             request = page.request
+            # An open chain is still checked before its public reader refuses
+            # a registry. Its rows cannot contribute to a complete registry.
+            if page.next_index is not None:
+                on_verified_page = None
         elif page.request != request:
             raise ValueError("candidate_expansion_page_chain_scope_mismatch")
         if (
@@ -464,7 +537,10 @@ def _verify_chain(
             raise ValueError("candidate_expansion_replay_work_budget_exceeded")
         page_refs.append(current)
         current = page.predecessor_ref
-    if request is None:
+        if current is None:
+            first_page = page
+        del page
+    if request is None or first_page is None:
         raise ValueError("candidate_expansion_exact_page_required")
     page_refs.reverse()
     prepared = _prepare(store, request, profile, trust)
@@ -475,7 +551,8 @@ def _verify_chain(
     for page_ref in page_refs:
         # Read one page at a time so replay storage does not grow with the
         # cumulative amount of previously generated candidate data.
-        page = _load_page(store, page_ref, bounded_limits)
+        page = first_page if first_page is not None else _load_page(store, page_ref, bounded_limits)
+        first_page = None
         if page.request != request or page.predecessor_ref != previous_ref:
             raise ValueError("candidate_expansion_page_chain_scope_mismatch")
         if page.start_index != next_index or page.total_sequences != prepared.total_sequences:
@@ -485,16 +562,18 @@ def _verify_chain(
         )
         if verified_work > profile.max_replay_sequences:
             raise ValueError("candidate_expansion_replay_work_budget_exceeded")
-        expected = _build_page(prepared, page.work_profile, next_index, previous_ref)
-        if page != expected:
-            raise ValueError("candidate_expansion_page_semantic_replay_mismatch")
-        last_page = page
+        _verify_page(prepared, page)
+        if on_verified_page is not None:
+            on_verified_page(prepared, page)
         previous_ref = page_ref
         if page.next_index is None:
             if page_ref != ref:
                 raise ValueError("candidate_expansion_page_after_terminal")
         else:
             next_index = page.next_index
+        if page_ref == ref:
+            last_page = page
+        del page
     if last_page is None:
         raise ValueError("candidate_expansion_exact_page_required")
     return prepared, last_page, tuple(page_refs), replayed, verified_work
@@ -532,9 +611,6 @@ def execute_candidate_mechanism_expansion_page(
         raise ValueError("candidate_expansion_replay_work_budget_exceeded")
     page = _build_page(prepared, profile, start, predecessor_ref)
     payload = page.model_dump(mode="json")
-    encoded = canon.to_canonical_bytes(payload, canon.CanonSpec(forbid_floats=False))
-    if len(encoded) > profile.max_page_bytes:
-        raise ValueError("candidate_expansion_page_bytes_budget_exceeded")
     return store.put_json(
         payload,
         artifacts.PutOptions(
@@ -585,25 +661,17 @@ def read_candidate_mechanism_expansion_registry(
     The result grants no legal, factual, scientific, or publication authority.
     """
     profile = CandidateMechanismExpansionProfile.model_validate(profile.model_dump(mode="python"))
-    prepared, terminal, page_refs, _, _ = _verify_chain(
-        store, ref, trust=trust, profile=profile, limits=read_limits
-    )
-    if terminal.next_index is not None or terminal.remaining_sequences:
-        raise ValueError("candidate_expansion_registry_incomplete")
-    if len(prepared.base_candidates) > profile.max_registry_candidates:
-        raise ValueError("candidate_expansion_registry_candidate_budget_exceeded")
-    if len(prepared.base_exclusions) > profile.max_registry_exclusions:
-        raise ValueError("candidate_expansion_registry_exclusion_budget_exceeded")
-    accepted = {row.mechanism_key: row for row in prepared.base_candidates}
-    excluded = list(prepared.base_exclusions)
-    bounded_limits = artifacts.CoreJsonReadLimits(
-        max_bytes=min(read_limits.max_bytes, profile.max_page_bytes),
-        max_depth=read_limits.max_depth,
-        max_elements=read_limits.max_elements,
-        max_manifest_bytes=read_limits.max_manifest_bytes,
-    )
-    for page_ref in page_refs:
-        page = _load_page(store, page_ref, bounded_limits)
+    accepted: dict[str, CandidateMechanism] = {}
+    excluded: list[CandidateMechanismExclusion] = []
+
+    def include_page(prepared: _PreparedExpansion, page: _ExpansionPage) -> None:
+        if page.predecessor_ref is None:
+            if len(prepared.base_candidates) > profile.max_registry_candidates:
+                raise ValueError("candidate_expansion_registry_candidate_budget_exceeded")
+            if len(prepared.base_exclusions) > profile.max_registry_exclusions:
+                raise ValueError("candidate_expansion_registry_exclusion_budget_exceeded")
+            accepted.update((row.mechanism_key, row) for row in prepared.base_candidates)
+            excluded.extend(prepared.base_exclusions)
         for outcome in page.sequences:
             candidate = outcome.candidate
             if candidate is None:
@@ -645,6 +713,12 @@ def read_candidate_mechanism_expansion_registry(
                     ),
                 }
             )
+
+    prepared, terminal, _, _, _ = _verify_chain(
+        store, ref, trust=trust, profile=profile, limits=read_limits, on_verified_page=include_page
+    )
+    if terminal.next_index is not None or terminal.remaining_sequences:
+        raise ValueError("candidate_expansion_registry_incomplete")
     candidates = tuple(accepted[key] for key in sorted(accepted))
     exclusions = tuple(
         sorted(

@@ -6,6 +6,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from polisyos.common.serialization import decode_json_object
+
 CONTEXT_CITATIONS_PER_WINDOW = 12
 CONTEXT_EXPLANATION_WIRE_CHARS = 2_000
 CONTEXT_LEGACY_EXPLANATION_CHARS = 500
@@ -54,6 +56,10 @@ def explanation_limit(profile: ContextOutputProfile | Literal["concise"] | None)
 
 
 _Difference = Annotated[str, Field(pattern=r"^-?[0-9]{1,13}(\.[0-9]{1,6})?$")]
+_ContextResponseKind = Literal["explanation", "budget_comparison"]
+_DecisionID = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$")]
+ContextDecisionUnit = Annotated[str, Field(pattern=r"^\S(?:[^\r\n\t]*\S)?$")]
+_DecisionAmount = Annotated[str, Field(pattern=r"^[0-9]+(\.[0-9]+)?$")]
 
 
 class ConnectionProbeProfile(BaseModel):
@@ -85,10 +91,15 @@ class ContextProbeProfile(BaseModel):
     output_profile: ContextOutputProfile | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
+    response_kind: _ContextResponseKind = Field(
+        default="explanation", exclude_if=lambda value: value == "explanation"
+    )
 
     @model_validator(mode="after")
     def _profile(self) -> ContextProbeProfile:
         if self.concise and self.output_profile is not None:
+            raise ValueError("context_candidate_format_profile_invalid")
+        if self.response_kind == "budget_comparison" and self.concise:
             raise ValueError("context_candidate_format_profile_invalid")
         return self
 
@@ -103,11 +114,64 @@ class _ModelOutput(BaseModel):
     difference: _Difference | None = None
 
 
+class ContextBudgetOption(BaseModel):
+    """One option's reach and exact cost in the units of the selected table."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    option_id: _DecisionID
+    reach: int = Field(ge=0)
+    cost: _DecisionAmount
+
+
+class ContextBudgetChoice(ContextBudgetOption):
+    """One proposed option and its claimed shortfall within one budget."""
+
+    shortfall: int = Field(ge=0)
+
+
+class ContextBudgetLimit(BaseModel):
+    """One named spending limit expressed in the table's cost unit."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    budget_id: _DecisionID
+    budget: _DecisionAmount
+
+
+class ContextBudgetDecision(BaseModel):
+    """One scenario row, with null choice if no option fits the budget."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    budget_id: _DecisionID
+    choice: ContextBudgetChoice | None
+
+
+class ContextBudgetAnswer(BaseModel):
+    """Model-reported finite comparison bound to the exact selected evidence."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    basis_sha256: Annotated[str, Field(pattern=r"^sha256:[a-f0-9]{64}$")]
+    citation_ids: tuple[str, ...] = Field(min_length=1, max_length=CONTEXT_CITATIONS_PER_WINDOW)
+    outcome_unit: ContextDecisionUnit
+    cost_unit: ContextDecisionUnit
+    rows: tuple[ContextBudgetDecision, ...] = Field(min_length=1)
+
+
+def read_context_budget_answer(raw: str) -> ContextBudgetAnswer:
+    """Read a budget comparison without accepting duplicate JSON object keys."""
+    decode_json_object(raw, source="model response", kind="context budget comparison")
+    return ContextBudgetAnswer.model_validate_json(raw)
+
+
 def context_candidate_format(
     citation_ids: tuple[str, ...],
     *,
     concise: bool = False,
     output_profile: ContextOutputProfile | None = None,
+    response_kind: _ContextResponseKind = "explanation",
 ) -> dict[str, object]:
     """Build the strict response format from bounded, public positional labels."""
     if (
@@ -117,22 +181,32 @@ def context_candidate_format(
         <= {f"span-{n}" for n in range(1, CONTEXT_CITATIONS_PER_WINDOW + 1)}
     ):
         raise ValueError("context_candidate_citation_labels_invalid")
-    if type(concise) is not bool or (concise and output_profile is not None):
+    if (
+        type(concise) is not bool
+        or (concise and output_profile is not None)
+        or response_kind not in {"explanation", "budget_comparison"}
+        or (response_kind == "budget_comparison" and concise)
+    ):
         raise ValueError("context_candidate_format_profile_invalid")
     # Preserve the exact schema for retained operations and grants.
-    schema = _ModelOutput.model_json_schema()
-    properties = schema["properties"]
-    limit = (
-        explanation_limit(output_profile)
-        if concise or output_profile is not None
-        else CONTEXT_EXPLANATION_WIRE_CHARS
-    )
-    properties["explanation"] = {"maxLength": limit, **properties["explanation"]}
+    if response_kind == "budget_comparison":
+        name = "context_budget_comparison_v1"
+        schema = ContextBudgetAnswer.model_json_schema()
+    else:
+        name = "context_candidate"
+        schema = _ModelOutput.model_json_schema()
+        properties = schema["properties"]
+        limit = (
+            explanation_limit(output_profile)
+            if concise or output_profile is not None
+            else CONTEXT_EXPLANATION_WIRE_CHARS
+        )
+        properties["explanation"] = {"maxLength": limit, **properties["explanation"]}
     ids = list(citation_ids)
     schema["properties"]["citation_ids"].update(
         items={"type": "string", "enum": ids}, minItems=len(ids), maxItems=len(ids)
     )
     return {
         "type": "json_schema",
-        "json_schema": {"name": "context_candidate", "strict": True, "schema": schema},
+        "json_schema": {"name": name, "strict": True, "schema": schema},
     }

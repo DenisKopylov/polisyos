@@ -9138,6 +9138,61 @@ export interface components {
       meta: components["schemas"]["ApiMeta"];
     };
     /**
+     * ContextBudgetChoice
+     * @description One proposed option and its claimed shortfall within one budget.
+     */
+    ContextBudgetChoice: {
+      /** Cost */
+      cost: string;
+      /** Option Id */
+      option_id: string;
+      /** Reach */
+      reach: number;
+      /** Shortfall */
+      shortfall: number;
+    };
+    /**
+     * ContextBudgetComparison
+     * @description Recomputed finite choices conditional on one selected table and its units.
+     */
+    ContextBudgetComparison: {
+      /** Basis Citation Id */
+      basis_citation_id: string;
+      /** Basis Sha256 */
+      basis_sha256: string;
+      /** Case Edition */
+      case_edition: string;
+      /** Case Id */
+      case_id: string;
+      /** Cost Unit */
+      cost_unit: string;
+      /** Denominator */
+      denominator: number;
+      /** Outcome Unit */
+      outcome_unit: string;
+      /** Rows */
+      rows: components["schemas"]["ContextBudgetComparisonRow"][];
+      /**
+       * Scope
+       * @default selected_finite_menu
+       * @constant
+       */
+      scope: "selected_finite_menu";
+      /** Target */
+      target: number;
+    };
+    /**
+     * ContextBudgetComparisonRow
+     * @description One recomputed comparison row with the exact limit used.
+     */
+    ContextBudgetComparisonRow: {
+      /** Budget */
+      budget: string;
+      /** Budget Id */
+      budget_id: string;
+      choice: components["schemas"]["ContextBudgetChoice"] | null;
+    };
+    /**
      * ContextCalculation
      * @description Pinned display unit and two quantities for the case's independent difference.
      */
@@ -9238,6 +9293,9 @@ export interface components {
       context_sha256?: string | null;
       /** Explanation */
       explanation?: string | null;
+      finite_comparison?:
+        | components["schemas"]["ContextBudgetComparison"]
+        | null;
       independent_calculation?:
         | components["schemas"]["ContextCalculationReading"]
         | null;

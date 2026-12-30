@@ -13717,6 +13717,142 @@
         "title": "ConnectorsListResponse",
         "type": "object"
       },
+      "ContextBudgetChoice": {
+        "additionalProperties": false,
+        "description": "One proposed option and its claimed shortfall within one budget.",
+        "properties": {
+          "cost": {
+            "pattern": "^[0-9]+(\\.[0-9]+)?$",
+            "title": "Cost",
+            "type": "string"
+          },
+          "option_id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$",
+            "title": "Option Id",
+            "type": "string"
+          },
+          "reach": {
+            "minimum": 0.0,
+            "title": "Reach",
+            "type": "integer"
+          },
+          "shortfall": {
+            "minimum": 0.0,
+            "title": "Shortfall",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "option_id",
+          "reach",
+          "cost",
+          "shortfall"
+        ],
+        "title": "ContextBudgetChoice",
+        "type": "object"
+      },
+      "ContextBudgetComparison": {
+        "additionalProperties": false,
+        "description": "Recomputed finite choices conditional on one selected table and its units.",
+        "properties": {
+          "basis_citation_id": {
+            "pattern": "^span-[1-9][0-9]?$",
+            "title": "Basis Citation Id",
+            "type": "string"
+          },
+          "basis_sha256": {
+            "title": "Basis Sha256",
+            "type": "string"
+          },
+          "case_edition": {
+            "title": "Case Edition",
+            "type": "string"
+          },
+          "case_id": {
+            "title": "Case Id",
+            "type": "string"
+          },
+          "cost_unit": {
+            "pattern": "^\\S(?:[^\\r\\n\\t]*\\S)?$",
+            "title": "Cost Unit",
+            "type": "string"
+          },
+          "denominator": {
+            "exclusiveMinimum": 0.0,
+            "title": "Denominator",
+            "type": "integer"
+          },
+          "outcome_unit": {
+            "pattern": "^\\S(?:[^\\r\\n\\t]*\\S)?$",
+            "title": "Outcome Unit",
+            "type": "string"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/ContextBudgetComparisonRow"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "scope": {
+            "const": "selected_finite_menu",
+            "default": "selected_finite_menu",
+            "title": "Scope",
+            "type": "string"
+          },
+          "target": {
+            "minimum": 0.0,
+            "title": "Target",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "case_id",
+          "case_edition",
+          "basis_sha256",
+          "basis_citation_id",
+          "outcome_unit",
+          "cost_unit",
+          "denominator",
+          "target",
+          "rows"
+        ],
+        "title": "ContextBudgetComparison",
+        "type": "object"
+      },
+      "ContextBudgetComparisonRow": {
+        "additionalProperties": false,
+        "description": "One recomputed comparison row with the exact limit used.",
+        "properties": {
+          "budget": {
+            "pattern": "^[0-9]+(\\.[0-9]+)?$",
+            "title": "Budget",
+            "type": "string"
+          },
+          "budget_id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$",
+            "title": "Budget Id",
+            "type": "string"
+          },
+          "choice": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextBudgetChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "budget_id",
+          "budget",
+          "choice"
+        ],
+        "title": "ContextBudgetComparisonRow",
+        "type": "object"
+      },
       "ContextCalculation": {
         "additionalProperties": false,
         "description": "Pinned display unit and two quantities for the case's independent difference.",
@@ -13969,6 +14105,16 @@
               }
             ],
             "title": "Explanation"
+          },
+          "finite_comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextBudgetComparison"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "independent_calculation": {
             "anyOf": [

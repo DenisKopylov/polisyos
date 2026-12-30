@@ -598,6 +598,15 @@ export type ConnectorInfo = RuntimeApiComponents["schemas"]["ConnectorInfo"];
 export type ConnectorsListResponse =
   RuntimeApiComponents["schemas"]["ConnectorsListResponse"];
 
+export type ContextBudgetChoice =
+  RuntimeApiComponents["schemas"]["ContextBudgetChoice"];
+
+export type ContextBudgetComparison =
+  RuntimeApiComponents["schemas"]["ContextBudgetComparison"];
+
+export type ContextBudgetComparisonRow =
+  RuntimeApiComponents["schemas"]["ContextBudgetComparisonRow"];
+
 export type ContextCalculation =
   RuntimeApiComponents["schemas"]["ContextCalculation"];
 

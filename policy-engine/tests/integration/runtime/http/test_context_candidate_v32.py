@@ -61,6 +61,9 @@ from polisyos.runtime.http.routes.context_candidates import (
     ContextCandidateCase,
     ContextCandidateProfile,
 )
+from polisyos.runtime.http.services.control.context_budget_comparison import (
+    ContextBudgetComparisonSelection,
+)
 from polisyos.runtime.http.services.control.context_confirmation import ContextCandidateConfirmation
 from polisyos.runtime.http.services.control.context_policy_target import pin_policy_target_context
 from polisyos.runtime.http.services.control.model_context import (
@@ -70,11 +73,14 @@ from polisyos.runtime.http.services.control.model_context import (
     ContextSourceSelection,
     SourceDeliveryRefusedError,
     _assemble_context,
+    _candidate_json_limit,
     _check_bound_operation_artifacts,
     _completion_request,
     _completion_token_limit,
     _ContextCandidateRecord,
     _put_binding_artifact,
+    _read_output,
+    _recompute_budget_comparison,
     _reported_usage_binding_sha256,
     hold_candidate_delivery,
     prepare_context_operation_binding,
@@ -106,6 +112,7 @@ from polisyos.scientist.orchestration.llm.dispatch_budget import (
 )
 from polisyos.scientist.orchestration.llm.profiles.models import ModelProfile
 from polisyos.scientist.orchestration.llm.profiles.registry import ModelProfileRegistry
+from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tests._helpers.context_candidate import (
     bound_context_case as _bound_case,
 )
@@ -163,6 +170,7 @@ class _CompletionFixture:
     finish_reason: str | None = None
     omit_finish_reason: bool = False
     content: str | None = None
+    http_status: int = 200
 
 
 def _model_recipient(base_url: str, model: str) -> SourceModelRecipient:
@@ -187,8 +195,8 @@ _DOCUMENTS = {
 }
 
 
-def _confirm(client: TestClient, headers: dict[str, str]) -> dict[str, str]:
-    preview = client.post(_ROUTE + "/proposal", headers=headers)
+def _confirm(client: TestClient, headers: dict[str, str], route: str = _ROUTE) -> dict[str, str]:
+    preview = client.post(route + "/proposal", headers=headers)
     assert preview.status_code == 200, preview.text
     assert preview.headers["Cache-Control"] == "no-store"
     assert _QUESTION not in preview.text
@@ -247,13 +255,34 @@ def context_origin() -> Iterator[tuple[str, _CapturedPrompts]]:
             if "padding" in prompt:
                 received.probes.append(received.request_bodies.pop())
                 received.request_paths.pop()
-                content = json.dumps(
-                    {
+                if (
+                    payload["response_format"]["json_schema"]["name"]
+                    == "context_budget_comparison_v1"
+                ):
+                    answer = {
+                        "basis_sha256": prompt["basis_sha256"],
+                        "citation_ids": [item["id"] for item in prompt["sources"]],
+                        "outcome_unit": "completions",
+                        "cost_unit": "units",
+                        "rows": [
+                            {
+                                "budget_id": "synthetic",
+                                "choice": {
+                                    "option_id": "option-a",
+                                    "reach": 10,
+                                    "cost": "4",
+                                    "shortfall": 2,
+                                },
+                            }
+                        ],
+                    }
+                else:
+                    answer = {
                         "explanation": "The difference is eleven.",
                         "citation_ids": [item["id"] for item in prompt["sources"]],
                         "difference": "11",
                     }
-                )
+                content = json.dumps(answer)
                 self.reply(
                     json.dumps(
                         {
@@ -362,6 +391,13 @@ def context_origin() -> Iterator[tuple[str, _CapturedPrompts]]:
                     }
                 )
                 completion_case = received.completion_case
+                if completion_case.http_status != 200:
+                    self.reply(
+                        b'{"error":{"code":"queue_full"}}',
+                        "application/json",
+                        status=completion_case.http_status,
+                    )
+                    return
                 if completion_case.content is not None:
                     content = completion_case.content
                 completion_tokens = completion_case.completion_tokens or 24
@@ -620,6 +656,295 @@ def test_context_operation_binding_prepares_scoped_refs_without_provider_call(
         assert _QUESTION.encode() not in data
         assert all(text.encode() not in data for _, text in _DOCUMENTS.values())
     assert not received
+
+
+@pytest.mark.parametrize(
+    ("case_id", "edition", "failure"),
+    [
+        pytest.param("gh-education", "u", None, id="ghana-unverified-dates"),
+        pytest.param("gh-education", "r", None, id="ghana-restored-dates"),
+        pytest.param("nl-consultation", "u", None, id="netherlands-unverified-dates"),
+        pytest.param("nl-consultation", "r", None, id="netherlands-restored-dates"),
+        pytest.param("gh-education", "u", "decision", id="ghana-numerical-conflict"),
+        pytest.param("gh-education", "u", "length", id="ghana-completion-length"),
+        pytest.param("gh-education", "u", "queue", id="ghana-provider-queue"),
+    ],
+)
+def test_structured_budget_choices_roundtrip_through_current_scope(
+    case_id: str,
+    edition: str,
+    failure: str | None,
+    authenticated_runtime: SimpleNamespace,
+    context_origin: tuple[str, _CapturedPrompts],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Replay both finite policy cases through bound production and a fresh HTTP reader."""
+    local = authenticated_runtime
+    origin, received = context_origin
+    model_url = origin + "/v1"
+    option_ids = ("N", "A", "B", "AB")
+    budget_ids = ("initial", "revised")
+    if case_id == "gh-education":
+        reach = (40, 55, 59, 64) if edition == "u" else (40, 57, 61, 66)
+        cost, target, denominator = (0, 30, 45, 75), 64, 100
+        limits, chosen, outcome_unit = (75, 45), ("AB", "B"), "completed enrolment sessions"
+    else:
+        cost, target, denominator = (0, 55, 30, 85), 40, 80
+        limits, outcome_unit = (85, 35), "consulted households"
+        if edition == "u":
+            reach, chosen = (24, 38, 35, 40), ("AB", "B")
+        else:
+            reach, chosen = (24, 40, 37, 42), ("A", "B")
+    cost_unit = "simulation credits"
+    quote = json.dumps(
+        {
+            "schema_version": "policyos.context_budget_evidence.v1",
+            "case_id": case_id,
+            "case_edition": edition,
+            "outcome_unit": outcome_unit,
+            "cost_unit": cost_unit,
+            "target": target,
+            "denominator": denominator,
+            "options": [
+                {"option_id": label, "reach": count, "cost": str(amount)}
+                for label, count, amount in zip(option_ids, reach, cost, strict=True)
+            ],
+            "budgets": [
+                {"budget_id": label, "budget": str(amount)}
+                for label, amount in zip(budget_ids, limits, strict=True)
+            ],
+        },
+        separators=(",", ":"),
+    )
+    documents = {
+        "/option-table": ("secondary_commentary", quote),
+        "/measurement-note": (
+            "secondary_commentary",
+            "Synthetic service counts within fourteen days. Institutional approval remains open.",
+        ),
+    }
+    received.extra_documents.update(documents)
+    root = tmp_path / "comparison-cas"
+    cas = FileSystemCAS(root)
+    rights, holder, signer, selections = _authorized_documents(
+        local,
+        tmp_path,
+        origin,
+        cas,
+        model_recipients=(_model_recipient(model_url, _BOUND_MODEL),),
+        extra_documents=documents,
+    )
+    subject = _READERS[0]
+    selection = ContextSelection(
+        case_id=case_id,
+        case_edition=edition,
+        task_role="case-explanation",
+        audience="research-desk",
+        question="Compare choices at both limits using the supplied table.",
+        max_context_chars=1600,
+        sources=tuple(
+            selections[subject][path].model_copy(update={"required_for_decision": True})
+            for path in documents
+        ),
+        budget_comparison=ContextBudgetComparisonSelection(
+            basis_citation_id="span-1", option_ids=option_ids, budget_ids=budget_ids
+        ),
+    )
+    config = GatewayLLMConfig(
+        base_url=model_url,
+        api_key="",
+        timeout_s=20,
+        max_retries=0,
+        default_provider="training-gateway",
+    )
+    scope = AccessScope.from_dict(
+        {
+            "tenant_id": local.tenant,
+            "cell_id": local.cell,
+            "user_sub": subject,
+            "roles": ["analyst"],
+        }
+    )
+    with tenant_scope(None, tenant_id=local.tenant, cell_id=local.cell):
+        if case_id == "gh-education" and edition == "u" and failure is None:
+            # A missing option or an omitted table prevents even a preview binding.
+            assert selection.budget_comparison is not None
+            incomplete = selection.model_copy(
+                update={
+                    "budget_comparison": selection.budget_comparison.model_copy(
+                        update={"option_ids": ("N", "A", "B")}
+                    )
+                }
+            )
+            for invalid_selection, reason in (
+                (incomplete, "context_budget_comparison_source_census_mismatch"),
+                (
+                    selection.model_copy(update={"max_context_chars": 200}),
+                    "model_context_budget_comparison_source_omitted",
+                ),
+            ):
+                with pytest.raises(ValueError, match=reason):
+                    prepare_context_operation_binding(
+                        cas=cas,
+                        rights=rights,
+                        scope=scope,
+                        selection=invalid_selection,
+                        config=config,
+                        model_name=_BOUND_MODEL,
+                        profile_id="not-dispatched",
+                        operation_id="missing-option",
+                        spend_identity="comparison-test",
+                    )
+            assert not received.request_paths
+        context = _assemble_context(
+            cas=cas, rights=rights, scope=scope, selection=selection, effect="model"
+        )
+    if case_id == "gh-education" and edition == "u" and failure is None:
+        comparison = _recompute_budget_comparison(selection, context)
+        assert comparison is not None
+        envelope = _candidate_json_limit(selection, comparison)
+        oversized_reply = " " * envelope + "{}"
+        assert _read_output(
+            oversized_reply, context, None, selection=selection, comparison=comparison
+        ) == (None, "model_candidate_output_too_long")
+
+    expected = {}
+    for scenario, option_id, budget in zip(budget_ids, chosen, limits, strict=True):
+        index = option_ids.index(option_id)
+        expected[scenario] = {
+            "budget_id": scenario,
+            "budget": str(budget),
+            "choice": {
+                "option_id": option_id,
+                "reach": reach[index],
+                "cost": str(cost[index]),
+                "shortfall": max(0, target - reach[index]),
+            },
+        }
+    # The test provider supplies its own answer and can contradict the table.
+    answered = [
+        {"budget_id": scenario, "choice": dict(expected[scenario]["choice"])}
+        for scenario in reversed(budget_ids)
+    ]
+    if failure == "decision":
+        answered[0]["choice"]["shortfall"] += 1
+    received.completion_case = _CompletionFixture(
+        content="{"
+        if failure == "length"
+        else json.dumps(
+            {
+                "basis_sha256": context.digest,
+                "citation_ids": ["span-2", "span-1"],
+                "outcome_unit": outcome_unit,
+                "cost_unit": cost_unit,
+                "rows": answered,
+            }
+        ),
+        completion_tokens=250,
+        finish_reason="length" if failure == "length" else "stop",
+        http_status=429 if failure == "queue" else 200,
+    )
+    case = _bound_case(
+        local,
+        tmp_path,
+        monkeypatch,
+        rights,
+        cas,
+        config,
+        _BOUND_MODEL,
+        subject,
+        selection,
+        verification_profile="parametric",
+        verification_spec=ContextProbeProfile(
+            max_completion_tokens=384,
+            padding_bytes=2_500,
+            concise=False,
+            response_kind="budget_comparison",
+        ),
+    )
+    catalog = build_isolated_candidate_catalog(tmp_path)
+
+    def runtime(journal: SourceRightsJournal) -> TestClient:
+        return TestClient(
+            create_runtime_api_app(
+                cas_root=tmp_path / "budget-comparison-runtime",
+                catalog_source_selection=catalog,
+                context_candidates=ContextCandidateProfile(FileSystemCAS(root), journal, (case,)),
+                **local.app_args,
+            )
+        )
+
+    route = f"/api/v1/evidence/context-candidates/{case_id}"
+    headers = local.headers(subject)
+    with runtime(rights) as client:
+        terms = _confirm(client, headers, route)
+        produced = client.post(route + "/confirm", headers=headers, json=terms)
+        assert produced.status_code == 200, produced.text
+    assert len(received) == 1
+    recorded = received[0]
+    assert recorded["prompt"]["budget_comparison"]["basis_sha256"] == context.digest
+    assert recorded["response_format"]["json_schema"]["name"] == "context_budget_comparison_v1"
+    assert len(received.probes) == 1
+    assert json.loads(received.probes[0])["response_format"] == recorded["response_format"]
+
+    reopened_rights = SourceRightsJournal(
+        tmp_path / "rights.sqlite", holder_keys={holder: signer.public_key().public_bytes_raw()}
+    )
+    with runtime(reopened_rights) as fresh:
+        response = fresh.get(route, params=_response_ref(produced.json()), headers=headers)
+        assert response.status_code == 200, response.text
+        if case_id == "gh-education" and edition == "u" and failure is None:
+            grant_id = selection.sources[0].request.grant_id
+            head = reopened_rights.current_head(grant_id)
+            revocation = SourceUseRevocation(
+                grant_id=grant_id,
+                grant_event_sha256=head.grant_event_sha256,
+                holder=holder,
+                rights_revision=head.rights_revision + 1,
+                reason="holder-withdrew-table",
+                issued_at=local.now,
+            )
+            reopened_rights.revoke(
+                SignedSourceUseRevocation(
+                    revocation=revocation,
+                    signature=signer.sign(revocation.signature_payload()).hex(),
+                )
+            )
+            refused = fresh.get(route, params=_response_ref(produced.json()), headers=headers)
+            assert refused.status_code == 200, refused.text
+            assert refused.json()["reason"] == "model_context_source_not_current"
+            assert "finite_comparison" not in refused.json()
+    reading = response.json()
+    assert reading["authoritative_for"] == []
+    if failure is not None:
+        assert reading["status"] == "blocked"
+        assert (
+            reading["reason"]
+            == {
+                "decision": "model_candidate_decision_mismatch",
+                "length": "model_candidate_response_incomplete",
+                "queue": "model_context_model_failed",
+            }[failure]
+        )
+        if failure == "length":
+            assert reading["completion"]["finish_reason"] == "length"
+        elif failure == "queue":
+            assert reading["completion"] is None
+            assert reading["audit"]["physical_attempt_id"] == recorded["attempt_id"]
+        assert reading["explanation"] is None and "finite_comparison" not in reading
+    else:
+        assert reading["status"] == "candidate_unverified"
+        assert {citation["citation_id"] for citation in reading["citations"]} == {
+            "span-1",
+            "span-2",
+        }
+        comparison = reading["finite_comparison"]
+        assert comparison["scope"] == "selected_finite_menu"
+        assert (comparison["case_id"], comparison["case_edition"]) == (case_id, edition)
+        assert comparison["basis_sha256"] == context.digest
+        assert comparison["rows"] == list(expected.values())
+        assert comparison["outcome_unit"] == outcome_unit and comparison["cost_unit"] == cost_unit
 
 
 @pytest.mark.parametrize(
@@ -1518,6 +1843,7 @@ def test_context_reading_materializes_only_unverified_exact_source_claim_candida
     )
     app = create_runtime_api_app(
         cas_root=tmp_path / "source-claim-context-runtime",
+        catalog_source_selection=build_isolated_candidate_catalog(tmp_path),
         context_candidates=ContextCandidateProfile(cas, rights, (case,)),
         **local.app_args,
     )
@@ -1928,8 +2254,10 @@ def test_context_candidate_uses_declared_completion_ceiling(
     )
     assert case.route_budgets is not None
     budgets = case.route_budgets
+    catalog = build_isolated_candidate_catalog(tmp_path)
     app = create_runtime_api_app(
         cas_root=tmp_path / "metered-runtime",
+        catalog_source_selection=catalog,
         context_candidates=ContextCandidateProfile(store, rights, (case,)),
         **local.app_args,
     )
@@ -2064,6 +2392,7 @@ def test_context_candidate_uses_declared_completion_ceiling(
         )
         reopened = create_runtime_api_app(
             cas_root=tmp_path / "metered-runtime",
+            catalog_source_selection=catalog,
             context_candidates=ContextCandidateProfile(
                 FileSystemCAS(tmp_path / "metered-library"), rights, (reopened_case,)
             ),
@@ -2129,6 +2458,7 @@ def test_unapproved_fallback_model_route_is_denied_before_request_delivery(
     case = replace(bound, gateway=replace(bound.gateway, fallback_urls=(origin + "/fallback/v1",)))
     app = create_runtime_api_app(
         cas_root=tmp_path / "recipient-bound-runtime",
+        catalog_source_selection=build_isolated_candidate_catalog(tmp_path),
         context_candidates=ContextCandidateProfile(store, rights, (case,)),
         **local.app_args,
     )
@@ -2180,6 +2510,7 @@ def test_confirmed_attempt_is_reconcilable_after_transport_interruption(
     )
     app = create_runtime_api_app(
         cas_root=tmp_path / "interrupted-runtime",
+        catalog_source_selection=build_isolated_candidate_catalog(tmp_path),
         context_candidates=ContextCandidateProfile(store, rights, (case,)),
         **local.app_args,
     )
@@ -2303,6 +2634,7 @@ def test_signed_revocation_between_dispatch_and_body_write_blocks_only_one_recip
     )
     app = create_runtime_api_app(
         cas_root=tmp_path / "revocation-fence-runtime",
+        catalog_source_selection=build_isolated_candidate_catalog(tmp_path),
         context_candidates=ContextCandidateProfile(FileSystemCAS(library), rights, cases),
         **local.app_args,
     )
@@ -2665,12 +2997,15 @@ def test_fresh_clerk_readers_reopen_exact_held_context_and_refuse_wrong_scope(
         for subject in _READERS
     )
 
+    catalog = build_isolated_candidate_catalog(tmp_path)
+
     def runtime(
         selected: tuple[ContextCandidateCase, ...], journal: SourceRightsJournal
     ) -> TestClient:
         return TestClient(
             create_runtime_api_app(
                 cas_root=tmp_path / "runtime-cas",
+                catalog_source_selection=catalog,
                 context_candidates=ContextCandidateProfile(
                     FileSystemCAS(cas_root), journal, selected
                 ),
@@ -2811,6 +3146,7 @@ def test_local_policy_target_get_uses_live_review_authorization_and_case_scope(
         profile = ContextCandidateProfile(cas=library, rights=rights, cases=(case,))
         app = create_runtime_api_app(
             cas_root=tmp_path / "policy-target-runtime-cas",
+            catalog_source_selection=build_isolated_candidate_catalog(tmp_path),
             context_candidates=profile,
             **local.app_args,
         )

@@ -7,8 +7,8 @@ production_data_trust_policies = []
 [[purpose_admissions]]
 authority_purpose = "n8_method_catalog_reconstruction"
 profile_id = "n8-method-catalog-reconstruction-py314-uv0921-v1"
-declaration_artifact_id = "sha256:d90f625ec3355be59fdfc8b118c5ace0ca069229bf1ffc305d94e9029ecaf6e2"
-declaration_semantic_hash = "sha256:a5a581c786b9bd8c58ec2805437ca3c602f14cf8b801161d2099b729a26cd5e9"
+declaration_artifact_id = "sha256:791ee65498fe2af3f87e6e9b3f5cc9c446b048e5b7258fb855f3e43ec99fe294"
+declaration_semantic_hash = "sha256:91e4a50229d9fc52c00233b45ea3dc5746d75fa1b967eafc1b92d17f86fcb516"
 predicate_class = "recomputed"
 
 [[capabilities]]

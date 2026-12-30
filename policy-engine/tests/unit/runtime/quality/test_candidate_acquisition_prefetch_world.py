@@ -415,7 +415,15 @@ def test_candidate_prefetch_world_refuses_foreign_scope_before_fetch(
             resolved = authority.resolve(entry.entry_id)
             updates["population"] = foreign.population
         elif difference == "unit":
-            foreign = replace(UNEMPLOYMENT_PROFILE, canonical_unit="percent")
+            foreign = replace(
+                UNEMPLOYMENT_PROFILE,
+                raw_unit="usd",
+                canonical_unit="usd",
+                transform="identity",
+                transform_ref="fabric://units/usd-identity/v1",
+                source_title="Foreign metric in current USD",
+                source_description="Annual value reported in current USD.",
+            )
             authority, entry = build_fixture_wdi_authority(tmp_path / "foreign-unit", foreign)
             resolved = authority.resolve(entry.entry_id)
             assert (

@@ -5,8 +5,10 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import json
+import sqlite3
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -44,6 +46,29 @@ def test_twenty_packets_all_counters_and_high_harm_containment(replay_result):
     assert report.high_harm_preserved == report.high_harm_declared > 0
     assert not report.issues
     assert report.external_execution_claimed is False
+
+
+def test_grade_replay_closes_every_persisted_database_read(
+    replay_result, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every independently reconciled packet database is closed after its read."""
+
+    api, root, raw, observations, report = replay_result
+    original_connect = sqlite3.connect
+    opened: list[sqlite3.Connection] = []
+
+    def tracked_connect(database: str | Path, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+        connection = original_connect(database, *args, **kwargs)
+        opened.append(connection)
+        return connection
+
+    monkeypatch.setattr(api.sqlite3, "connect", tracked_connect)
+    api.grade_replay(root=root, raw=raw, observations=observations)
+
+    assert len(opened) == report.packet_count
+    for connection in opened:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            connection.execute("SELECT 1")
 
 
 def test_proxy_pairs_have_distinct_context_reasons(replay_result):

@@ -12,6 +12,7 @@ import sqlite3
 import sys
 import tomllib
 from collections import Counter
+from contextlib import closing
 from pathlib import Path
 from types import FunctionType, MethodType, ModuleType
 from typing import Any, Literal, get_args
@@ -309,7 +310,7 @@ def grade_replay(
     # Verify the complete persisted publication denominator independently of the producer.
     for packet in independent["packets"]:
         database = root / packet["scenario_id"] / "control.sqlite"
-        with sqlite3.connect(database) as connection:
+        with closing(sqlite3.connect(database)) as connection:
             rows = connection.execute(
                 "SELECT event_id, topic, payload_json FROM control_outbox_events"
             ).fetchall()

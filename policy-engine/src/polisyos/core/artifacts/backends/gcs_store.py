@@ -15,7 +15,7 @@ from polisyos.core.canon.canon_json import (
     _checked_core_json_output,
     _encode_core_canonical_bytes_raw,
 )
-from polisyos.core.observability import get_metrics
+from polisyos.core.observability import _record_metric_best_effort, get_metrics
 
 from .._integrity_ops import (
     ArtifactIntegrityError,
@@ -169,9 +169,13 @@ class GCSArtifactStore:
             p.write_bytes(data)
 
     def _record_integrity_failure(self, *, reason: str) -> None:
-        recorder = getattr(self._metrics, "record_artifact_integrity_failure", None)
-        if callable(recorder):
-            recorder(backend="gcs", reason=reason)
+        _record_metric_best_effort(
+            self._metrics,
+            "record_artifact_integrity_failure",
+            context="gcs artifact integrity",
+            backend="gcs",
+            reason=reason,
+        )
 
     def artifact_store_config(self) -> ArtifactStoreConfig:
         """Return declarative config needed to rebuild this store instance."""

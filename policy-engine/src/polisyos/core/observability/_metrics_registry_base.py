@@ -102,6 +102,7 @@ class _MetricsRegistryBase:
 
     # -- Artifact / connector metric instruments ----------------------------
     artifact_operations_total: metrics.Counter | None = None
+    artifact_integrity_failures_total: metrics.Counter | None = None
     artifact_io_bytes: metrics.Histogram | None = None
     artifact_io_duration_seconds: metrics.Histogram | None = None
     artifact_cache_hits_total: metrics.Counter | None = None

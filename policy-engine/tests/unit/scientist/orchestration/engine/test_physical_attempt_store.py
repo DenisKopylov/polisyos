@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import multiprocessing
+import os
+import resource
 import sqlite3
+import sys
+import threading
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -52,6 +57,12 @@ def _policy(scope_id: str, *, max_attempts: int = 3) -> BudgetLedgerPhysicalAtte
 
 def _digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _open_file_descriptor_count() -> int:
+    """Return the current process's open descriptor count on supported hosts."""
+    descriptor_directory = "/dev/fd" if sys.platform == "darwin" else "/proc/self/fd"
+    return len(os.listdir(descriptor_directory))
 
 
 def _open_scope_race(
@@ -153,31 +164,128 @@ async def test_indexed_scope_replays_through_rest_owner(tmp_path: Path) -> None:
 async def test_indexed_attempts_use_transactional_index_and_survive_double_open(
     tmp_path: Path,
 ) -> None:
+    original_soft_limit, hard_limit = resource.getrlimit(resource.RLIMIT_NOFILE)
+    bounded_limit = 1024
+    if hard_limit != resource.RLIM_INFINITY:
+        bounded_limit = min(bounded_limit, hard_limit)
+    if original_soft_limit != resource.RLIM_INFINITY:
+        bounded_limit = min(bounded_limit, original_soft_limit)
+    assert bounded_limit >= 128
+    resource.setrlimit(resource.RLIMIT_NOFILE, (bounded_limit, hard_limit))
     store_path = IndexedPhysicalAttemptStore.path_for_ledger(tmp_path / "ledger.json")
-    first = IndexedPhysicalAttemptStore(store_path, create=True)
-    second = IndexedPhysicalAttemptStore(store_path)
-    policy = _policy("large-scope", max_attempts=1100)
-    assert first.open_physical_scope(policy) == policy
-    assert second.open_physical_scope(policy) == policy
-    data = _owner(tmp_path / "ledger.json", first).indexed_physical_attempt_authorizer(policy)
+    try:
+        first = IndexedPhysicalAttemptStore(store_path, create=True)
+        second = IndexedPhysicalAttemptStore(store_path)
+        policy = _policy("large-scope", max_attempts=1100)
+        assert first.open_physical_scope(policy) == policy
+        assert second.open_physical_scope(policy) == policy
+        data = _owner(tmp_path / "ledger.json", first).indexed_physical_attempt_authorizer(policy)
+        descriptor_count_before = _open_file_descriptor_count()
 
-    for index in range(1001):
-        await data(
-            f"attempt-{index}",
-            _digest(f"request-{index}"),
-            index % 2 == 0,
-            _digest(f"logical-{index}"),
+        for index in range(1001):
+            await data(
+                f"attempt-{index}",
+                _digest(f"request-{index}"),
+                index % 2 == 0,
+                _digest(f"logical-{index}"),
+                policy.scope_binding_sha256,
+            )
+        assert first.get_attempt("attempt-1000") is not None
+        descriptor_count_after = _open_file_descriptor_count()
+        assert descriptor_count_after <= descriptor_count_before + 8, (
+            "physical_attempt_store_descriptor_leak",
+            descriptor_count_before,
+            descriptor_count_after,
+            bounded_limit,
+        )
+
+        reopened = IndexedPhysicalAttemptStore(store_path)
+        assert reopened.get_physical_scope(policy.scope_id) == policy
+        assert reopened.get_attempt("attempt-0") is not None
+        assert reopened.get_attempt("attempt-1000") is not None
+        assert _open_file_descriptor_count() <= descriptor_count_before + 8
+
+        reopened_budget = _owner(tmp_path / "ledger.json")
+        reopened_authorize = reopened_budget.indexed_physical_attempt_authorizer(policy)
+        descriptor_count_before_rejection = _open_file_descriptor_count()
+        with pytest.raises(ValueError, match="physical_attempt_identity_conflict"):
+            await reopened_authorize(
+                "attempt-1000",
+                _digest("different-request"),
+                True,
+                _digest("logical-1000"),
+                policy.scope_binding_sha256,
+            )
+        assert _open_file_descriptor_count() <= descriptor_count_before_rejection + 8
+        monetary_snapshot = FileBudgetLedger(tmp_path / "ledger.json").snapshot()
+        assert monetary_snapshot.physical_attempts in (None, {})
+        assert monetary_snapshot.state.limits["run"].max_usd == Decimal("1")
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (original_soft_limit, hard_limit))
+
+
+@pytest.mark.asyncio
+async def test_cancelled_physical_attempt_remains_durable_and_blocks_unreconciled_retry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ledger_path = tmp_path / "budget.json"
+    store_path = IndexedPhysicalAttemptStore.path_for_ledger(ledger_path)
+    store = IndexedPhysicalAttemptStore(store_path, create=True)
+    policy = _policy("cancelled-scope", max_attempts=2)
+    _owner(ledger_path, store).open_indexed_physical_scope(policy)
+    authorize = _owner(ledger_path, store).indexed_physical_attempt_authorizer(policy)
+
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    reserve = store.reserve_physical_attempt_once
+
+    def delayed_reserve(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        if not release.wait(timeout=5):
+            raise TimeoutError("test did not release physical attempt admission")
+        try:
+            return reserve(*args, **kwargs)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(store, "reserve_physical_attempt_once", delayed_reserve)
+
+    async def exercise_cancellation() -> None:
+        task = asyncio.create_task(
+            authorize(
+                "cancelled-send",
+                _digest("request"),
+                False,
+                _digest("logical-request"),
+                policy.scope_binding_sha256,
+            )
+        )
+        assert await asyncio.to_thread(entered.wait, 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release.set()
+        assert await asyncio.to_thread(finished.wait, 2)
+
+    try:
+        await exercise_cancellation()
+    finally:
+        release.set()
+
+    reopened = _owner(ledger_path)
+    assert reopened.indexed_physical_attempt_store is not None
+    assert reopened.indexed_physical_attempt_store.get_attempt("cancelled-send") is not None
+    retry = reopened.indexed_physical_attempt_authorizer(policy)
+    with pytest.raises(ValueError, match="physical_attempt_request_outcome_not_reconciled"):
+        await retry(
+            "retry-after-cancel",
+            _digest("request"),
+            False,
+            _digest("logical-request"),
             policy.scope_binding_sha256,
         )
-    assert first.get_attempt("attempt-1000") is not None
-
-    reopened = IndexedPhysicalAttemptStore(store_path)
-    assert reopened.get_physical_scope(policy.scope_id) == policy
-    assert reopened.get_attempt("attempt-0") is not None
-    assert reopened.get_attempt("attempt-1000") is not None
-    monetary_snapshot = FileBudgetLedger(tmp_path / "ledger.json").snapshot()
-    assert monetary_snapshot.physical_attempts in (None, {})
-    assert monetary_snapshot.state.limits["run"].max_usd == Decimal("1")
 
 
 @pytest.mark.asyncio
@@ -312,18 +420,20 @@ def test_recurring_store_readiness_does_not_replay_history(tmp_path: Path) -> No
     connect = store._connect
 
     class NoQuickCheckConnection:
-        def __init__(self, connection: sqlite3.Connection) -> None:
-            self.connection = connection
+        def __init__(self, managed_connection: Any) -> None:
+            self.managed_connection = managed_connection
+            self.connection: sqlite3.Connection | None = None
 
         def __enter__(self) -> NoQuickCheckConnection:
-            self.connection.__enter__()
+            self.connection = self.managed_connection.__enter__()
             return self
 
         def __exit__(self, *args: object) -> bool | None:
-            return self.connection.__exit__(*args)
+            return self.managed_connection.__exit__(*args)
 
         def execute(self, sql: str, *args: object) -> sqlite3.Cursor:
             assert "quick_check" not in sql.lower()
+            assert self.connection is not None
             return self.connection.execute(sql, *args)
 
     store._connect = lambda: NoQuickCheckConnection(connect())  # type: ignore[method-assign]

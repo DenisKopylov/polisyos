@@ -138,7 +138,8 @@ class IndexedPhysicalAttemptStore:
         absolute = ledger_path if ledger_path.is_absolute() else ledger_path.absolute()
         return _owner_lock(absolute)
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         if not self.path.exists() or self.path.is_symlink():
             raise ValueError("physical_attempt_store_missing_after_selection")
         connection = sqlite3.connect(
@@ -147,11 +148,15 @@ class IndexedPhysicalAttemptStore:
             isolation_level=None,
             uri=True,
         )
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA synchronous = FULL")
-        connection.execute("PRAGMA foreign_keys = ON")
-        connection.execute("PRAGMA busy_timeout = 20000")
-        return connection
+        try:
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA synchronous = FULL")
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.execute("PRAGMA busy_timeout = 20000")
+            with connection:
+                yield connection
+        finally:
+            connection.close()
 
     def _initialize_or_verify(self, *, create: bool, anchor_exists: bool) -> None:
         try:

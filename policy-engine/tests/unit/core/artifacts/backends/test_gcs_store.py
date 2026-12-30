@@ -16,6 +16,9 @@ from polisyos.core.artifacts.manifest import ProducerInfo
 from polisyos.core.artifacts.store import ArtifactIntegrityError, FileSystemCAS, PutOptions
 from polisyos.core.canon import CanonSpec as CoreCanonSpec
 from polisyos.core.canon import CanonViolation as CoreCanonViolation
+from polisyos.core.observability import _metrics_registry_base
+from polisyos.core.observability.config import OTelConfig
+from polisyos.core.observability.metrics_parts import MetricsRegistry
 
 
 class _MetricsStub:
@@ -24,6 +27,11 @@ class _MetricsStub:
 
     def record_artifact_integrity_failure(self, *, backend: str, reason: str) -> None:
         self.events.append((backend, reason))
+
+
+class _BrokenMetricsStub:
+    def record_artifact_integrity_failure(self, *, backend: str, reason: str) -> None:
+        raise RuntimeError(f"{backend}:{reason}:metrics unavailable")
 
 
 class _PreconditionFailedError(Exception):
@@ -227,6 +235,48 @@ def test_gcs_store_get_bytes_rehashes_blob_on_read() -> None:
         store.get_bytes(ref.artifact_id)
 
     assert metrics.events == [("gcs", "ArtifactIntegrityError")]
+
+
+def test_gcs_store_integrity_refusal_survives_metrics_failure() -> None:
+    store = GCSArtifactStore(bucket="test-bucket", metrics=_BrokenMetricsStub())
+    bucket = _FakeBucket()
+    store._bucket = bucket
+    ref = store.put_bytes(
+        b"original",
+        PutOptions(kind="test.bytes", media_type="application/octet-stream"),
+    )
+    bucket.objects[store._blob_key(ref.artifact_id)] = b"tampered"
+
+    with pytest.raises(ArtifactIntegrityError, match="Blob sha256 mismatch"):
+        store.get_bytes(ref.artifact_id)
+
+
+def test_gcs_store_integrity_refusal_survives_disabled_metrics(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        _metrics_registry_base,
+        "get_default_config",
+        lambda: OTelConfig(enabled=False),
+    )
+    monkeypatch.setattr(_metrics_registry_base.MetricsRegistryBase, "_instance", None)
+    monkeypatch.setattr(MetricsRegistry, "_instance", None, raising=False)
+    monkeypatch.setattr(_metrics_registry_base.MetricsRegistryBase, "_initialized", False)
+    metrics = MetricsRegistry()
+    store = GCSArtifactStore(bucket="test-bucket", metrics=metrics)
+    bucket = _FakeBucket()
+    store._bucket = bucket
+    ref = store.put_bytes(
+        b"original",
+        PutOptions(kind="test.bytes", media_type="application/octet-stream"),
+    )
+    bucket.objects[store._blob_key(ref.artifact_id)] = b"tampered"
+
+    with pytest.raises(ArtifactIntegrityError, match="Blob sha256 mismatch"):
+        store.get_bytes(ref.artifact_id)
+
+    assert metrics._config is not None and not metrics._config.enabled
+    assert metrics.artifact_integrity_failures_total is None
 
 
 def test_gcs_missing_object_and_profile_are_typed_absence_across_direct_and_cached_reads(

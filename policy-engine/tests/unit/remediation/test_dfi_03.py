@@ -1759,14 +1759,10 @@ def test_same_id_live_source_profile_change_invalidates_stage_receipts(
         stages=frozenset({"benchmark", "publish"}),
         resume=True,
     )
-    for output in (
-        config.benchmark_report_path,
-        config.publish_manifest_path,
-        config.consumer_readiness_path,
-    ):
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text("{}", encoding="utf-8")
     for stage in ("benchmark", "publish"):
+        for output in catalog_pipeline._stage_outputs(config, stage):
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text("{}", encoding="utf-8")
         _record_stage_completion(config, stage)
         assert _should_skip_stage(config, stage)
         assert current_content_stage_receipt(config, stage) is not None

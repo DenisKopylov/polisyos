@@ -2802,7 +2802,31 @@ def test_delegation_contract_schema_identity_is_symmetric(
 
 def test_legacy_v1_serialization_and_hash_remain_stable() -> None:
     authority = _authority_module()
-    legacy = _legacy_contract()
+    registry_by_id = {
+        item.decision_class_id: item
+        for item in build_governance_decision_class_registry(CASE_ID, RULE_VERSION_REF)
+    }
+    historical_class_ids = (
+        "a_spec_gap",
+        "budget_use",
+        "acquisition",
+        "final_choice",
+        "value_authorization",
+        "mandate_boundary",
+        "data_access",
+        "routine_in_envelope",
+    )
+    assert "decision_monitoring_consent" in registry_by_id
+    historical_classes = [registry_by_id[class_id] for class_id in historical_class_ids]
+    matrix = build_decision_rights_matrix(CASE_ID, historical_classes, RULE_VERSION_REF)
+    legacy = build_delegation_contract(
+        case_id=CASE_ID,
+        matrix=matrix,
+        governance_decision_classes=historical_classes,
+        s6_mandate_record_ref="pdc://gy-pa2/mandate",
+        s6_mandate_firewall_disposition="pass",
+        rule_version_ref=RULE_VERSION_REF,
+    )
     payload = legacy.model_dump(mode="json")
     assert "mandate_owner_ref" not in payload
     assert "action_envelopes" not in payload

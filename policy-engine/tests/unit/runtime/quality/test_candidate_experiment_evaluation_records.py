@@ -885,7 +885,10 @@ def test_v5_request_projection_preserves_legacy_numerical_bytes(canonical_v5_req
     assert "program_graph_comparator_profile" not in observed["n5_request_defaults"]
 
 
-@pytest.mark.parametrize("change", ["paired_profile", "wrong_engine", "extra_value"])
+@pytest.mark.parametrize(
+    "change",
+    ["paired_profile", "wrong_engine", "observed_world_slot_inputs", "extra_value"],
+)
 def test_v5_request_projection_refuses_non_ncm_or_unclassified_content(
     canonical_v5_request, change: str
 ) -> None:
@@ -905,6 +908,9 @@ def test_v5_request_projection_refuses_non_ncm_or_unclassified_content(
             }
         )
         reason = "candidate_evaluation_v5_request_not_established"
+    elif change == "observed_world_slot_inputs":
+        request = request.model_copy(update={"observed_world_slot_inputs": (object(),)})
+        reason = "candidate_evaluation_v5_observed_world_slot_inputs_not_applicable"
     else:
         request.__dict__["unclassified_numerical_control"] = 1
         reason = "n5_native_model_field_denominator_not_established"

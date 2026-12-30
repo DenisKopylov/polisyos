@@ -6591,7 +6591,7 @@ def _candidate_v5_numerical_request_facets(
     ):
         raise ValueError("candidate_evaluation_v5_request_not_established")
     fields = exact_n5_model_field_names(request)
-    _require_n5_field_role_census(
+    field_roles = _require_n5_field_role_census(
         fields,
         _GENERIC_REQUEST_FIELD_ROLES,
         allowed_roles=_GENERIC_FIELD_ROLES,
@@ -6599,10 +6599,12 @@ def _candidate_v5_numerical_request_facets(
     )
     if request.program_graph_comparator_profile is not None:
         raise ValueError("candidate_evaluation_v5_program_graph_profile_not_applicable")
+    if type(request.observed_world_slot_inputs) is not tuple or request.observed_world_slot_inputs:
+        raise ValueError("candidate_evaluation_v5_observed_world_slot_inputs_not_applicable")
     supplied = request.model_fields_set
     if type(supplied) is not set or not supplied.issubset(fields):
         raise ValueError("candidate_evaluation_v5_request_constructor_fields_not_established")
-    defaulted = fields - supplied - {"program_graph_comparator_profile"}
+    defaulted = {name for name in fields - supplied if field_roles[name] == "numerical"}
     (atom,) = request.intervention_atoms
     (outcome,) = request.selected_outcomes
     return {

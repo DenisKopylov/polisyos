@@ -45,8 +45,13 @@ def test_installed_n6_empty_uv_archive_hash_checks_retained_wheel_once(
     with monkeypatch.context() as patch:
         patch.setattr(installed_profile.hashlib, "file_digest", reject_reread)
         assert observed.remains_bound(root=tmp_path, input_key=key, bindings=())
-    # Same-length replacement distinguishes digest verification from existence/size.
-    wheel.write_bytes(bytes(reversed(content)))
+    # The control changes bytes while holding size fixed; existence and size
+    # alone cannot preserve the selected wheel's identity.
+    replacement = bytes(reversed(content))
+    assert len(replacement) == len(content)
+    assert hashlib.sha256(replacement).digest() != hashlib.sha256(content).digest()
+    wheel.write_bytes(replacement)
+    assert wheel.stat().st_size == len(content)
     with pytest.raises(ValueError, match="install_wheel_bytes_mismatch"):
         installed_profile._direct_wheel_fence(metadata, content)
     assert not observed.remains_bound(root=tmp_path, input_key=key, bindings=())

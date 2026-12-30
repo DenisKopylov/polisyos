@@ -455,7 +455,44 @@ def test_compare_runs_keeps_unbound_numeric_shift_descriptive(
     assert cross_cell_response.json()["code"] == "run_cell_mismatch"
 
 
-def test_compare_runs_denies_cross_tenant_run(runtime_api_env) -> None:
+def test_compare_runs_denies_cross_tenant_run(runtime_api_env, tmp_path) -> None:
+    """Check both parties can use their own exact views before testing denial."""
+    import json
+
+    import pytest
+
+    from polisyos.core.artifacts import ArtifactOwnershipError, FileSystemCAS
+    from polisyos.core.run.context import RunContext
+
+    store = FileSystemCAS(runtime_api_env["cas_root"])
+    cell = runtime_api_env["cell_a"]
+    local = store.for_tenant(runtime_api_env["tenant_a"], cell)
+    peer = store.for_tenant(runtime_api_env["tenant_b"], cell)
+    index = runtime_api_env["app"].state.runtime_api_ctx.run_index
+    secondary_id = runtime_api_env["core_run_id_secondary"]
+    peer_id = runtime_api_env["cross_tenant_run_id"]
+    (local_ref,) = index.get_run(secondary_id).details.root_artifacts
+    (peer_ref,) = index.get_run(peer_id).details.root_artifacts
+    assert local_ref.manifest_profile_sha256 and peer_ref.manifest_profile_sha256
+    assert local_ref.artifact_id != peer_ref.artifact_id
+    assert json.loads(local.get_bytes(local_ref))["run_id"] == secondary_id
+    assert json.loads(peer.get_bytes(peer_ref))["run_id"] == peer_id
+    with pytest.raises(ArtifactOwnershipError):
+        peer.get_bytes(local_ref)
+    with pytest.raises(ArtifactOwnershipError):
+        local.get_bytes(peer_ref)
+
+    refused = tmp_path / "unadmitted"
+    with pytest.raises(ArtifactOwnershipError):
+        RunContext.start(
+            store,
+            runtime_api_env["registry_bundle_ref"],
+            run_dir=refused,
+            tenant_id=runtime_api_env["tenant_b"],
+            cell_id=cell,
+        )
+    assert not refused.exists()
+
     client = runtime_api_env["client"]
     response = client.get(
         "/api/v1/runs/compare",

@@ -2166,26 +2166,51 @@ def build_runtime_api_env(
         status="completed",
     )
 
+    # The peer run must remain a real, readable decision for its own tenant.
+    # Neither its registry nor its output may acquire the other tenant's inputs.
     cross_tenant_run_id = "R_core_api_tenant_b_001"
-    cross_tenant_run = RunContext.start(
-        store=store,
-        registry_bundle=registry_ref,
-        run_id=cross_tenant_run_id,
-        tenant_id=tenant_b,
-        cell_id=cell_a,
-    )
-    cross_tenant_run.emit(
-        "scientist.node.compile_foundry",
-        "NODE_OK",
-        metrics={"duration_ms": 2, "status_ok": 1},
-    )
-    cross_tenant_run.add_output(decision_packet_ref_secondary)
-    _finalize_fixture_run(
-        cross_tenant_run,
-        tenant_id=tenant_b,
-        cell_id=cell_a,
-        status="completed",
-    )
+    with tenant_scope(None, tenant_id=tenant_b, cell_id=cell_a):
+        peer_store = store.for_tenant(tenant_b, cell_a)
+        peer_registry = _put_json(
+            peer_store,
+            {"registry": {}, "fixture_tenant": tenant_b},
+            kind="core.registry_bundle",
+            return_selected_profile=True,
+        )
+        peer_packet = _put_json(
+            peer_store,
+            _with_fixture_authority_surface_packet(
+                {
+                    "schema_version": "3.4",
+                    "run_id": cross_tenant_run_id,
+                    "inputs": {},
+                    "artifacts": {},
+                    "governance": {"verdict": "reject", "issues": [], "notes": []},
+                },
+                run_id=cross_tenant_run_id,
+            ),
+            kind="scientist.decision_packet",
+            return_selected_profile=True,
+        )
+        cross_tenant_run = RunContext.start(
+            store=peer_store,
+            registry_bundle=peer_registry,
+            run_id=cross_tenant_run_id,
+            tenant_id=tenant_b,
+            cell_id=cell_a,
+        )
+        cross_tenant_run.emit(
+            "scientist.node.compile_foundry",
+            "NODE_OK",
+            metrics={"duration_ms": 2, "status_ok": 1},
+        )
+        cross_tenant_run.add_output(peer_packet)
+        _finalize_fixture_run(
+            cross_tenant_run,
+            tenant_id=tenant_b,
+            cell_id=cell_a,
+            status="completed",
+        )
 
     run_paper_metadata: dict[str, str] = {}
     if include_run_paper_fixtures:

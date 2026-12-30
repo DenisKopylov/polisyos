@@ -2996,6 +2996,31 @@ class FileSystemCAS:
         return exists
 
     @_transactional_read(profile_argument_index=0)
+    def can_read_manifest_view(
+        self,
+        artifact_id: ArtifactID | str,
+        manifest_profile_sha256: str | None = None,
+        *,
+        tenant_id: str,
+        cell_id: str | None,
+    ) -> bool:
+        """Check exact scoped ownership claims without opening manifest bytes.
+
+        This metadata-only predicate does not prove that the selected manifest
+        exists or is valid. Consumers must still use a bounded manifest reader
+        and preserve its absence and integrity outcomes.
+        """
+        aid = (
+            ArtifactID.model_validate(artifact_id) if isinstance(artifact_id, str) else artifact_id
+        )
+        return self._ownership_index.can_read_manifest_view(
+            aid,
+            manifest_profile_sha256,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+        )
+
+    @_transactional_read(profile_argument_index=0)
     def has_manifest_view(
         self,
         artifact_id: ArtifactID | str,
@@ -8491,6 +8516,22 @@ class ReadOnlyFileSystemCAS(ArtifactReader):
             return False
         return FileSystemCAS.has_scoped_read_owner(
             self.__store, tenant_id=tenant_id, cell_id=cell_id
+        )
+
+    def can_read_manifest_view(
+        self,
+        artifact_id: ArtifactID | str,
+        manifest_profile_sha256: str | None = None,
+        *,
+        tenant_id: str,
+        cell_id: str | None,
+    ) -> bool:
+        """Check exact ownership claims without opening a manifest member."""
+        return self.__store.can_read_manifest_view(
+            artifact_id,
+            manifest_profile_sha256,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
         )
 
     def has(self, artifact_id: ArtifactID | ArtifactRef | str) -> bool:

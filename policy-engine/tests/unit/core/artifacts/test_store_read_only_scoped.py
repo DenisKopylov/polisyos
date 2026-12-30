@@ -7,6 +7,7 @@ import pytest
 from polisyos.core.artifacts import (
     ArtifactOwnershipError,
     ArtifactReadOnlyUnavailableError,
+    ExactManifestViewAccessReader,
     FileSystemCAS,
     PutOptions,
     SchemaInfo,
@@ -17,7 +18,7 @@ from polisyos.core.artifacts import (
 def test_read_only_tenant_opener_enforces_scope_without_writes(tmp_path: Path) -> None:
     """A stock read-only handle reads only the selected tenant's CAS views."""
     root = tmp_path / "cas"
-    writer = FileSystemCAS(root).for_tenant("tenant-a")
+    writer = FileSystemCAS(root).for_tenant("tenant-a", cell_id="cell-a")
     ref = writer.put_bytes(
         b"tenant-scoped-payload",
         PutOptions(
@@ -31,15 +32,36 @@ def test_read_only_tenant_opener_enforces_scope_without_writes(tmp_path: Path) -
         path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()
     }
 
-    reader = FileSystemCAS.open_existing_read_only_for_tenant(root, tenant_id="tenant-a")
-    assert reader.has_scoped_read_owner(tenant_id="tenant-a", cell_id=None)
-    assert not reader.has_scoped_read_owner(tenant_id="tenant-b", cell_id=None)
+    reader = FileSystemCAS.open_existing_read_only_for_tenant(
+        root,
+        tenant_id="tenant-a",
+        cell_id="cell-a",
+    )
+    assert reader.has_scoped_read_owner(tenant_id="tenant-a", cell_id="cell-a")
+    assert not reader.has_scoped_read_owner(tenant_id="tenant-b", cell_id="cell-a")
+    assert isinstance(reader, ExactManifestViewAccessReader)
+    assert reader.can_read_manifest_view(
+        ref.artifact_id,
+        ref.manifest_profile_sha256,
+        tenant_id="tenant-a",
+        cell_id="cell-a",
+    )
+    assert not reader.can_read_manifest_view(
+        ref.artifact_id,
+        ref.manifest_profile_sha256,
+        tenant_id="tenant-b",
+        cell_id="cell-a",
+    )
     assert reader.get_bytes(ref) == b"tenant-scoped-payload"
     assert reader.verify(ref).ok
     assert not hasattr(reader, "put_bytes")
     assert not hasattr(reader, "put_json")
 
-    foreign = FileSystemCAS.open_existing_read_only_for_tenant(root, tenant_id="tenant-b")
+    foreign = FileSystemCAS.open_existing_read_only_for_tenant(
+        root,
+        tenant_id="tenant-b",
+        cell_id="cell-a",
+    )
     with pytest.raises(ArtifactOwnershipError):
         foreign.get_bytes(ref)
 

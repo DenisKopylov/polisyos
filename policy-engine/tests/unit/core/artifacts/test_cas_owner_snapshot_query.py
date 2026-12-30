@@ -956,6 +956,88 @@ def test_selected_manifest_reads_reuse_one_current_ownership_generation(
     assert tenant_a.get_bytes(default) == b"default-view payload"
 
 
+def test_manifest_view_access_check_is_scope_exact_and_metadata_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Authorization reads owner claims only, leaving bounded readers to validate bytes."""
+    root = tmp_path / "cas"
+    owner = FileSystemCAS(root).for_tenant("tenant-a", cell_id="cell-a")
+    ref = _source(owner, b"shared source bytes", "1.0")
+    reader = FileSystemCAS(root).for_tenant("tenant-b", cell_id="cell-a")
+    reader._ownership_index.record_blob_reader(
+        ref.artifact_id,
+        tenant_id="tenant-b",
+        cell_id="cell-a",
+        writer="test_manifest_view_access_check",
+    )
+    reader._ownership_index.record_view_owner(
+        ref.artifact_id,
+        ref.manifest_profile_sha256,
+        tenant_id="tenant-b",
+        cell_id="cell-a",
+        writer="test_manifest_view_access_check",
+    )
+
+    assert owner.can_read_manifest_view(
+        ref.artifact_id,
+        None,
+        tenant_id="tenant-a",
+        cell_id="cell-a",
+    )
+    assert reader.can_read_manifest_view(
+        ref.artifact_id,
+        ref.manifest_profile_sha256,
+        tenant_id="tenant-b",
+        cell_id="cell-a",
+    )
+    assert not reader.can_read_manifest_view(
+        ref.artifact_id,
+        None,
+        tenant_id="tenant-b",
+        cell_id="cell-a",
+    )
+    absent_profile = "sha256:" + "0" * 64
+    assert not reader.can_read_manifest_view(
+        ref.artifact_id,
+        absent_profile,
+        tenant_id="tenant-b",
+        cell_id="cell-a",
+    )
+    assert not reader.can_read_manifest_view(
+        ref.artifact_id,
+        ref.manifest_profile_sha256,
+        tenant_id="tenant-c",
+        cell_id="cell-a",
+    )
+    assert not reader.can_read_manifest_view(
+        ref.artifact_id,
+        ref.manifest_profile_sha256,
+        tenant_id="tenant-b",
+        cell_id="cell-b",
+    )
+    assert not reader.can_read_manifest_view(
+        ref.artifact_id,
+        ref.manifest_profile_sha256,
+        tenant_id="tenant-b",
+        cell_id=None,
+    )
+
+    manifest_path = reader._manifest_path_for_ref(ref.artifact_id, ref.manifest_profile_sha256)
+    manifest_path.write_bytes(b"oversized manifest must not be opened by ownership check" * 50_000)
+    monkeypatch.setattr(
+        reader._manifests,
+        "read",
+        lambda _path: pytest.fail("metadata-only ownership check opened the manifest"),
+    )
+    assert reader.can_read_manifest_view(
+        ref.artifact_id,
+        ref.manifest_profile_sha256,
+        tenant_id="tenant-b",
+        cell_id="cell-a",
+    )
+
+
 @pytest.mark.parametrize(
     ("member_state", "expected_error"),
     [

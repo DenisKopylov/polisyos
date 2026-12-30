@@ -244,6 +244,24 @@ class ArtifactReader(Protocol):
 
 
 @runtime_checkable
+class ExactManifestViewAccessReader(Protocol):
+    """Optional metadata-only check for one exact tenant/cell manifest view.
+
+    This capability checks ownership claims only. It does not open the view,
+    validate its bytes, or replace a bounded manifest read.
+    """
+
+    def can_read_manifest_view(
+        self,
+        artifact_id: ArtifactID | str,
+        manifest_profile_sha256: str | None = None,
+        *,
+        tenant_id: str,
+        cell_id: str | None,
+    ) -> bool: ...
+
+
+@runtime_checkable
 class VerifiableArtifactReader(ArtifactReader, Protocol):
     """Offer read operations and integrity verification without writer methods.
 

@@ -1594,6 +1594,45 @@ class ArtifactOwnershipIndex:
             for record in self.owners_for(aid)
         )
 
+    def can_read_manifest_view(
+        self,
+        artifact_id: ArtifactID | str,
+        manifest_profile_sha256: str | None,
+        *,
+        tenant_id: str,
+        cell_id: str | None,
+    ) -> bool:
+        """Check one scoped view grant without opening the artifact manifest.
+
+        A positive result establishes only a current ownership-index claim. It
+        does not establish that the manifest file exists or that its contents
+        are valid; readers must retain their bounded read and integrity checks.
+        """
+        aid = _coerce_artifact_id(artifact_id)
+        normalized_tenant = _normal_tenant_id(tenant_id)
+        normalized_cell = _normal_cell_id(cell_id)
+        if not normalized_tenant or normalized_cell is None:
+            return False
+        if manifest_profile_sha256 is None:
+            return self.is_owned_by(
+                aid,
+                tenant_id=normalized_tenant,
+                cell_id=normalized_cell,
+            )
+        _validate_profile_sha256(manifest_profile_sha256)
+        try:
+            self._require_blob_reader_and_view_owner(
+                aid,
+                manifest_profile_sha256,
+                tenant_id=normalized_tenant,
+                cell_id=normalized_cell,
+                blob_operation="authorize_manifest_view_read",
+                view_operation="authorize_manifest_view_read",
+            )
+        except ArtifactOwnershipError:
+            return False
+        return True
+
     def require_view_owner(
         self,
         artifact_id: ArtifactID | str,

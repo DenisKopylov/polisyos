@@ -16,6 +16,7 @@ from polisyos.core.artifacts import (
     ArtifactIntegrityError,
     ArtifactManifest,
     ArtifactRef,
+    CASManifestInventorySnapshot,
     FileSystemCAS,
     ProducerInfo,
     PutOptions,
@@ -70,6 +71,7 @@ def test_manifest_snapshot_selects_every_kind_profile_without_opening_other_blob
 
     monkeypatch.setattr(store, "open_member", guarded_open_member)
     snapshot = store.manifest_inventory_snapshot(kind=kind)
+    assert isinstance(snapshot, CASManifestInventorySnapshot)
 
     assert snapshot.verdict == "pass"
     assert len(snapshot.entries) == 3

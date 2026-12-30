@@ -26,6 +26,7 @@ from polisyos.scientist.orchestration.llm.dispatch_budget import GatewayRouteTar
 from polisyos.scientist.orchestration.llm.profiles.models import ModelProfile
 from polisyos.scientist.orchestration.llm.profiles.registry import ModelProfileRegistry
 from tests._helpers.context_candidate import measure_context_profile
+from tests.integration.runtime.http import test_context_candidate_v32
 from tests.integration.runtime.http.test_context_candidate_v32 import (
     _BOUND_MODEL,
     _READERS,
@@ -34,7 +35,8 @@ from tests.integration.runtime.http.test_context_candidate_v32 import (
     _selection,
 )
 
-pytest_plugins = ("tests.integration.runtime.http.test_context_candidate_v32",)
+authenticated_runtime = test_context_candidate_v32.authenticated_runtime
+context_origin = test_context_candidate_v32.context_origin
 
 
 def test_adaptive_binding_produce_read_and_tariff_replacement_refusal(

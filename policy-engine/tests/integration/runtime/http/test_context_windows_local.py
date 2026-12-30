@@ -83,6 +83,7 @@ from polisyos.scientist.orchestration.llm.request_profile import (
     RequestProfileRefused,
     resolve_request_profile,
 )
+from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tests.unit.runtime.http import test_evidence_context_routes
 
 authenticated_runtime = test_evidence_context_routes.authenticated_runtime
@@ -656,6 +657,7 @@ def test_context_windows_reopen_complete_set_without_repeating_or_laundering(
         )
         app = create_runtime_api_app(
             cas_root=tmp_path / "runtime-api",
+            catalog_source_selection=build_isolated_candidate_catalog(tmp_path),
             context_candidates=profile,
             **authenticated_runtime.app_args,
         )

@@ -19,6 +19,7 @@ from polisyos.runtime.http.permissions import RuntimePermission
 from polisyos.runtime.http.routes.context_candidates import ContextCandidateProfile
 from polisyos.runtime.http.services.control.context_policy_target import pin_policy_target_context
 from polisyos.runtime.quality import policy_target_reachability as target
+from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tests._helpers.organization_mandates import collection_action
 from tests._helpers.service_identity import client_certificate, with_client_certificate
 from tests.unit.runtime.http import test_evidence_context_routes
@@ -76,6 +77,7 @@ def test_service_assignment_reads_only_its_local_policy_target(
         )
         app = create_runtime_api_app(
             cas_root=tmp_path / "runtime-cas",
+            catalog_source_selection=build_isolated_candidate_catalog(tmp_path),
             context_candidates=profile,
             **{
                 **local.app_args,

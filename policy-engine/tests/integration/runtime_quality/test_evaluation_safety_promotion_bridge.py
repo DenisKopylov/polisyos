@@ -23,6 +23,7 @@ from tests.integration.runtime_quality.test_evaluation_safety_admission import (
     _PRINCIPAL as _ADMISSION_FIXTURE_PRINCIPAL,
 )
 from tests.integration.runtime_quality.test_evaluation_safety_admission import (
+    _build_scoped_control_service,
     _field_pilot_intake,
     _launch_fixture_workflow,
     _run_blocked_attempt,
@@ -32,7 +33,6 @@ from tests.unit.runtime.http.control_service_test_support import (
     bound_nl_authorization_proof,
 )
 from tests.unit.runtime.http.test_control_service_di import (
-    _build_control_service,
     _fixture_claims,
     _run_controlled_simulate_only_job_fixture,
 )
@@ -48,7 +48,12 @@ def _within_owner(owner: RuntimePrincipal, function, *args, **kwargs):
 
 def _resolution(service, terminal, *, owner: RuntimePrincipal):
     def read_resolution():
-        ref = terminal.progress["eval_safety_promotion_source_resolution_ref"]
+        ref = terminal.progress.get("eval_safety_promotion_source_resolution_ref")
+        assert isinstance(ref, str) and ref, (
+            "promotion source resolution was not projected on the terminal job; "
+            f"state={terminal.state!r}, error={terminal.error_message!r}, "
+            f"progress_keys={sorted(terminal.progress)}"
+        )
         assert (
             terminal.progress["artifacts_index"]["eval_safety_promotion_source_resolution_ref"]
             == ref
@@ -381,7 +386,7 @@ def test_production_empty_slot_persists_named_absence_and_ignores_request_verdic
 
 def test_unreadable_selected_run_is_ambiguous_and_cannot_change_safety(tmp_path, monkeypatch):
     owner = _ADMISSION_FIXTURE_PRINCIPAL
-    service = _within_owner(owner, _build_control_service, tmp_path)
+    service = _build_scoped_control_service(tmp_path)
     try:
         source_id, intake = _field_pilot_intake(service)
         service._evaluation_safety_promotion_sources = replace(
@@ -755,14 +760,17 @@ def test_compiled_source_content_binding_survives_retained_semantic_markers(
 ):
     owner = produced_station["principal"]
     service, _, compiled_ref, launch = _attempt_from_produced_source(produced_station)
-    original = service._artifact_store.get_bytes
+    store_type = type(service._artifact_store)
+    original = store_type.get_bytes
 
-    def rebound_bytes(ref):
-        body = original(ref)
+    def rebound_bytes(store, ref):
+        body = original(store, ref)
         # Identical parsed values and self-hash; changed CAS bytes must still refuse.
         return body + b" " if _artifact_id(ref) == _artifact_id(compiled_ref) else body
 
-    monkeypatch.setattr(service._artifact_store, "get_bytes", rebound_bytes)
+    # Admission reconstructs a tenant-scoped CAS view for the read. Patch the
+    # class method so that the same exact artifact mutation reaches that view.
+    monkeypatch.setattr(store_type, "get_bytes", rebound_bytes)
     _within_owner(
         owner,
         dispatch_one_control_job,
@@ -806,11 +814,12 @@ def test_opaque_classifier_forwards_real_evidence_repository_to_both_n9_readers(
     from polisyos.runtime.quality import promotion_sequence as n9
     from tests.unit.runtime.http.services.test_evaluation_safety import (
         _blocked_core,
-        _service,
+        _passing_fixture,
         _verified_classification,
     )
 
-    persistence, store = _service(tmp_path)
+    fixture = _passing_fixture(tmp_path)
+    store = fixture.artifact_store
     core, _source_ref = _blocked_core(store)
     repository = n9.N9PromotionEvidenceBridgeRepository(store=store)
     actual = es.verify_near_miss_classification
@@ -833,12 +842,12 @@ def test_opaque_classifier_forwards_real_evidence_repository_to_both_n9_readers(
         return actual(**kwargs, promotion_evidence_resolver=repository)
 
     monkeypatch.setattr(es, "verify_near_miss_classification", invoke)
-    _verified_classification(core, monkeypatch, promotion_safe=False)
+    _verified_classification(fixture, core, monkeypatch, promotion_safe=False)
     assert calls == [
         "validate_canonical_promotion_receipt",
         "promotion_receipt_allows_decision_front",
     ]
-    assert persistence._artifact_store is store
+    assert fixture.service._artifact_store is store
 
 
 @pytest.mark.parametrize(
@@ -858,10 +867,11 @@ def test_compiled_source_manifest_custody_requires_exact_writer_contract(
 ):
     owner = produced_station["principal"]
     service, _, compiled_ref, launch = _attempt_from_produced_source(produced_station)
-    original = service._artifact_store.get_manifest
+    store_type = type(service._artifact_store)
+    original = store_type.get_manifest
 
-    def wrong_manifest(ref):
-        manifest = original(ref)
+    def wrong_manifest(store, ref):
+        manifest = original(store, ref)
         if _artifact_id(ref) != _artifact_id(compiled_ref):
             return manifest
         changes = {
@@ -874,7 +884,8 @@ def test_compiled_source_manifest_custody_requires_exact_writer_contract(
         # Blob, payload markers, and kind remain exactly those the owner wrote.
         return manifest.model_copy(update={changed_field: changes[changed_field]})
 
-    monkeypatch.setattr(service._artifact_store, "get_manifest", wrong_manifest)
+    # Admission uses a newly constructed tenant-scoped view over the same CAS.
+    monkeypatch.setattr(store_type, "get_manifest", wrong_manifest)
     _within_owner(
         owner,
         dispatch_one_control_job,
@@ -910,11 +921,12 @@ def test_authoritative_classifier_rejects_foreign_mode_with_identical_candidate_
     from polisyos.runtime.quality import evaluation_safety as es
     from tests.unit.runtime.http.services.test_evaluation_safety import (
         _blocked_core,
-        _service,
+        _passing_fixture,
         _verified_classification,
     )
 
-    _, store = _service(tmp_path)
+    fixture = _passing_fixture(tmp_path)
+    store = fixture.artifact_store
     core, _ = _blocked_core(store)
     actual = es.verify_near_miss_classification
     calls = []
@@ -932,7 +944,7 @@ def test_authoritative_classifier_rejects_foreign_mode_with_identical_candidate_
         return matching
 
     monkeypatch.setattr(es, "verify_near_miss_classification", invoke)
-    _verified_classification(core, monkeypatch, promotion_safe=False)
+    _verified_classification(fixture, core, monkeypatch, promotion_safe=False)
     assert calls == ["foreign_mode_refused"]
 
 
@@ -1487,6 +1499,9 @@ def test_blocked_generation_source_refuses_before_eval_safety_n9_classifier(
     monkeypatch,
 ):
     """Run the blocked-source refusal witness under its real tenant and cell owner."""
+    # The route below intentionally uses a local simulated NL profile. Keep it
+    # independent of any machine-level live-LLM setting.
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
     owner = blocked_station["principal"]
     return _within_owner(
         owner,

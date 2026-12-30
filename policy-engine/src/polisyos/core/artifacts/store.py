@@ -208,6 +208,7 @@ from .write_contract import ArtifactWriteOptions
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
 
+    from ..contracts.resource_policy import ResolvedLimit
     from ..observability import MetricsRegistry, PolicyOSTracer
     from ._inventory_resume import _InventoryCursorPosition, _InventorySnapshotAnchor
     from ._transfer_ops import CASMemberStream
@@ -870,6 +871,25 @@ def _file_content_hash(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _resolve_inventory_byte_limit(
+    *,
+    operation: str,
+    constraints: RuntimeMapping[str, int | None],
+    requested: int | None,
+    profile_version: str,
+) -> ResolvedLimit:
+    """Resolve scratch and manifest budgets through one retained, lazy import."""
+    from ..contracts.resource_policy import resolve_limit
+
+    return resolve_limit(
+        operation=operation,
+        unit="bytes",
+        constraints=constraints,
+        requested=requested,
+        profile_version=profile_version,
+    )
 
 
 def _current_access_scope() -> object | None:
@@ -6772,8 +6792,6 @@ class FileSystemCAS:
         resource_profile: _InventoryResourceProfile | None = None,
     ) -> Iterator[sqlite3.Connection]:
         """Open one private, bounded disk index for an inventory operation."""
-        from ..contracts.resource_policy import resolve_limit
-
         if resource_profile is not None:
             if type(resource_profile) is not _InventoryResourceProfile:
                 raise ArtifactIntegrityError("cas_inventory_resource_profile_invalid")
@@ -6790,9 +6808,8 @@ class FileSystemCAS:
             constraints: dict[str, int | None] = {"scratch_free": max(0, free_bytes - minimum_free)}
             if resource_profile is not None:
                 constraints["profile"] = resource_profile.max_index_bytes
-            decision = resolve_limit(
+            decision = _resolve_inventory_byte_limit(
                 operation=operation,
-                unit="bytes",
                 constraints=constraints,
                 requested=scratch_max_bytes,
                 profile_version=resource_profile.version if resource_profile else "v1",
@@ -7175,12 +7192,9 @@ class FileSystemCAS:
             if type(resource_profile) is not _InventoryResourceProfile:
                 raise ArtifactIntegrityError("cas_inventory_resource_profile_invalid")
             try:
-                from ..contracts.resource_policy import resolve_limit
-
                 resource_profile.__post_init__()
-                manifest_decision = resolve_limit(
+                manifest_decision = _resolve_inventory_byte_limit(
                     operation="cas.verified.inventory.manifest",
-                    unit="bytes",
                     constraints={"profile": resource_profile.max_manifest_bytes},
                     requested=max_manifest_bytes,
                     profile_version=resource_profile.version,

@@ -600,7 +600,8 @@ def test_nonzero_output_underflow_does_not_become_an_authoritative_zero(
         assert ledger["schema_version"] == "1.0"
         assert ledger["failure_records"] == []
     assert sibling.envelope.sample_size == 128
-    assert sibling.envelope.gate_eligible is True
+    assert sibling.envelope.gate_eligible is False
+    assert sibling.envelope.metadata["response_invariance"] == "not_established"
 
 
 @pytest.mark.parametrize("small", [1e-14, 1e-40])

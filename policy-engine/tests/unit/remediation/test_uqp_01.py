@@ -108,9 +108,12 @@ def test_native_complete_invocation_keeps_fixed_scale_across_backends(
 
 
 @pytest.mark.parametrize("method", ["delta", "auto"])
-@pytest.mark.parametrize(("fit_mean", "fit_std"), [(10.0, 1.0), (42.0, 0.0)])
+@pytest.mark.parametrize(
+    ("envelope_point", "envelope_std", "fit_mean", "fit_std"),
+    [(10.0, 1.0, 10.0, 1.0), (42.0, 0.0, 42.0, 0.0)],
+)
 def test_typed_normal_uses_sampling_law_with_fixed_inputs(
-    method: str, fit_mean: float, fit_std: float
+    method: str, envelope_point: float, envelope_std: float, fit_mean: float, fit_std: float
 ) -> None:
     """A typed fit is sampled instead of being replaced by nominal or CI moments."""
     calls: list[tuple[float, float]] = []
@@ -120,7 +123,7 @@ def test_typed_normal_uses_sampling_law_with_fixed_inputs(
             calls.append((float(x), scale))
         return {"y": x * scale}
 
-    envelope = _normal_env(10.0, 1.0).model_copy(
+    envelope = _normal_env(envelope_point, envelope_std).model_copy(
         update={
             "distribution_payload": ParametricFitCarrier(
                 family=DistributionFamily.NORMAL,
@@ -152,6 +155,34 @@ def test_typed_normal_uses_sampling_law_with_fixed_inputs(
         assert set(payload.samples) == {84.0}
     else:
         assert min(payload.samples) < 20.0 < max(payload.samples)
+
+
+def test_inconsistent_normal_point_mass_fit_is_refused_before_evaluation() -> None:
+    """A zero-scale fit cannot override a different point-mass envelope."""
+    calls = 0
+
+    def evaluate(x: float) -> dict[str, float]:
+        nonlocal calls
+        calls += 1
+        return {"y": x}
+
+    envelope = _normal_env(10.0, 1.0).model_copy(
+        update={
+            "distribution_payload": ParametricFitCarrier(
+                family=DistributionFamily.NORMAL,
+                parameters={"mean": 42.0, "std": 0.0},
+            ),
+            "gate_eligible": False,
+        }
+    )
+    result = PropagationDispatcher(
+        PropagationConfig(preferred_method="monte_carlo", mc_n_samples=100)
+    ).propagate(evaluate, {"x": 10.0}, {"x": envelope}, ["y"])[0]
+
+    assert result.envelope.distribution_family is DistributionFamily.UNKNOWN
+    assert result.envelope.gate_eligible is False
+    assert result.envelope.metadata["failure"] == "unsupported_parametric_fit"
+    assert calls == 0
 
 
 def test_native_zero_baseline_affine_and_real_nondifferentiable_fallback() -> None:
@@ -196,7 +227,7 @@ def test_mc_missing_output_is_unknown_while_true_zero_remains_valid() -> None:
         mc_min_valid_samples=50,
         mc_seed=17,
     )
-    inputs = {"x": _normal_env(0.0, 1.0)}
+    inputs = {"x": _normal_env(0.0, 0.0)}
     propagator = MonteCarloPropagator(config)
 
     missing = propagator.propagate(
@@ -225,6 +256,27 @@ def test_mc_missing_output_is_unknown_while_true_zero_remains_valid() -> None:
     assert genuine_zero.distribution_family is DistributionFamily.BOOTSTRAP
     assert genuine_zero.sample_size == 100
     assert genuine_zero.gate_eligible is True
+
+
+def test_constant_zero_over_uncertain_input_is_candidate_only() -> None:
+    """Finite draws do not establish that a zero response is invariant."""
+    result = (
+        MonteCarloPropagator(PropagationConfig(mc_n_samples=100, mc_batch_size=100, mc_seed=17))
+        .propagate(
+            lambda **_params: {"zero": 0.0},
+            {"x": 0.0},
+            {"x": _normal_env(0.0, 1.0)},
+            ["zero"],
+        )[0]
+        .envelope
+    )
+
+    assert result.point_estimate == pytest.approx(0.0)
+    assert result.confidence_interval == (0.0, 0.0)
+    assert result.distribution_family is DistributionFamily.BOOTSTRAP
+    assert result.sample_size == 100
+    assert result.gate_eligible is False
+    assert result.metadata["response_invariance"] == "not_established"
 
 
 @pytest.mark.parametrize("propagator_type", [DeltaMethodPropagator, MonteCarloPropagator])

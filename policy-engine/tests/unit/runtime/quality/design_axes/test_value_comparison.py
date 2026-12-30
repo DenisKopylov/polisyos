@@ -9,6 +9,7 @@ from fractions import Fraction
 from typing import TYPE_CHECKING, Literal
 
 import pytest
+from pydantic import ValidationError
 
 from polisyos.core.artifacts import (
     Ed25519Signer,
@@ -399,7 +400,6 @@ def test_signed_revisions_reverse_preference_without_changing_limits(tmp_path: P
 
     for overrides in (
         {"mandate": "unappointed-mandate"},
-        {"first": 1.1, "second": -0.1},
         {"selection": "access"},
     ):
         permission = signers.permit(
@@ -422,6 +422,15 @@ def test_signed_revisions_reverse_preference_without_changing_limits(tmp_path: P
         assert refused.authorization_status == "blocked"
         assert refused.authorized_alternative_id is None
         assert refused.possible_preferred_alternative_ids == ("balanced",)
+
+    with pytest.raises(ValidationError, match="finite non-negative number"):
+        signers.permit(
+            effective=now - timedelta(days=1),
+            expires=now + timedelta(days=1),
+            first=1.1,
+            second=-0.1,
+            selection="balanced",
+        )
 
     with pytest.raises(ValueError, match="scope_mismatch"):
         read_value_comparison(

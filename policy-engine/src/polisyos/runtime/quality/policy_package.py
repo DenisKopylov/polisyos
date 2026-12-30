@@ -23,6 +23,7 @@ from polisyos.core.artifacts import (
     input_ref_from_artifact_ref,
     validate_core_model_json_artifact,
 )
+from polisyos.core.canon import CanonSpec, fingerprint
 from polisyos.core.contracts import (
     ExecuteRequest,
     ProgramGraph,
@@ -36,15 +37,18 @@ from polisyos.foundry.execute import (
     get_state_path,
     load_state_snapshot,
     resolve_program_graph_actuation,
+    state_snapshot_value_projection,
 )
 from polisyos.ir.governance import schedule_range
 from polisyos.ir.trinity import load_trinity_bundle_artifact
 from polisyos.runtime.quality.design_axes.executed_composition import (
     CompositionEvidenceReading,
     ExecutedComposition,
+    SingleActuationProof,
     _read_executed_composition_with_source,
     composition_evidence_reading,
     execute_composed_program,
+    recompute_single_actuation,
 )
 from polisyos.runtime.quality.design_search_portfolio import (
     DesignSearchMetric,
@@ -393,6 +397,9 @@ class PackageArmReading(_Record):
     composition_ref: ArtifactRef | None = None
     active_plan_nodes: _Selection = ()
     composition_evidence: CompositionEvidenceReading | None = None
+    single_actuation: SingleActuationProof | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class PackageInteraction(_Record):
@@ -524,6 +531,25 @@ class PolicyPackageChoiceRead(_Record):
         "caller_supplied_refs_and_removals_are_selectors_not_authority",
         "candidate_review_has_no_publication_authority",
     )
+
+
+class _ChoiceReplay(_Record):
+    ARTIFACT_KIND: ClassVar[str] = "runtime.quality.restricted_package_replay"
+    ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.runtime.RestrictedPackageReplay"
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.0"
+    ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
+
+    rule: Literal["restricted_single_actuation.v1"] = "restricted_single_actuation.v1"
+    verification_context: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    request: PolicyPackageChoiceRequest
+    choice: PolicyPackageChoiceRead
+
+
+class RecomputedPackageChoice(_Record):
+    """Fresh, local review plus its exact audit artifact. No publication authority."""
+
+    replay_ref: ArtifactRef
+    choice: PolicyPackageChoiceRead
 
 
 class PackageMandatePartyReading(_Record):
@@ -1300,6 +1326,26 @@ def _interaction(
     )
 
 
+def _selected_execution_request(
+    store: FileSystemCAS,
+    basis: _Basis,
+    selected: _Selection,
+) -> ExecuteRequest:
+    selection = create_program_graph_actuation_selection(
+        store,
+        program_ref=basis.source.program_graph_ref,
+        exec_plan_ref=basis.source.exec_plan_ref,
+        selected_intervention_ids=selected,
+    )
+    return ExecuteRequest.model_validate(
+        {
+            **basis.source.request.model_dump(),
+            "schema_version": "1.1",
+            "actuation_selection_ref": selection,
+        }
+    )
+
+
 def execute_policy_package(
     store: FileSystemCAS, request: PolicyPackageRequest, *, trust: PolicyPackageTrust
 ) -> ArtifactRef:
@@ -1319,19 +1365,7 @@ def execute_policy_package(
     ):
         composition = None
         if not _unclosed(basis.needs, selected):
-            selection = create_program_graph_actuation_selection(
-                store,
-                program_ref=basis.source.program_graph_ref,
-                exec_plan_ref=basis.source.exec_plan_ref,
-                selected_intervention_ids=selected,
-            )
-            native = ExecuteRequest.model_validate(
-                {
-                    **basis.source.request.model_dump(),
-                    "schema_version": "1.1",
-                    "actuation_selection_ref": selection,
-                }
-            )
+            native = _selected_execution_request(store, basis, selected)
             execution, composition = execute_composed_program(
                 store,
                 native,
@@ -1596,6 +1630,189 @@ def _choice_dominates(
     return strict
 
 
+def _recompute_residual(
+    store: FileSystemCAS,
+    package: PolicyPackageRead,
+    trust: PolicyPackageTrust,
+    verified_search: _VerifiedSearch,
+    witness: SingleActuationProof | None,
+) -> PackageArmReading:
+    """Recompute only a sole missing scope predicate, with no joint obligation."""
+    prior = package.residual
+    if (
+        prior.status != "limited"
+        or prior.modeled_status != "admissible"
+        or prior.reasons != ("native_selected_rows_consumer_asserted",)
+        or len(prior.measures) != 1
+        or len(prior.active_plan_nodes) != 1
+        or prior.composition_ref is None
+        or package.baseline.composition_ref is None
+        or package.baseline.status != "admissible"
+    ):
+        return prior
+
+    request = package.request
+    basis = _basis(
+        store, request, trust, package_rule=package.rule_version, verified_search=verified_search
+    )
+    if _residual(basis, request) != prior.measures or _unclosed(basis.needs, prior.measures):
+        raise ValueError("package_replay_active_measure_mismatch")
+    original = _observation(
+        store,
+        request,
+        basis,
+        _NativeArm(measures=prior.measures, composition_ref=prior.composition_ref),
+    )
+    baseline = _observation(
+        store,
+        request,
+        basis,
+        _NativeArm(measures=(), composition_ref=package.baseline.composition_ref),
+    )
+    if original is None or baseline is None or original[0].certificate is not None:
+        raise ValueError("package_replay_scope_incomplete")
+    # A rerun can recreate identical bytes. Read the original witness first,
+    # so a missing historical record cannot be silently repaired by this call.
+    witnessed_arm = None
+    witnessed = None
+    if witness is not None:
+        witnessed_arm = _NativeArm(measures=prior.measures, composition_ref=witness.composition_ref)
+        try:
+            witnessed = _observation(store, request, basis, witnessed_arm)
+        except (OSError, ValueError) as exc:
+            raise ValueError("package_choice_replay_witness_unavailable") from exc
+    ref, proof = recompute_single_actuation(
+        store,
+        _selected_execution_request(store, basis, prior.measures),
+        candidate_ref=request.candidate_id,
+        composition_limit=trust.composition_limit,
+        direct_read_limits=trust.composition_direct_read_limits,
+    )
+    arm = _NativeArm(measures=prior.measures, composition_ref=ref)
+    fresh = _observation(store, request, basis, arm)
+    if (
+        fresh is None
+        or not _exact(ref, proof.composition_ref)
+        or not _exact(basis.source.bound_state_snapshot_ref, proof.before_ref)
+        or not _exact(fresh[1], proof.after_ref)
+        or fresh[0].certificate is not None
+        or fresh[0].participants != original[0].participants
+        or len(fresh[0].participants) != 1
+        or proof.step != 0
+        or proof.node_id != fresh[0].participants[0].node_id
+        or proof.plan_index != fresh[0].participants[0].plan_index
+        or proof.selected_rows != fresh[0].participants[0].selected_rows
+        or state_snapshot_value_projection(load_state_snapshot(store, snapshot_ref=original[1]))
+        != state_snapshot_value_projection(load_state_snapshot(store, snapshot_ref=fresh[1]))
+    ):
+        raise ValueError("package_replay_selected_execution_mismatch")
+    if witness is not None:
+        # Only a fresh run ID may differ after both exact executions are read.
+        if (
+            witnessed_arm is None
+            or witnessed is None
+            or not _exact(witnessed[1], witness.after_ref)
+            or not _exact(witnessed[1], fresh[1])
+            or witnessed[0].model_copy(update={"result_ref": fresh[0].result_ref}) != fresh[0]
+            or proof.model_copy(update={"composition_ref": witness.composition_ref}) != witness
+        ):
+            raise ValueError("package_choice_replay_result_mismatch")
+        arm, proof, fresh = witnessed_arm, witness, witnessed
+    measured, _ = _arm_reading(store, basis, arm, fresh, _completions(store, basis, baseline[1]))
+    if measured.model_copy(update={"composition_ref": prior.composition_ref}) != prior:
+        raise ValueError("package_replay_measurement_mismatch")
+    # The existing composition remains an observer record. Only the new
+    # review carries this independently recomputed, one-call scope.
+    return PackageArmReading.model_validate(
+        {
+            **measured.model_dump(mode="python"),
+            "status": measured.modeled_status,
+            "reasons": (),
+            "single_actuation": proof,
+        }
+    )
+
+
+def _replay_inputs(record: _ChoiceReplay) -> list[InputRef]:
+    edges = [input_ref_from_artifact_ref(record.request.search_ref, role="selected_design_search")]
+    edges.extend(
+        input_ref_from_artifact_ref(ref, role=f"selected_package:{index}")
+        for index, ref in enumerate(record.request.package_refs)
+    )
+    for index, model in enumerate(
+        row for candidate in record.choice.candidates for row in candidate.model_readings
+    ):
+        proof = model.residual.single_actuation
+        if proof is not None:
+            edges.append(input_ref_from_artifact_ref(proof.composition_ref, role=f"replay:{index}"))
+    return edges
+
+
+def recompute_restricted_policy_package_choice(
+    store: FileSystemCAS,
+    request: PolicyPackageChoiceRequest,
+    *,
+    trust: PolicyPackageTrust,
+    expected_replay_ref: ArtifactRef | None = None,
+) -> RecomputedPackageChoice:
+    """Execute a fresh singleton review, optionally checking an earlier audit artifact.
+
+    The work is bounded by the selected package/model denominator. Missing
+    resources and joint evidence still cause abstention. Verification reruns
+    the selected calculations and does not authorize on a stored status.
+    """
+    request = PolicyPackageChoiceRequest.model_validate(request)
+    schema = SchemaInfo(
+        name=_ChoiceReplay.ARTIFACT_SCHEMA_NAME, version=_ChoiceReplay.ARTIFACT_SCHEMA_VERSION
+    )
+    # Pin all selected registrars, keys, scopes and read/work profiles.
+    # Persist only their fingerprint, never local journal paths or key material.
+    profile = CanonSpec(forbid_floats=False, exclude_none=False)
+    context = fingerprint(trust.model_dump(mode="json"), canon_spec=profile, prefix=True)
+    expected = None
+    if expected_replay_ref is not None:
+        if expected_replay_ref.manifest_profile_sha256 is None:
+            raise ValueError("package_choice_replay_profile_required")
+        expected = validate_core_model_json_artifact(_ChoiceReplay, store, expected_replay_ref)
+        if expected.verification_context != context:
+            raise ValueError("package_choice_replay_verification_context_mismatch")
+        manifest = store.get_manifest(expected_replay_ref)
+        if (
+            expected.request != request
+            or manifest.producer != _PRODUCER
+            or manifest.artifact_schema != schema
+            or list(manifest.inputs) != _replay_inputs(expected)
+        ):
+            raise ValueError("package_choice_replay_owner_or_inputs_mismatch")
+    choice = _evaluate_restricted_choice(
+        store,
+        request,
+        trust=trust,
+        recompute=True,
+        expected=expected.choice if expected is not None else None,
+    )
+    record = _ChoiceReplay(request=request, choice=choice, verification_context=context)
+    if expected is not None and expected != record:
+        raise ValueError("package_choice_replay_result_mismatch")
+    ref = store.put_json(
+        record.model_dump(mode="json"),
+        PutOptions(
+            kind=record.ARTIFACT_KIND,
+            media_type=record.ARTIFACT_MEDIA_TYPE,
+            schema=schema,
+            producer=_PRODUCER,
+            inputs=_replay_inputs(record),
+        ),
+        # Objective values are finite model outputs. Keep their typed
+        # representation and required explicit nulls on a strict reread.
+        canon_spec=profile,
+        return_selected_profile=True,
+    )
+    if expected_replay_ref is not None and not _exact(ref, expected_replay_ref):
+        raise ValueError("package_choice_replay_profile_mismatch")
+    return RecomputedPackageChoice(replay_ref=ref, choice=choice)
+
+
 def read_restricted_policy_package_choice(
     store: FileSystemCAS,
     request: PolicyPackageChoiceRequest,
@@ -1608,6 +1825,17 @@ def read_restricted_policy_package_choice(
     horizon. It does not attest that objective weights were approved, that an action is reversible,
     or that an operational or public release is authorized.
     """
+    return _evaluate_restricted_choice(store, request, trust=trust, recompute=False)
+
+
+def _evaluate_restricted_choice(
+    store: FileSystemCAS,
+    request: PolicyPackageChoiceRequest,
+    *,
+    trust: PolicyPackageTrust,
+    recompute: bool,
+    expected: PolicyPackageChoiceRead | None = None,
+) -> PolicyPackageChoiceRead:
     request = PolicyPackageChoiceRequest.model_validate(request)
     trust = PolicyPackageTrust.model_validate(trust)
     verified_search = _read_design_search_portfolio_prepared(
@@ -1690,6 +1918,15 @@ def read_restricted_policy_package_choice(
         else:
             missing_pairs.append(f"{candidate_id}@{model_id}:package_readback_missing")
 
+    witnesses = (
+        {
+            (row.candidate_id, model.model_id): model.residual.single_actuation
+            for row in expected.candidates
+            for model in row.model_readings
+        }
+        if expected is not None
+        else {}
+    )
     candidates: list[PolicyPackageChoiceCandidate] = []
     residual_vectors: dict[str, dict[str, PackageArmReading]] = {}
     unknown_candidate = False
@@ -1713,7 +1950,17 @@ def read_restricted_policy_package_choice(
             if package is None:
                 reasons.append(f"{model_id}:package_readback_missing")
                 continue
-            residual = package.residual
+            residual = (
+                _recompute_residual(
+                    store, package, trust, verified_search, witnesses.get((candidate_id, model_id))
+                )
+                if recompute
+                and not missing_pairs
+                and not restriction_reasons
+                and search.coverage == "complete_selected_finite_space"
+                and not search.candidate_exclusions
+                else package.residual
+            )
             residuals[model_id] = residual
             statuses.append(residual.status)
             if residual_measures is None:

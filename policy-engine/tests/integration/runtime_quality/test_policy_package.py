@@ -17,6 +17,7 @@ from pydantic import TypeAdapter
 
 from polisyos.core.artifacts import (
     ArtifactRef,
+    CoreJsonReadLimits,
     Ed25519Signer,
     FileSystemCAS,
     KeyPair,
@@ -24,6 +25,7 @@ from polisyos.core.artifacts import (
     SchemaInfo,
     load_core_json_artifact,
 )
+from polisyos.core.canon import CanonSpec
 from polisyos.runtime.quality.design_axes.executed_composition import (
     read_executed_composition,
 )
@@ -53,6 +55,7 @@ from polisyos.runtime.quality.policy_package import (
     read_policy_package,
     read_policy_package_party_view,
     read_restricted_policy_package_choice,
+    recompute_restricted_policy_package_choice,
 )
 from tests._helpers.policy_package import MAJORITY, ORDERS, build_policy_package_case
 
@@ -457,7 +460,117 @@ def test_restricted_choice_reopens_complete_package_reads_and_abstains_on_capaci
         search_ref=first.search_ref,
         package_refs=package_refs,
     )
-    choice = read_restricted_policy_package_choice(store, choice_request, trust=trust)
+    observed = read_restricted_policy_package_choice(store, choice_request, trust=trust)
+    assert observed.status == "abstain_research"
+    assert observed.selected_candidate_id is None
+    assert observed.reasons == ("candidate_residual_evidence_is_limited_or_contested",)
+    old = [model.residual for row in observed.candidates for model in row.model_readings]
+    assert len(old) == len(requests)
+    assert all("native_selected_rows_consumer_asserted" in arm.reasons for arm in old)
+    assert (
+        sum("native_causal_interaction_coverage_not_established" in arm.reasons for arm in old) == 3
+    )
+    assert all(arm.single_actuation is None for arm in old)
+    joint = recompute_restricted_policy_package_choice(store, choice_request, trust=trust)
+    assert joint.choice.status == "abstain_research"
+    assert joint.choice.selected_candidate_id is None
+    assert all(
+        model.residual.single_actuation is None and model.residual.status == "limited"
+        for row in joint.choice.candidates
+        for model in row.model_readings
+        if len(model.residual.active_plan_nodes) > 1
+    )
+
+    # Issue a distinct scoped review for the four real, nonempty programs.
+    restricted_refs = tuple(
+        execute_policy_package(
+            store, request.model_copy(update={"removed_measures": ("b", "c")}), trust=trust
+        )
+        for _, request in sorted(requests.items())
+    )
+    choice_request = PolicyPackageChoiceRequest(
+        search_ref=first.search_ref, package_refs=restricted_refs
+    )
+    replay = recompute_restricted_policy_package_choice(store, choice_request, trust=trust)
+    choice = replay.choice
+    assert replay.replay_ref.manifest_profile_sha256 is not None
+    residuals = [model.residual for row in choice.candidates for model in row.model_readings]
+    assert len(residuals) == len(requests)
+    assert all(
+        arm.measures == ("a",)
+        and arm.single_actuation is not None
+        and arm.single_actuation.selected_rows
+        and arm.single_actuation.composition_ref == arm.composition_ref
+        for arm in residuals
+    )
+    assert any(arm.service_slots_used and arm.service_slots_used > 0 for arm in residuals)
+    assert "candidate_review_has_no_publication_authority" in choice.limitations
+    reopened = FileSystemCAS(store.root)
+    assert (
+        read_restricted_policy_package_choice(reopened, choice_request, trust=trust).status
+        == "abstain_research"
+    )
+    assert (
+        recompute_restricted_policy_package_choice(
+            reopened, choice_request, trust=trust, expected_replay_ref=replay.replay_ref
+        ).choice
+        == choice
+    )
+    # Even an otherwise internally consistent catalog entry cannot approve
+    # different rows of the same cardinality.
+    payload = load_core_json_artifact(reopened, replay.replay_ref)
+    assert payload["verification_context"].startswith("sha256:")
+    assert b"PUBLIC KEY" not in reopened.get_bytes(replay.replay_ref)
+    # A different read profile cannot inherit this exact receipt,
+    # even if the limits are generous enough for the same outcome.
+    other_limits = CoreJsonReadLimits(
+        max_bytes=2**27, max_elements=2**23, max_manifest_bytes=2**20, max_depth=300
+    )
+    with pytest.raises(ValueError, match="package_choice_replay_verification_context_mismatch"):
+        recompute_restricted_policy_package_choice(
+            reopened,
+            choice_request,
+            trust=trust.model_copy(update={"composition_direct_read_limits": other_limits}),
+            expected_replay_ref=replay.replay_ref,
+        )
+    # Removing the selected historical run must fail before a deterministic
+    # rerun can recreate its bytes. Use a real, fresh reader over the same CAS.
+    selected = residuals[0].single_actuation
+    assert selected is not None
+    blob, _ = store._paths(selected.composition_ref.artifact_id)
+    held_run = tmp_path / "withheld-composition-witness"
+    blob.rename(held_run)
+    try:
+        with pytest.raises(ValueError, match="package_choice_replay_witness_unavailable"):
+            recompute_restricted_policy_package_choice(
+                FileSystemCAS(store.root),
+                choice_request,
+                trust=trust,
+                expected_replay_ref=replay.replay_ref,
+            )
+        assert not blob.exists()
+    finally:
+        held_run.rename(blob)
+    raw = payload["choice"]
+    witness = raw["candidates"][0]["model_readings"][0]["residual"]["single_actuation"]
+    witness["selected_rows"] = [n + 1 for n in witness["selected_rows"]]
+    original = store.get_manifest(replay.replay_ref)
+    forged = store.put_json(
+        payload,
+        PutOptions(
+            kind=original.kind,
+            media_type=original.media_type,
+            schema=original.artifact_schema,
+            producer=original.producer,
+            inputs=original.inputs,
+        ),
+        canon_spec=CanonSpec(forbid_floats=False, exclude_none=False),
+        return_selected_profile=True,
+    )
+    with pytest.raises(ValueError, match="package_choice_replay_result_mismatch"):
+        recompute_restricted_policy_package_choice(
+            reopened, choice_request, trust=trust, expected_replay_ref=forged
+        )
 
     assert choice.search_ref == first.search_ref
     assert choice.status in {"candidate_for_review", "baseline_retained", "pareto_frontier"}
@@ -567,11 +680,11 @@ def test_restricted_choice_reopens_complete_package_reads_and_abstains_on_capaci
         for model in row.model_readings
     )
 
-    partial = read_restricted_policy_package_choice(
+    partial = recompute_restricted_policy_package_choice(
         store,
-        choice_request.model_copy(update={"package_refs": package_refs[:-1]}),
+        choice_request.model_copy(update={"package_refs": restricted_refs[:-1]}),
         trust=trust,
-    )
+    ).choice
     assert partial.status == "abstain_research"
     assert partial.selected_candidate_id is None
     assert len(partial.missing_candidate_model_pairs) == 1
@@ -581,7 +694,9 @@ def test_restricted_choice_reopens_complete_package_reads_and_abstains_on_capaci
     assert capacity_path.exists() and not held_capacity.exists()
     capacity_path.rename(held_capacity)
     try:
-        without_capacity = read_restricted_policy_package_choice(store, choice_request, trust=trust)
+        without_capacity = recompute_restricted_policy_package_choice(
+            store, choice_request, trust=trust
+        ).choice
     finally:
         held_capacity.rename(capacity_path)
     assert without_capacity.status == "abstain_research"

@@ -11,6 +11,7 @@ from polisyos.core.artifacts import (
     FileSystemCAS,
     PutOptions,
     SchemaInfo,
+    artifact_manifest_profile_sha256,
     ensure_ir_artifact_store,
     input_ref_from_artifact_ref,
 )
@@ -481,8 +482,13 @@ def test_decision_packet_causal_preview_binds_the_selected_report(
     reader = FileSystemCAS(tmp_path)
     service = ArtifactInspectorService(store=reader, lineage_service=LineageService(store=reader))
 
-    def can_read(source_id):
-        return str(source_id) == source
+    exact_profile = artifact_manifest_profile_sha256(reader.get_manifest(ref))
+
+    def can_read(link):
+        return str(link.artifact_id) == source and link.manifest_profile_sha256 in (
+            None,
+            exact_profile,
+        )
 
     baseline = service.get_content_preview(
         baseline_ref.artifact_id,
@@ -505,7 +511,7 @@ def test_decision_packet_causal_preview_binds_the_selected_report(
     assert disputed.decision_packet_preview.model_dump(mode="json")["causal"] is None
     assert disputed.decision_packet_preview.causal_projection_status == "not_established"
 
-    for callback in (None, lambda _source_id: False):
+    for callback in (None, lambda _link: False, lambda link: link.manifest_profile_sha256 is None):
         denied = service.get_content_preview(
             baseline_ref.artifact_id,
             manifest=reader.get_manifest(baseline_ref),
@@ -664,7 +670,7 @@ def test_candidate_causal_preview_requires_exact_selected_method_inputs(
             reader,
             reader.get_manifest(packet),
             payload,
-            can_read_source=lambda _source_id: True,
+            can_read_source=lambda _link: True,
             require_selected_method_result=True,
         )
         assert status == "reconciled" and causal is not None
@@ -681,22 +687,44 @@ def test_candidate_causal_preview_requires_exact_selected_method_inputs(
         service.get_content_preview(
             explicitly_governed.artifact_id,
             manifest=reader.get_manifest(explicitly_governed),
-            can_read_causal_report=lambda _source_id: True,
+            can_read_causal_report=lambda _link: True,
             candidate_causal_preview=True,
         )
-    unavailable_links = (None, source.artifact_id, method_output.artifact_id)
+    read_profiles = {
+        (str(item.artifact_id), item.manifest_profile_sha256) for item in (source, method_output)
+    }
+    read_profiles.add((str(report_edge.artifact_id), report_edge.manifest_profile_sha256))
+    required_nested_profiles = (
+        source.manifest_profile_sha256,
+        method_output.manifest_profile_sha256,
+    )
+    unavailable_links = (None, report_edge.manifest_profile_sha256, *required_nested_profiles)
     if representation is not None:
-        unavailable_links += (representation.artifact_id,)
+        read_profiles.update(
+            (str(item.artifact_id), item.manifest_profile_sha256)
+            for item in (representation, definition)
+        )
+        unavailable_links += (
+            representation.manifest_profile_sha256,
+            definition.manifest_profile_sha256,
+        )
     for unavailable in unavailable_links:
+
+        def can_access(link, withheld=unavailable):
+            return (
+                str(link.artifact_id),
+                link.manifest_profile_sha256,
+            ) in read_profiles and link.manifest_profile_sha256 != withheld
+
         preview = service.get_content_preview(
             packet.artifact_id,
             manifest=reader.get_manifest(packet),
-            can_read_causal_report=lambda source_id, withheld=unavailable: source_id != withheld,
+            can_read_causal_report=can_access,
             candidate_causal_preview=True,
         )
         assert preview.preview is None and preview.decision_packet_preview is not None
         sidecar = preview.decision_packet_preview
-        if unavailable in (source.artifact_id, method_output.artifact_id):
+        if unavailable in (report_edge.manifest_profile_sha256, *required_nested_profiles):
             assert sidecar.causal_projection_status == "not_established"
             assert sidecar.causal is None
             continue

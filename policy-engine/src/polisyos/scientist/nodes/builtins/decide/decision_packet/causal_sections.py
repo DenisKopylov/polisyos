@@ -162,7 +162,7 @@ def _populate_causal_report(
                     # output; it cannot be mistaken for a graph-grounded conclusion.
                     "graph_ref": report.graph_ref,
                     "point_estimate": report.point_estimate,
-                    "confidence_interval": report.confidence_interval,
+                    "confidence_interval": report.reported_confidence_interval,
                     "p_value": report.p_value,
                     "placebo_p_value": report.placebo_p_value,
                     "inference_method": report.inference_method,

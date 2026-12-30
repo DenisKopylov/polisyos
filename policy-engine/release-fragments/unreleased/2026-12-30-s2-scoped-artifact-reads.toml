@@ -1,0 +1,48 @@
+id = "2026-12-30-s2-scoped-artifact-reads"
+title = "Authorize exact artifact views and expose bounded inventory checks"
+type = "security"
+component = "core-artifacts"
+owner = "team-polisyos"
+summary = "Artifact and lineage reads now bind authorization to the selected manifest profile, with public metadata-only APIs for exact scoped ownership and inventory snapshots."
+evidence = [
+  "src/polisyos/core/artifacts/protocol.py",
+  "src/polisyos/core/artifacts/ownership.py",
+  "src/polisyos/core/artifacts/store.py",
+  "src/polisyos/core/artifacts/__init__.py",
+  "src/polisyos/runtime/http/dependencies.py",
+  "src/polisyos/runtime/http/resource_binding.py",
+  "src/polisyos/runtime/http/routes/artifacts.py",
+  "src/polisyos/runtime/http/routes/lineage.py",
+  "src/polisyos/runtime/http/services/run_index.py",
+  "tests/unit/core/artifacts/test_store_read_only_scoped.py",
+  "tests/unit/core/artifacts/test_manifest_inventory_snapshot.py",
+  "tests/unit/core/artifacts/test_cas_owner_snapshot_query.py",
+  "tests/unit/runtime/http/test_artifact_census_guard.py",
+]
+surface_classification = "public_stable: polisyos.core.artifacts"
+public_surface_inventory_reviewed = true
+compatibility = "Profile-selected reads now authorize the exact ArtifactRef manifest profile; an unavailable selected profile does not fall back to another view. ExactManifestViewAccessReader checks scoped ownership metadata only, and CASManifestInventorySnapshot is a metadata inventory; neither proves payload integrity or replaces bounded manifest reads."
+api = "polisyos.core.artifacts exports ExactManifestViewAccessReader and CASManifestInventorySnapshot. polisyos.common.job_execution_interrupt exposes cooperative interruption checks for the exact job, worker and attempt; it does not establish that external work has stopped."
+limitations = "Ownership predicates and inventory snapshots do not open or verify manifest payload bytes. Consumers still need the bounded reader and integrity result for the selected view."
+
+[[compatibility_change]]
+id = "s2-exact-manifest-view-api"
+change_class = "python-public-api"
+impact = "additive"
+surface = "public_stable: polisyos.core.artifacts ExactManifestViewAccessReader and CASManifestInventorySnapshot"
+owner = "team-polisyos"
+version_owner = "team-architecture"
+deprecation_window = "2 minor releases"
+release_note = "Core artifacts adds exact scoped manifest-view ownership checks and metadata-only CAS inventory snapshots; consumers must still perform bounded reads and integrity checks."
+public_surface_inventory_reviewed = true
+
+[[compatibility_change]]
+id = "s2-job-execution-interrupt-api"
+change_class = "python-public-api"
+impact = "additive"
+surface = "public_stable: polisyos.common.job_execution_interrupt"
+owner = "team-polisyos"
+version_owner = "team-architecture"
+deprecation_window = "2 minor releases"
+release_note = "The common API adds cooperative exact-attempt interruption and current-owner checks for job workers."
+public_surface_inventory_reviewed = true

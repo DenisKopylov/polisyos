@@ -25,6 +25,7 @@ from polisyos.core.artifacts import (
     SelectedProfileVerificationReader,
     artifact_ref_for_manifest,
     artifact_ref_identity_key,
+    input_ref_from_artifact_ref,
     raise_artifact_read_access_error,
     read_core_json_artifact,
     read_core_json_artifact_bounded,
@@ -8890,16 +8891,22 @@ def _read_compare_candidate_causal_unit(
     ):
         return None
 
-    def can_read(artifact_id: ArtifactID) -> bool:
+    def can_read(source: CoreInputRef) -> bool:
         try:
-            tenant = enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=artifact_id)
+            tenant = enforce_artifact_tenant_access(
+                request,
+                ctx=ctx,
+                artifact_id=source.artifact_id,
+                selected_manifest_profile_sha256=source.manifest_profile_sha256,
+                profile_source="lineage",
+            )
         except RuntimeHTTPError as exc:
-            if exc.status_code != 403:
+            if exc.status_code not in {403, 404}:
                 raise
             return False
         return tenant is not None
 
-    if not can_read(packet.artifact_id):
+    if not can_read(input_ref_from_artifact_ref(packet, role="comparison_decision_packet")):
         return None
     try:
         manifest = read_core_manifest_profile_bounded(

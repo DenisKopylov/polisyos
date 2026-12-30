@@ -1681,6 +1681,7 @@ def test_post_worker_fenced_cas_and_fresh_run_get_preserve_candidate_limits(
     response = _post_runtime_api_as_fixture_owner(
         runtime_api_env,
         "/api/v1/control/runs",
+        headers={"Idempotency-Key": f"observational-post-worker-cas-{protocol}-{normalization}"},
         json={
             "observational_input": {
                 "protocol": protocol,
@@ -3798,8 +3799,7 @@ def test_completed_method_metric_consumer_uses_runtime_owner_and_fails_closed_fo
     )
 
     assert projection.status == "verification_missing"
-    assert projection.vector_ref is None
-    assert projection.observations == ()
+    assert projection.basis is None
     assert projection.limitations == ("completed_method_metric_source_not_established",)
 
     wrong_scope = read_completed_admitted_method_metric_projection(
@@ -3811,8 +3811,7 @@ def test_completed_method_metric_consumer_uses_runtime_owner_and_fails_closed_fo
         cell_id=runtime_api_env["cell_a"],
     )
     assert wrong_scope.status == "verification_missing"
-    assert wrong_scope.vector_ref is None
-    assert wrong_scope.observations == ()
+    assert wrong_scope.basis is None
     assert wrong_scope.limitations == ("completed_method_metric_source_not_established",)
 
 
@@ -4595,6 +4594,9 @@ def test_registered_public_graph_execute_reaches_runtime_owner_and_cold_metric_g
     else:
         assert consumer_projection.status == "selected"
         assert consumer_projection.basis is not None
+        assert artifact_ref_identity_key(consumer_projection.basis.vector_ref) == (
+            artifact_ref_identity_key(selection.method_metric_projection.vector_ref)
+        )
         assert consumer_projection.basis.observations == (observation,)
 
         # The same numeric source cannot be reused for a candidate that names a
@@ -4670,6 +4672,7 @@ def _post_v2_hte_alpha_selection(
     runtime_api_env: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
     *,
+    idempotency_key: str,
     method_fqn: str,
     request_alpha: float = 0.07,
     method_params: dict[str, object] | None = None,
@@ -4714,7 +4717,10 @@ def _post_v2_hte_alpha_selection(
         runtime_api_env,
         "/api/v1/control/runs",
         content=json.dumps(payload, allow_nan=True, separators=(",", ":")),
-        headers={"content-type": "application/json"},
+        headers={
+            "content-type": "application/json",
+            "Idempotency-Key": idempotency_key,
+        },
     )
     return response, queued, service
 
@@ -4758,6 +4764,7 @@ def test_v2_hte_request_alpha_replaces_only_omitted_method_default(
     response, queued, service = _post_v2_hte_alpha_selection(
         runtime_api_env,
         monkeypatch,
+        idempotency_key=f"test-v2-hte-alpha-default-{method_fqn}",
         method_fqn=method_fqn,
     )
 
@@ -4795,6 +4802,7 @@ def test_v2_hte_request_alpha_accepts_matching_explicit_method_alpha(
     response, queued, service = _post_v2_hte_alpha_selection(
         runtime_api_env,
         monkeypatch,
+        idempotency_key="test-v2-hte-alpha-matching-explicit",
         method_fqn="causal.hte.causal_forest@2.0.0",
         method_params={"alpha": 0.07},
     )
@@ -4817,6 +4825,7 @@ def test_v2_hte_request_alpha_refuses_conflicting_explicit_method_alpha(
     response, queued, _service = _post_v2_hte_alpha_selection(
         runtime_api_env,
         monkeypatch,
+        idempotency_key="test-v2-hte-alpha-conflicting-explicit",
         method_fqn="causal.hte.causal_forest@2.0.0",
         method_params={"alpha": 0.05},
     )
@@ -4836,6 +4845,7 @@ def test_v2_hte_request_alpha_does_not_treat_malformed_explicit_as_omitted(
     response, queued, _service = _post_v2_hte_alpha_selection(
         runtime_api_env,
         monkeypatch,
+        idempotency_key=("test-v2-hte-alpha-malformed-" + str(malformed_alpha).replace(".", "-")),
         method_fqn="causal.hte.causal_forest@2.0.0",
         method_params={"alpha": malformed_alpha},
     )
@@ -4901,6 +4911,7 @@ def test_meta_learner_v2_refuses_unexposed_parallelism_knobs_before_enqueue(
     response, queued, _service = _post_v2_hte_alpha_selection(
         runtime_api_env,
         monkeypatch,
+        idempotency_key=f"test-v2-hte-meta-unexposed-{undeclared_knob}",
         method_fqn="causal.hte.meta_learner@2.0.0",
         method_params={undeclared_knob: 1},
     )
@@ -4954,7 +4965,12 @@ def _exercise_two_real_completed_ex_ante_sources_and_fresh_planner(
                 prepare_only=True,
                 canonical_compile=True,
             )
-        completed = launch_completed_ex_ante_source(service, prepared, principal)
+        completed = launch_completed_ex_ante_source(
+            service,
+            prepared,
+            principal,
+            control_plane_transition="legacy_shadow",
+        )
         launch = completed["launch"]
         sources.append({"source_run_id": launch.run_id, "candidate_ref": prepared["candidate_ref"]})
         source_job_ids.append(launch.job_id)
@@ -5423,7 +5439,7 @@ def test_selected_vector_worker_refuses_an_incomplete_port_set(
             prepare_only=True,
             canonical_compile=True,
         )
-        request = selected_ex_ante_request(prepared)
+        request = selected_ex_ante_request(prepared, control_plane_transition="legacy_shadow")
         ports = request.params["candidate_entity_vector_inputs"]["by_port"]
         assert set(ports) == {"baseline", "scenario"}
         del ports["scenario"]
@@ -5641,7 +5657,10 @@ def test_populated_comparison_authorizes_entire_owner_source_set(
                 canonical_compile=True,
             )
         actual = launch_completed_ex_ante_source(
-            service, prepared, RuntimePrincipal.from_user_claims(claims)
+            service,
+            prepared,
+            RuntimePrincipal.from_user_claims(claims),
+            control_plane_transition="legacy_shadow",
         )
         return {
             "source_run_id": actual["launch"].run_id,

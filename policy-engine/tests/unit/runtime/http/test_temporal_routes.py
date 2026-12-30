@@ -24,7 +24,7 @@ from polisyos.core.contracts.runtime import (
     TemporalScope,
     UnitRef,
 )
-from polisyos.core.security.cell import CellSpec
+from polisyos.core.security.cell import CellSpec, CellTier
 from polisyos.core.security.identity import PolicyOSRole
 from polisyos.runtime.http.errors import RuntimeHTTPError
 from polisyos.runtime.http.services import temporal as temporal_runtime
@@ -60,6 +60,31 @@ from tests.unit.runtime.http.test_runtime_api_authz import (
     _claims,
     _fixture_bearer,
 )
+
+
+@pytest.fixture
+def runtime_api_env(tmp_path: Path, pytestconfig: pytest.Config, monkeypatch: pytest.MonkeyPatch):
+    """Use one registered cell for both the seeded run and authenticated readers."""
+    from tests._helpers.runtime_http import (
+        build_runtime_api_env_with_fixture_catalog,
+        close_runtime_api_env,
+    )
+
+    cell = CellSpec(tier=CellTier.SHARED, region="us-gov-west-1", max_tenants=50)
+    env = build_runtime_api_env_with_fixture_catalog(
+        tmp_path,
+        include_test_client=True,
+        app_kwargs={"repo_root": pytestconfig.rootpath.resolve(strict=True)},
+        monkeypatch=monkeypatch,
+        cell_id=cell.cell_id,
+    )
+    env["test_registered_cell"] = cell
+    try:
+        yield env
+    finally:
+        close_runtime_api_env(env)
+
+
 from tests.unit.runtime.quality.test_derived_observations import (
     _epoch_recompute_fixture,
     _EpochRecomputeFixture,
@@ -1007,7 +1032,7 @@ def test_epoch_staleness_route_requires_review_and_exact_run_tenant(
             },
         )
 
-    assert reviewer.status_code == 200
+    assert reviewer.status_code == 200, reviewer.text
     assert viewer.status_code == 403
     assert viewer.json()["code"] == "action_permission_denied"
     assert cross_tenant.status_code == 403
@@ -1050,7 +1075,7 @@ def test_epoch_staleness_route_rejects_malformed_owner_artifact(
             },
         )
 
-    assert response.status_code == 422
+    assert response.status_code == 422, response.text
     assert response.headers["content-type"].startswith("application/problem+json")
     assert response.json()["code"] == "epoch_staleness_monitor_artifact_invalid"
 

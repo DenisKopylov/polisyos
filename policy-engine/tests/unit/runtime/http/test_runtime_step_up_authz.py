@@ -85,6 +85,36 @@ _HIGH_STAKES_OPERATIONS = {
 }
 
 
+@pytest.fixture
+def runtime_api_env(
+    tmp_path: Path,
+    pytestconfig: pytest.Config,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[dict[str, object]]:
+    """Use one registered cell for both the seeded run and authenticated readers."""
+    from polisyos.core.security.cell import CellSpec, CellTier
+    from tests._helpers.runtime_http import (
+        build_runtime_api_env_with_fixture_catalog,
+        close_runtime_api_env,
+    )
+
+    cell = CellSpec(tier=CellTier.SHARED, region="us-gov-west-1", max_tenants=50)
+    env = build_runtime_api_env_with_fixture_catalog(
+        tmp_path,
+        include_test_client=True,
+        app_kwargs={"repo_root": pytestconfig.rootpath.resolve(strict=True)},
+        monkeypatch=monkeypatch,
+        cell_id=cell.cell_id,
+    )
+    try:
+        env["test_registered_cell"] = cell
+        if env["cell_a"] != cell.cell_id:
+            raise AssertionError("runtime_api_step_up_fixture_cell_binding_mismatch")
+        yield env
+    finally:
+        close_runtime_api_env(env)
+
+
 def test_step_up_vocabulary_includes_human_decision_as_a_distinct_class() -> None:
     from polisyos.runtime.http.step_up import (
         HIGH_STAKES_PERMISSION_CLASSES,

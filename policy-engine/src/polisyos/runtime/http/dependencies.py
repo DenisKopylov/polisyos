@@ -11,8 +11,12 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
+from polisyos.core.artifacts import (
+    ExactManifestViewAccessReader,
+    matches_runtime_protocol,
+)
 from polisyos.core.artifacts.backends.config import (
     ArtifactStoreConfig,
     build_artifact_store,
@@ -27,7 +31,7 @@ from polisyos.runtime.quality.epoch_validity_cascade import (
 )
 from polisyos.runtime.quality.semantic_epoch import SemanticEpochService
 
-from .errors import forbidden, service_unavailable, unauthorized
+from .errors import forbidden, not_found, service_unavailable, unauthorized
 from .resilience import build_guarded_signature_verifier, guard_runtime_cas
 from .services.artifact_inspector import ArtifactInspectorService
 from .services.attractors import AttractorAnalysisService
@@ -556,12 +560,57 @@ def enforce_artifact_tenant_access(
     *,
     ctx: RuntimeApiContext,
     artifact_id: ArtifactID,
+    selected_manifest_profile_sha256: str | None = None,
+    profile_source: Literal["request", "lineage"] = "request",
 ) -> str | None:  # pragma: no cover
     """Deny cross-tenant artifact access unless unscoped CAS objects are explicitly allowed."""
     scope = require_access_scope(request)
+    selected_profile = selected_manifest_profile_sha256
+    require_indexed_ref = profile_source == "lineage"
+    if selected_profile is not None:
+        try:
+            if _has_scoped_artifact_view(
+                ctx,
+                artifact_id,
+                tenant_id=scope.tenant_id,
+                cell_id=scope.cell_id,
+                manifest_profile_sha256=selected_profile,
+                require_indexed_ref=require_indexed_ref,
+            ):
+                return scope.tenant_id
+            tenant_ids = ctx.run_index.get_artifact_tenants(str(artifact_id))
+        except Exception as exc:
+            raise service_unavailable(
+                "Artifact ownership resolver failed",
+                code="artifact_ownership_resolver_failed",
+            ) from exc
+        if tenant_ids and scope.tenant_id not in tenant_ids:
+            _record_tenant_ownership_denial(
+                request,
+                scope=scope,
+                resource_id=str(artifact_id),
+                resource_kind="runtime.artifact",
+                denial_reason="artifact_tenant_mismatch",
+                target_tenant_ids=tenant_ids,
+            )
+            raise forbidden(
+                "Artifact belongs to a different tenant",
+                code="artifact_tenant_mismatch",
+            )
+        _record_tenant_ownership_denial(
+            request,
+            scope=scope,
+            resource_id=str(artifact_id),
+            resource_kind="runtime.artifact",
+            denial_reason="artifact_profile_unavailable",
+        )
+        raise not_found(
+            "Selected artifact manifest profile is unavailable",
+            code="artifact_manifest_profile_not_found",
+        )
     tenant_ids = ctx.run_index.get_artifact_tenants(str(artifact_id))
     if not tenant_ids:
-        if ctx.allow_unscoped_artifacts:
+        if ctx.allow_unscoped_artifacts and not require_indexed_ref:
             return None
         _record_tenant_ownership_denial(
             request,
@@ -587,7 +636,69 @@ def enforce_artifact_tenant_access(
             "Artifact belongs to a different tenant",
             code="artifact_tenant_mismatch",
         )
+    try:
+        has_owned_view = _has_scoped_artifact_view(
+            ctx,
+            artifact_id,
+            tenant_id=scope.tenant_id,
+            cell_id=scope.cell_id,
+            require_indexed_ref=require_indexed_ref,
+        )
+    except Exception as exc:
+        raise service_unavailable(
+            "Artifact ownership resolver failed",
+            code="artifact_ownership_resolver_failed",
+        ) from exc
+    if not has_owned_view:
+        _record_tenant_ownership_denial(
+            request,
+            scope=scope,
+            resource_id=str(artifact_id),
+            resource_kind="runtime.artifact",
+            denial_reason="artifact_profile_unavailable",
+        )
+        raise not_found(
+            "The default artifact manifest view is unavailable",
+            code="artifact_manifest_profile_not_found",
+        )
     return scope.tenant_id
+
+
+def _has_scoped_artifact_view(
+    ctx: RuntimeApiContext,
+    artifact_id: ArtifactID,
+    *,
+    tenant_id: str,
+    cell_id: str | None,
+    manifest_profile_sha256: str | None = None,
+    require_indexed_ref: bool = False,
+) -> bool:
+    """Check one metadata-only view grant in an exact CAS and optional run-index scope."""
+    if not tenant_id or not cell_id:
+        return False
+    indexed_refs = None
+    if require_indexed_ref:
+        indexed_refs = ctx.run_index.get_owned_artifact_refs(
+            artifact_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+        )
+        if not any(ref.manifest_profile_sha256 == manifest_profile_sha256 for ref in indexed_refs):
+            return False
+    if matches_runtime_protocol(ctx.store, ExactManifestViewAccessReader):
+        return ctx.store.can_read_manifest_view(
+            artifact_id,
+            manifest_profile_sha256,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+        )
+    if indexed_refs is None:
+        indexed_refs = ctx.run_index.get_owned_artifact_refs(
+            artifact_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+        )
+    return any(ref.manifest_profile_sha256 == manifest_profile_sha256 for ref in indexed_refs)
 
 
 def parse_artifact_ids(values: list[str]) -> list[ArtifactID]:

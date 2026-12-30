@@ -266,6 +266,23 @@ def test_bureaucratic_render_resolves_the_exact_selected_manifest_profile(
     assert document["metadata"]["source_media_type"] == original_manifest.media_type
     assert document["metadata"]["source_manifest_profile_sha256"] == original_profile
 
+    unrelated_query_profile = _runtime_api_request(
+        runtime_api_env,
+        client.post,
+        f"/api/v1/artifacts/{packet_id}/render?manifest_profile_sha256=sha256:{'f' * 64}",
+        json={
+            "genre": "postanova_kmu",
+            "jurisdiction": "ua",
+            "language": "uk",
+            "manifest_profile_sha256": original_profile,
+        },
+    )
+    assert unrelated_query_profile.status_code == 200, unrelated_query_profile.text
+    assert (
+        unrelated_query_profile.json()["document"]["metadata"]["source_manifest_profile_sha256"]
+        == original_profile
+    )
+
     unavailable = _runtime_api_request(
         runtime_api_env,
         client.post,

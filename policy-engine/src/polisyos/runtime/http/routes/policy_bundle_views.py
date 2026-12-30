@@ -119,7 +119,12 @@ def get_policy_bundle_view(
     if len(request.query_params.getlist("manifest_profile_sha256")) != 1:
         raise bad_request("Select one exact manifest profile", code="ambiguous_manifest_profile")
 
-    enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=packet_id)
+    enforce_artifact_tenant_access(
+        request,
+        ctx=ctx,
+        artifact_id=packet_id,
+        selected_manifest_profile_sha256=manifest_profile_sha256,
+    )
     scope = require_access_scope(request)
     try:
         audience = policy_bundle_audience(scope)

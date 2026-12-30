@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -34,7 +35,12 @@ CELL_A = "cell-shared-a"
 CELL_B = "cell-shared-b"
 
 
-def _request_for(tenant_id: str, cell_id: str) -> Request:
+def _request_for(
+    tenant_id: str,
+    cell_id: str,
+    *,
+    manifest_profile_sha256: str | None = None,
+) -> Request:
     request = Request(
         {
             "type": "http",
@@ -44,7 +50,11 @@ def _request_for(tenant_id: str, cell_id: str) -> Request:
             "scheme": "http",
             "path": "/artifacts",
             "raw_path": b"/artifacts",
-            "query_string": b"",
+            "query_string": (
+                f"manifest_profile_sha256={manifest_profile_sha256}".encode()
+                if manifest_profile_sha256 is not None
+                else b""
+            ),
             "headers": [],
             "client": ("test", 1234),
             "server": ("test", 80),
@@ -147,7 +157,11 @@ def test_shared_cas_artifact_is_accessible_to_each_owner_and_denied_to_others(
     assert run_index.get_artifact_tenant(shared_id) is None
 
     monkeypatch.setattr(dependencies, "_record_tenant_ownership_denial", lambda *_a, **_k: None)
-    context = SimpleNamespace(run_index=run_index, allow_unscoped_artifacts=True)
+    context = SimpleNamespace(
+        run_index=run_index,
+        allow_unscoped_artifacts=True,
+        store=store_a,
+    )
     from dataclasses import replace
 
     indexed = run_index.get_run("R_shared_a")
@@ -158,25 +172,83 @@ def test_shared_cas_artifact_is_accessible_to_each_owner_and_denied_to_others(
         dependencies.enforce_run_tenant_access(local, ctx=context, run=unscoped)
     assert missing_run_cell.value.status_code == 403
     assert missing_run_cell.value.code == "run_cell_unscoped"
+    assert run_index.get_owned_artifact_refs(
+        root_a.artifact_id,
+        tenant_id=TENANT_A,
+        cell_id=CELL_A,
+    ) == (root_a,)
+    assert run_index.get_owned_artifact_refs(
+        root_b.artifact_id,
+        tenant_id=TENANT_B,
+        cell_id=CELL_B,
+    ) == (root_b,)
+    assert not run_index.get_owned_artifact_refs(
+        root_b.artifact_id,
+        tenant_id=TENANT_B,
+        cell_id="cell-shared-wrong",
+    )
     for tenant_id, cell_id, store in (
         (TENANT_A, CELL_A, store_a),
         (TENANT_B, CELL_B, store_b),
     ):
+        selected_ref = root_a if tenant_id == TENANT_A else root_b
         request = _request_for(tenant_id, cell_id)
+        scoped_context = SimpleNamespace(
+            run_index=run_index,
+            allow_unscoped_artifacts=True,
+            store=store,
+        )
         assert (
             dependencies.enforce_artifact_tenant_access(
                 request,
-                ctx=context,
+                ctx=scoped_context,
                 artifact_id=root_a.artifact_id,
+                selected_manifest_profile_sha256=selected_ref.manifest_profile_sha256,
+            )
+            == tenant_id
+        )
+        assert (
+            dependencies.enforce_artifact_tenant_access(
+                request,
+                ctx=scoped_context,
+                artifact_id=root_a.artifact_id,
+                selected_manifest_profile_sha256=selected_ref.manifest_profile_sha256,
+                profile_source="lineage",
             )
             == tenant_id
         )
         scope = request.state.access_scope
         assert resource_binding._resolve_owned_artifact(
-            SimpleNamespace(run_index=run_index, store=store),
+            scoped_context,
             scope,
             shared_id,
+            manifest_profile_sha256=selected_ref.manifest_profile_sha256,
         ) == (shared_id, tenant_id)
+        reopened_store = FileSystemCAS(cas_root, tenant_id=tenant_id, cell_id=cell_id)
+        assert reopened_store.has_manifest_view(
+            selected_ref.artifact_id,
+            selected_ref.manifest_profile_sha256,
+        )
+        assert reopened_store.get_bytes(selected_ref) == b'{"shared":"same-bytes"}'
+
+    with pytest.raises(RuntimeHTTPError) as wrong_exact_profile:
+        dependencies.enforce_artifact_tenant_access(
+            _request_for(TENANT_A, CELL_A, manifest_profile_sha256="sha256:" + "0" * 64),
+            ctx=SimpleNamespace(run_index=run_index, store=store_a),
+            artifact_id=root_a.artifact_id,
+            selected_manifest_profile_sha256="sha256:" + "0" * 64,
+        )
+    assert wrong_exact_profile.value.status_code == 404
+    assert wrong_exact_profile.value.code == "artifact_manifest_profile_not_found"
+    assert (
+        dependencies.enforce_artifact_tenant_access(
+            _request_for(TENANT_A, CELL_A, manifest_profile_sha256="sha256:" + "0" * 64),
+            ctx=SimpleNamespace(run_index=run_index, store=store_a),
+            artifact_id=root_a.artifact_id,
+            selected_manifest_profile_sha256=None,
+        )
+        == TENANT_A
+    )
 
     third_party_scope = RuntimeAccessScope.for_service(
         tenant_id=TENANT_C,
@@ -214,6 +286,206 @@ def test_shared_cas_artifact_is_accessible_to_each_owner_and_denied_to_others(
             shared_id,
         )
     assert cell_rejected.value.status_code == 403
+
+    # A fresh request cannot reuse the B view after the run that admitted B is gone.
+    shutil.rmtree(run_root / "R_shared_b")
+    run_index.refresh(force=True)
+    stale_request = _request_for(TENANT_B, CELL_B)
+    with pytest.raises(RuntimeHTTPError) as stale_reader:
+        dependencies.enforce_artifact_tenant_access(
+            stale_request,
+            ctx=SimpleNamespace(run_index=run_index, store=store_b),
+            artifact_id=root_b.artifact_id,
+        )
+    assert stale_reader.value.status_code == 403
+    assert stale_reader.value.code == "artifact_tenant_mismatch"
+    with pytest.raises(RuntimeHTTPError) as stale_exact_reader:
+        dependencies.enforce_artifact_tenant_access(
+            _request_for(TENANT_B, CELL_B),
+            ctx=SimpleNamespace(run_index=run_index, store=store_b),
+            artifact_id=root_b.artifact_id,
+            selected_manifest_profile_sha256=root_b.manifest_profile_sha256,
+            profile_source="lineage",
+        )
+    assert stale_exact_reader.value.status_code == 403
+
+
+def test_exact_shared_view_grant_allows_only_the_admitted_reader_scope(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cas_root = tmp_path / "cas"
+    run_root = tmp_path / "runs"
+    run_root.mkdir()
+    owner_store = FileSystemCAS(cas_root, tenant_id=TENANT_A, cell_id=CELL_A)
+    reader_store = FileSystemCAS(cas_root, tenant_id=TENANT_B, cell_id=CELL_A)
+    with tenant_scope(None, tenant_id=TENANT_A, cell_id=CELL_A):
+        registry_ref = _put_json(
+            owner_store, {"registry": "shared-grant"}, kind="core.registry_bundle"
+        )
+        granted_ref = _put_json(
+            owner_store,
+            {"shared": "one exact profile"},
+            kind="test.shared_reader.granted",
+        )
+        ungranted_ref = _put_json(
+            owner_store,
+            {"shared": "one exact profile"},
+            kind="test.shared_reader.ungranted",
+        )
+    assert granted_ref.artifact_id == ungranted_ref.artifact_id
+    _create_owned_run(
+        owner_store,
+        run_root=run_root,
+        registry_ref=registry_ref,
+        root_ref=granted_ref,
+        tenant_id=TENANT_A,
+        cell_id=CELL_A,
+        run_id="R_shared_grant_owner",
+    )
+
+    reader_store._ownership_index.record_blob_reader(
+        granted_ref.artifact_id,
+        tenant_id=TENANT_B,
+        cell_id=CELL_A,
+        writer="test_exact_shared_view_grant",
+    )
+    reader_store._ownership_index.record_view_owner(
+        granted_ref.artifact_id,
+        granted_ref.manifest_profile_sha256,
+        tenant_id=TENANT_B,
+        cell_id=CELL_A,
+        writer="test_exact_shared_view_grant",
+    )
+    run_index = RunIndexService(
+        store=FileSystemCAS(cas_root),
+        core_runs_root=run_root,
+        max_cached_runs=1,
+    )
+    run_index.refresh(force=True)
+    assert run_index.get_artifact_tenants(str(granted_ref.artifact_id)) == frozenset({TENANT_A})
+    unsupported_view_store = SimpleNamespace(
+        has=lambda *_args: pytest.fail("scoped profile authorization must not call store.has")
+    )
+    run_backed_context = SimpleNamespace(run_index=run_index, store=unsupported_view_store)
+    assert dependencies._has_scoped_artifact_view(
+        run_backed_context,
+        granted_ref.artifact_id,
+        tenant_id=TENANT_A,
+        cell_id=CELL_A,
+        manifest_profile_sha256=granted_ref.manifest_profile_sha256,
+    )
+    assert not dependencies._has_scoped_artifact_view(
+        run_backed_context,
+        granted_ref.artifact_id,
+        tenant_id=TENANT_A,
+        cell_id=CELL_A,
+        manifest_profile_sha256=ungranted_ref.manifest_profile_sha256,
+    )
+    context = SimpleNamespace(
+        run_index=run_index, store=reader_store, allow_unscoped_artifacts=False
+    )
+    monkeypatch.setattr(dependencies, "_record_tenant_ownership_denial", lambda *_a, **_k: None)
+
+    request = _request_for(
+        TENANT_B,
+        CELL_A,
+        manifest_profile_sha256=granted_ref.manifest_profile_sha256,
+    )
+    assert (
+        dependencies.enforce_artifact_tenant_access(
+            request,
+            ctx=context,
+            artifact_id=granted_ref.artifact_id,
+            selected_manifest_profile_sha256=granted_ref.manifest_profile_sha256,
+        )
+        == TENANT_B
+    )
+    draft_profile_request = _request_for(
+        TENANT_B,
+        CELL_A,
+        manifest_profile_sha256=ungranted_ref.manifest_profile_sha256,
+    )
+    assert (
+        dependencies.enforce_artifact_tenant_access(
+            draft_profile_request,
+            ctx=context,
+            artifact_id=granted_ref.artifact_id,
+            selected_manifest_profile_sha256=granted_ref.manifest_profile_sha256,
+        )
+        == TENANT_B
+    )
+    with pytest.raises(RuntimeHTTPError) as unindexed_lineage_grant:
+        dependencies.enforce_artifact_tenant_access(
+            draft_profile_request,
+            ctx=context,
+            artifact_id=granted_ref.artifact_id,
+            selected_manifest_profile_sha256=granted_ref.manifest_profile_sha256,
+            profile_source="lineage",
+        )
+    assert unindexed_lineage_grant.value.status_code == 403
+    with pytest.raises(RuntimeHTTPError) as wrong_explicit_source_profile:
+        dependencies.enforce_artifact_tenant_access(
+            request,
+            ctx=context,
+            artifact_id=granted_ref.artifact_id,
+            selected_manifest_profile_sha256=ungranted_ref.manifest_profile_sha256,
+        )
+    assert wrong_explicit_source_profile.value.status_code == 403
+    assert wrong_explicit_source_profile.value.code == "artifact_tenant_mismatch"
+    assert resource_binding._resolve_owned_artifact(
+        context,
+        request.state.access_scope,
+        str(granted_ref.artifact_id),
+        manifest_profile_sha256=granted_ref.manifest_profile_sha256,
+    ) == (str(granted_ref.artifact_id), TENANT_B)
+    assert reader_store.get_bytes(granted_ref) == b'{"shared":"one exact profile"}'
+
+    with pytest.raises(RuntimeHTTPError) as missing_profile:
+        dependencies.enforce_artifact_tenant_access(
+            _request_for(TENANT_B, CELL_A),
+            ctx=context,
+            artifact_id=granted_ref.artifact_id,
+        )
+    assert missing_profile.value.status_code == 403
+
+    store_c = FileSystemCAS(cas_root, tenant_id=TENANT_C, cell_id="cell-shared-c")
+    wrong_cell_store = FileSystemCAS(
+        cas_root,
+        tenant_id=TENANT_B,
+        cell_id="cell-shared-wrong",
+    )
+
+    for denied_profile, denied_tenant, denied_cell, denied_store in (
+        (ungranted_ref.manifest_profile_sha256, TENANT_B, CELL_A, reader_store),
+        (granted_ref.manifest_profile_sha256, TENANT_C, "cell-shared-c", store_c),
+        (granted_ref.manifest_profile_sha256, TENANT_B, "cell-shared-wrong", wrong_cell_store),
+    ):
+        denied_context = SimpleNamespace(
+            run_index=run_index,
+            store=denied_store,
+            allow_unscoped_artifacts=False,
+        )
+        denied_request = _request_for(
+            denied_tenant,
+            denied_cell,
+            manifest_profile_sha256=denied_profile,
+        )
+        with pytest.raises(RuntimeHTTPError) as denied:
+            dependencies.enforce_artifact_tenant_access(
+                denied_request,
+                ctx=denied_context,
+                artifact_id=granted_ref.artifact_id,
+            )
+        assert denied.value.status_code == 403
+        with pytest.raises(RuntimeHTTPError) as denied_binding:
+            resource_binding._resolve_owned_artifact(
+                denied_context,
+                denied_request.state.access_scope,
+                str(granted_ref.artifact_id),
+                manifest_profile_sha256=denied_profile,
+            )
+        assert denied_binding.value.status_code == 403
 
 
 def test_shared_cas_scopes_exact_views_and_default_inventory(tmp_path: Path) -> None:
@@ -377,9 +649,29 @@ def test_http_run_and_artifact_reads_are_bound_to_tenant_and_routed_cell(
         run_id=run_a_cell_b,
         kind="test.http.shared_view.a_cell_b",
     )
-    shared_refs = (root_a_one, root_a_two, root_b_one, root_a_other_cell)
+    with tenant_scope(None, tenant_id=tenant_a, cell_id=cell_a.cell_id):
+        shared_reader_ref = _put_json(
+            store_a,
+            shared_payload,
+            kind="test.http.shared_view.a_exact_reader_grant",
+        )
+    shared_refs = (root_a_one, root_a_two, root_b_one, root_a_other_cell, shared_reader_ref)
     assert len({str(ref.artifact_id) for ref in shared_refs}) == 1
     assert len({ref.manifest_profile_sha256 for ref in shared_refs}) == len(shared_refs)
+    shared_reader_store = FileSystemCAS(cas_root).for_tenant(tenant_b, cell_a.cell_id)
+    shared_reader_store._ownership_index.record_blob_reader(
+        shared_reader_ref.artifact_id,
+        tenant_id=tenant_b,
+        cell_id=cell_a.cell_id,
+        writer="test_http_exact_shared_view_grant",
+    )
+    shared_reader_store._ownership_index.record_view_owner(
+        shared_reader_ref.artifact_id,
+        shared_reader_ref.manifest_profile_sha256,
+        tenant_id=tenant_b,
+        cell_id=cell_a.cell_id,
+        writer="test_http_exact_shared_view_grant",
+    )
 
     token_a = _fixture_bearer("isolated-tenant-a-cell-a")
     token_b = _fixture_bearer("isolated-tenant-b-cell-a")
@@ -487,6 +779,41 @@ def test_http_run_and_artifact_reads_are_bound_to_tenant_and_routed_cell(
         assert profile_b.json()["artifact"]["manifest_profile_sha256"] == (
             root_b_one.manifest_profile_sha256
         )
+        shared_reader_profile = client_a.get(
+            f"/api/v1/artifacts/{shared_reader_ref.artifact_id}",
+            headers=headers_b,
+            params={"manifest_profile_sha256": shared_reader_ref.manifest_profile_sha256},
+        )
+        assert shared_reader_profile.status_code == 200, shared_reader_profile.text
+        assert shared_reader_profile.json()["artifact"]["manifest_profile_sha256"] == (
+            shared_reader_ref.manifest_profile_sha256
+        )
+        unqualified_shared_reader_profile = client_a.get(
+            f"/api/v1/artifacts/{shared_reader_ref.artifact_id}",
+            headers=headers_b,
+        )
+        assert unqualified_shared_reader_profile.status_code == 404, (
+            unqualified_shared_reader_profile.text
+        )
+        assert unqualified_shared_reader_profile.json()["code"] == (
+            "artifact_manifest_profile_not_found"
+        )
+        unqualified_profile_b = client_a.get(
+            f"/api/v1/artifacts/{root_b_one.artifact_id}",
+            headers=headers_b,
+        )
+        assert unqualified_profile_b.status_code == 404, unqualified_profile_b.text
+        assert unqualified_profile_b.json()["code"] == "artifact_manifest_profile_not_found"
+        malformed_profile_selection = client_a.get(
+            f"/api/v1/artifacts/{root_a_one.artifact_id}",
+            headers=headers_a,
+            params=[
+                ("manifest_profile_sha256", root_a_one.manifest_profile_sha256),
+                ("manifest_profile_sha256", root_a_one.manifest_profile_sha256),
+            ],
+        )
+        assert malformed_profile_selection.status_code == 400, malformed_profile_selection.text
+        assert malformed_profile_selection.json()["code"] == "ambiguous_manifest_profile_selector"
         from polisyos.core.canon.canon_json import to_canonical_bytes
 
         raw_a = client_a.get(
@@ -503,6 +830,13 @@ def test_http_run_and_artifact_reads_are_bound_to_tenant_and_routed_cell(
         assert raw_b.status_code == 200, raw_b.text
         assert raw_a.content == to_canonical_bytes(shared_payload)
         assert raw_b.content == to_canonical_bytes(shared_payload)
+        raw_shared_reader = client_a.get(
+            f"/api/v1/artifacts/{shared_reader_ref.artifact_id}/content",
+            headers={**headers_b, "Accept": "application/octet-stream"},
+            params={"manifest_profile_sha256": shared_reader_ref.manifest_profile_sha256},
+        )
+        assert raw_shared_reader.status_code == 200, raw_shared_reader.text
+        assert raw_shared_reader.content == to_canonical_bytes(shared_payload)
         denied_same_cell_bytes = client_a.get(
             f"/api/v1/artifacts/{root_a_one.artifact_id}/content",
             headers={**headers_b, "Accept": "application/octet-stream"},
@@ -520,6 +854,18 @@ def test_http_run_and_artifact_reads_are_bound_to_tenant_and_routed_cell(
         assert denied_same_cell_bytes.json()["code"] == "artifact_manifest_profile_not_found"
         assert denied_other_cell_bytes.status_code == 404
         assert denied_other_cell_bytes.json()["code"] == "artifact_manifest_profile_not_found"
+        denied_other_cell_shared_reader = client_a_cell_b.get(
+            f"/api/v1/artifacts/{shared_reader_ref.artifact_id}/content",
+            headers={
+                "Authorization": f"Bearer {token_a_cell_b}",
+                "Accept": "application/octet-stream",
+            },
+            params={"manifest_profile_sha256": shared_reader_ref.manifest_profile_sha256},
+        )
+        assert denied_other_cell_shared_reader.status_code == 404
+        assert denied_other_cell_shared_reader.json()["code"] == (
+            "artifact_manifest_profile_not_found"
+        )
         denied_same_cell_profile = client_a.get(
             f"/api/v1/artifacts/{root_a_one.artifact_id}",
             headers=headers_b,

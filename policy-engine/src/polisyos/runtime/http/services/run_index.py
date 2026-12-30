@@ -102,6 +102,7 @@ class _RunIndexEntry:
     fingerprint: _RunDirFingerprint
     summary: RunSummary
     artifact_tenants: tuple[tuple[str, str], ...]
+    artifact_refs: tuple[ArtifactRef, ...]
     output_job_producers: tuple[tuple[tuple[str, str, str, str | None], _OutputJobProducer], ...]
     sort_mtime_ns: int
 
@@ -123,6 +124,7 @@ class _RunIndexSnapshot:
     entries_by_id: Mapping[str, _RunIndexEntry]
     ordered_entries: tuple[_RunIndexEntry, ...]
     artifact_tenants: Mapping[str, frozenset[str]]
+    artifact_refs_by_scope: Mapping[tuple[str, str, str | None], tuple[ArtifactRef, ...]]
     output_job_producers: Mapping[tuple[str, str, str, str | None], frozenset[_OutputJobProducer]]
     decoded_cache: OrderedDict[str, _CachedIndexedRun]
     decoded_cache_lock: Any
@@ -273,6 +275,7 @@ class RunIndexService:
             entries_by_id=MappingProxyType({}),
             ordered_entries=(),
             artifact_tenants=MappingProxyType({}),
+            artifact_refs_by_scope=MappingProxyType({}),
             output_job_producers=MappingProxyType({}),
             decoded_cache=OrderedDict(),
             decoded_cache_lock=threading.RLock(),
@@ -617,6 +620,28 @@ class RunIndexService:
         )
         return tenant_ids
 
+    def get_owned_artifact_refs(
+        self,
+        artifact_id: ArtifactID | str,
+        *,
+        tenant_id: str,
+        cell_id: str | None,
+    ) -> tuple[ArtifactRef, ...]:
+        """Return exact artifact views referenced by runs in one tenant/cell scope.
+
+        Artifact IDs can name several manifest profiles over the same blob. This
+        lookup preserves the typed profile recorded by each run instead of
+        treating the profileless artifact ID as one globally selected view.
+        """
+        selected_id = ArtifactID.model_validate(artifact_id)
+        self.refresh()
+        refs = self._snapshot.artifact_refs_by_scope.get((str(selected_id), tenant_id, cell_id), ())
+        self._record_cache_event(
+            operation="lookup_owned_artifact_refs",
+            outcome="hit" if refs else "miss",
+        )
+        return refs
+
     def get_artifact_tenant(self, artifact_id: str) -> str | None:
         """Return the sole indexed tenant, or `None` when ownership is absent/ambiguous."""
         tenant_ids = self.get_artifact_tenants(artifact_id)
@@ -722,6 +747,9 @@ class RunIndexService:
         entries_by_path: dict[Path, _RunIndexEntry] = {}
         entries_by_id: dict[str, _RunIndexEntry] = {}
         artifact_tenants: dict[str, set[str]] = {}
+        artifact_refs_by_scope: dict[
+            tuple[str, str, str | None], dict[tuple[str, str, str, str | None], ArtifactRef]
+        ] = {}
         output_job_producers: dict[tuple[str, str, str, str | None], set[_OutputJobProducer]] = {}
         decoded_cache = previous_decoded_cache
 
@@ -766,6 +794,13 @@ class RunIndexService:
                 entries_by_id[entry.run_id] = entry
                 for artifact_id, tenant_id in entry.artifact_tenants:
                     artifact_tenants.setdefault(artifact_id, set()).add(tenant_id)
+                tenant_id = entry.summary.tenant_id
+                if tenant_id:
+                    for ref in entry.artifact_refs:
+                        refs_for_scope = artifact_refs_by_scope.setdefault(
+                            (str(ref.artifact_id), tenant_id, entry.summary.cell_id), {}
+                        )
+                        refs_for_scope[artifact_ref_identity_key(ref)] = ref
                 for ref_identity, producer in entry.output_job_producers:
                     output_job_producers.setdefault(ref_identity, set()).add(producer)
 
@@ -791,6 +826,9 @@ class RunIndexService:
                     artifact_id: frozenset(tenant_ids)
                     for artifact_id, tenant_ids in artifact_tenants.items()
                 }
+            ),
+            artifact_refs_by_scope=MappingProxyType(
+                {scope: tuple(refs.values()) for scope, refs in artifact_refs_by_scope.items()}
             ),
             output_job_producers=MappingProxyType(
                 {
@@ -1268,7 +1306,8 @@ def _entry_from_record(
     fingerprint: _RunDirFingerprint,
 ) -> _RunIndexEntry:
     artifact_tenants: dict[str, str] = {}
-    _register_artifact_tenants(artifact_tenants, record)
+    artifact_refs = _run_artifact_refs(record)
+    _register_artifact_tenants(artifact_tenants, record, artifact_refs=artifact_refs)
     output_job_producers: tuple[
         tuple[tuple[str, str, str, str | None], _OutputJobProducer], ...
     ] = ()
@@ -1290,6 +1329,7 @@ def _entry_from_record(
         fingerprint=fingerprint,
         summary=record.summary.model_copy(deep=True),
         artifact_tenants=tuple(artifact_tenants.items()),
+        artifact_refs=artifact_refs,
         output_job_producers=output_job_producers,
         sort_mtime_ns=record.sort_mtime_ns,
     )
@@ -1298,11 +1338,19 @@ def _entry_from_record(
 def _register_artifact_tenants(
     mapping: dict[str, str],
     record: IndexedRunRecord,
+    *,
+    artifact_refs: tuple[ArtifactRef, ...],
 ) -> None:
     tenant_id = record.details.tenant_id
     if not tenant_id:
         return
 
+    for ref in artifact_refs:
+        mapping.setdefault(str(ref.artifact_id), tenant_id)
+
+
+def _run_artifact_refs(record: IndexedRunRecord) -> tuple[ArtifactRef, ...]:
+    """Return the unique typed artifact views recorded by one run."""
     refs: list[ArtifactRef] = list(record.details.root_artifacts)
     if record.details.manifest_ref is not None:
         refs.append(record.details.manifest_ref)
@@ -1317,5 +1365,5 @@ def _register_artifact_tenants(
     if record.decision_packet_ref is not None:
         refs.append(record.decision_packet_ref)
 
-    for ref in refs:
-        mapping.setdefault(str(ref.artifact_id), tenant_id)
+    unique_refs = {artifact_ref_identity_key(ref): ref for ref in refs}
+    return tuple(unique_refs.values())

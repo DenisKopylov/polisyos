@@ -45,6 +45,8 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from fastapi import APIRouter, Depends, Query, Request, Response
+
+    from polisyos.core.artifacts import ArtifactRef
 else:
     try:  # pragma: no cover - optional runtime dependency
         from fastapi import APIRouter, Depends, Query, Request, Response
@@ -191,10 +193,22 @@ if router is not None:
             snapshot_id=snapshot_id,
             scenario_id=scenario_id,
         )
+        refs_for_scope = selected_artifact_refs or tuple(None for _ in authorized_lineage_ids)
         tenant_ids = [
             tenant_id
-            for lineage_id in authorized_lineage_ids
-            if (tenant_id := _enforce_lineage_scope(lineage_id, request=request, ctx=ctx))
+            for lineage_id, selected_ref in zip(
+                authorized_lineage_ids,
+                refs_for_scope,
+                strict=True,
+            )
+            if (
+                tenant_id := _enforce_lineage_scope(
+                    lineage_id,
+                    request=request,
+                    ctx=ctx,
+                    selected_artifact_ref=selected_ref,
+                )
+            )
         ]
         set_authz_resource(
             request,
@@ -637,8 +651,21 @@ def _enforce_lineage_scope(
     *,
     request: Request,
     ctx: RuntimeApiContext,
+    selected_artifact_ref: ArtifactRef | None = None,
 ) -> str | None:
     artifact_id = _parse_artifact_lineage_id(lineage_id)
+    if selected_artifact_ref is not None:
+        if artifact_id != selected_artifact_ref.artifact_id:
+            raise forbidden(
+                "The selected artifact profile does not match its lineage selector",
+                code="authorization_binding_profile_lineage_mismatch",
+            )
+        return enforce_artifact_tenant_access(
+            request,
+            ctx=ctx,
+            artifact_id=selected_artifact_ref.artifact_id,
+            selected_manifest_profile_sha256=selected_artifact_ref.manifest_profile_sha256,
+        )
     if artifact_id is None:
         return getattr(request.state, "tenant_id", None)
     return enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=artifact_id)

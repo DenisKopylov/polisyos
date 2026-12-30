@@ -911,51 +911,57 @@ def test_saved_decision_card_preview_preserves_the_exact_owner_label(runtime_api
     assert len({body["artifact"]["artifact_id"] for body in responses.values()}) == len(labels)
 
 
-@pytest.mark.parametrize("method", [CausalMethod.DIFFERENCE_IN_DIFFERENCES, CausalMethod.AIPW])
 def test_decision_packet_causal_content_rechecks_linked_report_before_cache(
-    runtime_api_env, monkeypatch: pytest.MonkeyPatch, method: CausalMethod
+    runtime_api_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from polisyos.foundry.methods.causal import AIPWEstimator
+
+    did_report = CausalEffectReport(
+        method=CausalMethod.DIFFERENCE_IN_DIFFERENCES,
+        status=EstimationStatus.INPUT_INVALID,
+        status_reason="no control group",
+        estimand="ATT",
+        confidence_level=None,
+        inference_method="none",
+        sample_size=16,
+        n_treated=4,
+        n_control=0,
+        pre_periods=2,
+        post_periods=2,
+    )
+    treatment = [0.0, 1.0] * 60 + [1.0] * 12
+    group = [0.0] * 120 + [1.0] * 12
+    aipw_report = AIPWEstimator.pure_step(
+        {
+            "X": [[value] for value in group],
+            "treatment": treatment,
+            "outcome": [g + t for g, t in zip(group, treatment, strict=True)],
+        },
+        {
+            "support_strata_columns": [0],
+            "n_repeats": 1,
+            "crossfit_folds": 3,
+            "parallel_folds": False,
+            "propensity_backend": "logistic",
+            "outcome_backend": "compat_linear",
+            "calibration_mode": "none",
+            "ci_mode": "wald",
+        },
+    )["report"]
+    assert aipw_report.status is EstimationStatus.ASSUMPTION_FAILED
+    assert "missing_observed_treatment_contrast" in aipw_report.status_reason
+
+    for report in (did_report, aipw_report):
+        with monkeypatch.context() as revoke_scope:
+            _assert_linked_causal_report_rechecks_access(runtime_api_env, revoke_scope, report)
+
+
+def _assert_linked_causal_report_rechecks_access(
+    runtime_api_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch, report: CausalEffectReport
 ) -> None:
     ctx = runtime_api_env["app"].state.runtime_api_ctx
     client = runtime_api_env["client"]
     tenant, cell = runtime_api_env["tenant_a"], runtime_api_env["cell_a"]
-    if method is CausalMethod.AIPW:
-        from polisyos.foundry.methods.causal import AIPWEstimator
-
-        treatment = [0.0, 1.0] * 60 + [1.0] * 12
-        group = [0.0] * 120 + [1.0] * 12
-        report = AIPWEstimator.pure_step(
-            {
-                "X": [[value] for value in group],
-                "treatment": treatment,
-                "outcome": [g + t for g, t in zip(group, treatment, strict=True)],
-            },
-            {
-                "support_strata_columns": [0],
-                "n_repeats": 1,
-                "crossfit_folds": 3,
-                "parallel_folds": False,
-                "propensity_backend": "logistic",
-                "outcome_backend": "compat_linear",
-                "calibration_mode": "none",
-                "ci_mode": "wald",
-            },
-        )["report"]
-        assert report.status is EstimationStatus.ASSUMPTION_FAILED
-        assert "missing_observed_treatment_contrast" in report.status_reason
-    else:
-        report = CausalEffectReport(
-            method=method,
-            status=EstimationStatus.INPUT_INVALID,
-            status_reason="no control group",
-            estimand="ATT",
-            confidence_level=None,
-            inference_method="none",
-            sample_size=16,
-            n_treated=4,
-            n_control=0,
-            pre_periods=2,
-            post_periods=2,
-        )
     with tenant_scope(None, tenant_id=tenant, cell_id=cell):
         ref = persist_causal_effect_report(
             ensure_ir_artifact_store(ctx.store), report, return_selected_profile=True
@@ -981,7 +987,7 @@ def test_decision_packet_causal_content_rechecks_linked_report_before_cache(
                     "diagnostics": [],
                 },
             },
-            boundary_id=f"night-n11-{name}",
+            boundary_id=f"night-n11-{report.method.value}-{name}",
             kind="scientist.decision_packet",
             schema_name="scientist.decision_packet",
             producer=ProducerInfo(component="test.night_n11", version="1"),
@@ -1012,8 +1018,19 @@ def test_decision_packet_causal_content_rechecks_linked_report_before_cache(
     assert first.headers["cache-control"] == "no-store"
     actual = first.json()["artifact"]["decision_packet_preview"]
     assert actual["causal_projection_status"] == "reconciled"
+    assert actual["causal"]["status"] == report.status.value
     assert actual["causal"]["point_estimate"] is None
+    assert actual["causal"]["confidence_interval"] is None
     assert actual["causal"]["status_reason"] == report.status_reason
+    assert report_ref.manifest_profile_sha256 != selected.manifest_profile_sha256
+    wrong_profile = _runtime_api_request(
+        runtime_api_env,
+        client.get,
+        f"/api/v1/artifacts/{report_id}/content",
+        params={"manifest_profile_sha256": selected.manifest_profile_sha256},
+    )
+    assert wrong_profile.status_code == 404, wrong_profile.text
+    assert wrong_profile.json()["code"] == "artifact_manifest_profile_not_found"
 
     mutated = _runtime_api_request(runtime_api_env, client.get, url(changed))
     assert mutated.status_code == 200, mutated.text
@@ -1022,14 +1039,20 @@ def test_decision_packet_causal_content_rechecks_linked_report_before_cache(
     assert visible["decision_packet_preview"]["causal"] is None
     assert visible["decision_packet_preview"]["causal_projection_status"] == "not_established"
 
-    get_artifact_tenants = ctx.run_index.get_artifact_tenants
+    get_owned_artifact_refs = ctx.run_index.get_owned_artifact_refs
 
-    def omit_report_access(artifact_id: str) -> frozenset[str]:
-        if artifact_id == report_id:
-            return frozenset({runtime_api_env["tenant_b"]})
-        return get_artifact_tenants(artifact_id)
+    def omit_report_access(
+        artifact_id: ArtifactID | str, *, tenant_id: str, cell_id: str | None
+    ) -> tuple[ArtifactRef, ...]:
+        return tuple(
+            candidate
+            for candidate in get_owned_artifact_refs(
+                artifact_id, tenant_id=tenant_id, cell_id=cell_id
+            )
+            if candidate != report_ref
+        )
 
-    monkeypatch.setattr(ctx.run_index, "get_artifact_tenants", omit_report_access)
+    monkeypatch.setattr(ctx.run_index, "get_owned_artifact_refs", omit_report_access)
     stale = _runtime_api_request(
         runtime_api_env,
         client.get,

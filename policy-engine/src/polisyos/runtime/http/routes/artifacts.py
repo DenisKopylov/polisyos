@@ -575,7 +575,12 @@ if router is not None:
             manifest_profile_sha256,
         )
         parsed_id = _parse_artifact_id(artifact_id)
-        tenant_id = enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=parsed_id)
+        tenant_id = enforce_artifact_tenant_access(
+            request,
+            ctx=ctx,
+            artifact_id=parsed_id,
+            selected_manifest_profile_sha256=manifest_profile_sha256,
+        )
         set_authz_resource(
             request,
             tenant_id=tenant_id or getattr(request.state, "tenant_id", None),
@@ -700,7 +705,12 @@ if router is not None:
             manifest_profile_sha256,
         )
         parsed_id = _parse_artifact_id(artifact_id)
-        tenant_id = enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=parsed_id)
+        tenant_id = enforce_artifact_tenant_access(
+            request,
+            ctx=ctx,
+            artifact_id=parsed_id,
+            selected_manifest_profile_sha256=manifest_profile_sha256,
+        )
         set_authz_resource(
             request,
             tenant_id=tenant_id or getattr(request.state, "tenant_id", None),
@@ -837,7 +847,12 @@ if router is not None:
             request, technical_inspection_evidence_id, technical_inspection_evidence_profile_sha256
         )
         parsed_id = _parse_artifact_id(artifact_id)
-        tenant_id = enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=parsed_id)
+        tenant_id = enforce_artifact_tenant_access(
+            request,
+            ctx=ctx,
+            artifact_id=parsed_id,
+            selected_manifest_profile_sha256=manifest_profile_sha256,
+        )
         temporary_read = prepare_temporary_artifact_read(
             request, artifact_id=parsed_id, manifest_profile_sha256=manifest_profile_sha256
         )
@@ -1074,21 +1089,31 @@ if router is not None:
                 )
                 histogram_candidate_admission = histogram.measurement_status == "measured"
 
-            def can_read_causal_report(source_id: ArtifactID) -> bool:
+            def can_read_causal_report(source: InputRef) -> bool:
                 try:
-                    enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=source_id)
+                    tenant = enforce_artifact_tenant_access(
+                        request,
+                        ctx=ctx,
+                        artifact_id=source.artifact_id,
+                        selected_manifest_profile_sha256=source.manifest_profile_sha256,
+                        profile_source="lineage",
+                    )
                 except RuntimeHTTPError as exc:
-                    if exc.status_code != 403:
+                    if exc.status_code not in {403, 404}:
                         raise
                     return False
-                return True
+                return tenant is not None
 
             def can_read_benchmark_accounting_source(source_ref: ArtifactRef) -> bool:
                 if source_ref.manifest_profile_sha256 is None:
                     return False
                 try:
                     enforce_artifact_tenant_access(
-                        request, ctx=ctx, artifact_id=source_ref.artifact_id
+                        request,
+                        ctx=ctx,
+                        artifact_id=source_ref.artifact_id,
+                        selected_manifest_profile_sha256=source_ref.manifest_profile_sha256,
+                        profile_source="lineage",
                     )
                     source_read = _resolve_selected_artifact_manifest(
                         ctx.store,
@@ -1162,7 +1187,28 @@ if router is not None:
 
                 def can_read_packet(packet_id: str) -> bool:
                     try:
-                        return can_read_causal_report(ArtifactID.model_validate(packet_id))
+                        packet_ref = decision.validity.read_registered_packet_ref(packet_id)
+                        if (
+                            type(packet_ref) is not ArtifactRef
+                            or str(packet_ref.artifact_id) != packet_id
+                        ):
+                            return False
+                        return (
+                            enforce_artifact_tenant_access(
+                                request,
+                                ctx=ctx,
+                                artifact_id=packet_ref.artifact_id,
+                                selected_manifest_profile_sha256=(
+                                    packet_ref.manifest_profile_sha256
+                                ),
+                                profile_source="lineage",
+                            )
+                            is not None
+                        )
+                    except RuntimeHTTPError as exc:
+                        if exc.status_code not in {403, 404}:
+                            raise
+                        return False
                     except (TypeError, ValueError):
                         return False
 
@@ -1494,7 +1540,12 @@ if router is not None:
             manifest_profile_sha256,
         )
         parsed_id = _parse_artifact_id(artifact_id)
-        tenant_id = enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=parsed_id)
+        tenant_id = enforce_artifact_tenant_access(
+            request,
+            ctx=ctx,
+            artifact_id=parsed_id,
+            selected_manifest_profile_sha256=manifest_profile_sha256,
+        )
         set_authz_resource(
             request,
             tenant_id=tenant_id or getattr(request.state, "tenant_id", None),
@@ -1639,7 +1690,12 @@ if router is not None:
             request, technical_inspection_evidence_id, technical_inspection_evidence_profile_sha256
         )
         parsed_id = _parse_artifact_id(artifact_id)
-        tenant_id = enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=parsed_id)
+        tenant_id = enforce_artifact_tenant_access(
+            request,
+            ctx=ctx,
+            artifact_id=parsed_id,
+            selected_manifest_profile_sha256=manifest_profile_sha256,
+        )
         set_authz_resource(
             request,
             tenant_id=tenant_id or getattr(request.state, "tenant_id", None),
@@ -1800,7 +1856,12 @@ if router is not None:
         ctx: RuntimeApiContext = Depends(get_runtime_api_context),
     ) -> BureaucraticRenderResponse:
         parsed_id = _parse_artifact_id(packet_id)
-        tenant_id = enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=parsed_id)
+        tenant_id = enforce_artifact_tenant_access(
+            request,
+            ctx=ctx,
+            artifact_id=parsed_id,
+            selected_manifest_profile_sha256=body.manifest_profile_sha256,
+        )
         set_authz_resource(
             request,
             tenant_id=tenant_id or getattr(request.state, "tenant_id", None),
@@ -1959,7 +2020,12 @@ if router is not None:
         ctx: RuntimeApiContext = Depends(get_runtime_api_context),
     ) -> BureaucraticDraftVersionResponse:
         parsed_id = _parse_artifact_id(packet_id)
-        tenant_id = enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=parsed_id)
+        tenant_id = enforce_artifact_tenant_access(
+            request,
+            ctx=ctx,
+            artifact_id=parsed_id,
+            selected_manifest_profile_sha256=body.manifest_profile_sha256,
+        )
         scope, actor_role = _bureaucratic_draft_actor(request)
         set_authz_resource(
             request,
@@ -2070,14 +2136,7 @@ if router is not None:
     ) -> BureaucraticDraftVersionResponse:
         parsed_packet_id = _parse_artifact_id(packet_id)
         parsed_draft_id = _parse_artifact_id(draft_id)
-        tenant_id = enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=parsed_packet_id)
         scope, _actor_role = _bureaucratic_draft_actor(request)
-        set_authz_resource(
-            request,
-            tenant_id=tenant_id or scope.tenant_id,
-            kind="runtime.artifact_bureaucratic_draft",
-            artifact_id=str(parsed_draft_id),
-        )
         try:
             draft_read = _resolve_selected_artifact_manifest(
                 ctx.store,
@@ -2096,6 +2155,18 @@ if router is not None:
                 draft = ctx.bureaucratic_rendering.read_draft(draft_ref)
             if draft.source_ref.artifact_id != parsed_packet_id:
                 raise not_found("The selected draft was not found", code="artifact_not_found")
+            tenant_id = enforce_artifact_tenant_access(
+                request,
+                ctx=ctx,
+                artifact_id=parsed_packet_id,
+                selected_manifest_profile_sha256=draft.source_ref.manifest_profile_sha256,
+            )
+            set_authz_resource(
+                request,
+                tenant_id=tenant_id or scope.tenant_id,
+                kind="runtime.artifact_bureaucratic_draft",
+                artifact_id=str(parsed_draft_id),
+            )
             result = _draft_version_response(
                 request=request,
                 ctx=ctx,
@@ -2147,14 +2218,7 @@ if router is not None:
     ) -> BureaucraticDraftExportResponse:
         parsed_packet_id = _parse_artifact_id(packet_id)
         parsed_draft_id = _parse_artifact_id(draft_id)
-        tenant_id = enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=parsed_packet_id)
         scope, _actor_role = _bureaucratic_draft_actor(request)
-        set_authz_resource(
-            request,
-            tenant_id=tenant_id or scope.tenant_id,
-            kind="runtime.artifact_bureaucratic_draft",
-            artifact_id=str(parsed_draft_id),
-        )
         try:
             draft_read = _resolve_selected_artifact_manifest(
                 ctx.store,
@@ -2173,6 +2237,18 @@ if router is not None:
                 draft = ctx.bureaucratic_rendering.read_draft(draft_ref)
             if draft.source_ref.artifact_id != parsed_packet_id:
                 raise not_found("The selected draft was not found", code="artifact_not_found")
+            tenant_id = enforce_artifact_tenant_access(
+                request,
+                ctx=ctx,
+                artifact_id=parsed_packet_id,
+                selected_manifest_profile_sha256=draft.source_ref.manifest_profile_sha256,
+            )
+            set_authz_resource(
+                request,
+                tenant_id=tenant_id or scope.tenant_id,
+                kind="runtime.artifact_bureaucratic_draft",
+                artifact_id=str(parsed_draft_id),
+            )
             prepare_source_delivery(request, draft.source_ref, recheck_recipient=True)
             _require_draft_source(_draft_source_issue(ctx, draft.source_ref, scope))
             with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
@@ -2326,7 +2402,12 @@ if router is not None:
             manifest_profile_sha256,
         )
         parsed_id = _parse_artifact_id(packet_id)
-        tenant_id = enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=parsed_id)
+        tenant_id = enforce_artifact_tenant_access(
+            request,
+            ctx=ctx,
+            artifact_id=parsed_id,
+            selected_manifest_profile_sha256=manifest_profile_sha256,
+        )
         set_authz_resource(
             request,
             tenant_id=tenant_id or getattr(request.state, "tenant_id", None),
@@ -2490,7 +2571,12 @@ if router is not None:
             manifest_profile_sha256,
         )
         parsed_id = _parse_artifact_id(artifact_id)
-        tenant_id = enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=parsed_id)
+        tenant_id = enforce_artifact_tenant_access(
+            request,
+            ctx=ctx,
+            artifact_id=parsed_id,
+            selected_manifest_profile_sha256=manifest_profile_sha256,
+        )
         temporary_read = prepare_temporary_artifact_read(
             request, artifact_id=parsed_id, manifest_profile_sha256=manifest_profile_sha256
         )
@@ -2997,7 +3083,13 @@ def _selected_segment_export(
             "The selected decision segment owner is unavailable",
             code="decision_grade_segment_binding_unavailable",
         )
-    enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=selected.packet_ref.artifact_id)
+    enforce_artifact_tenant_access(
+        request,
+        ctx=ctx,
+        artifact_id=selected.packet_ref.artifact_id,
+        selected_manifest_profile_sha256=selected.packet_ref.manifest_profile_sha256,
+        profile_source="lineage",
+    )
     try:
         recipient = policy_bundle_audience(require_access_scope(request))
     except PolicyBundleViewRefusedError as exc:
@@ -3101,7 +3193,13 @@ def _decision_grade_delivery_context(
             "The selected decision audience is not admitted for this recipient",
             code="decision_grade_audience_forbidden",
         )
-    enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=packet_ref.artifact_id)
+    enforce_artifact_tenant_access(
+        request,
+        ctx=ctx,
+        artifact_id=packet_ref.artifact_id,
+        selected_manifest_profile_sha256=packet_ref.manifest_profile_sha256,
+        profile_source="lineage",
+    )
     return _DecisionGradeDeliveryContext(
         export=export,
         owner=container.claim_ledger_owner,

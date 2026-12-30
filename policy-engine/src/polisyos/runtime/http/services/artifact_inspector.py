@@ -77,7 +77,7 @@ from polisyos.runtime.quality.authority import (
 from polisyos.runtime.quality.technical_inspection_evidence import TECHNICAL_INSPECTION_PURPOSE
 
 if TYPE_CHECKING:
-    from polisyos.core.artifacts import ArtifactManifest, CoreJsonArtifactBoundedRead
+    from polisyos.core.artifacts import ArtifactManifest, CoreJsonArtifactBoundedRead, InputRef
     from polisyos.core.artifacts.ids import ArtifactID
     from polisyos.core.artifacts.protocol import ArtifactStore
     from polisyos.core.contracts import DistributionalHistogramPreview
@@ -860,14 +860,10 @@ def _selected_causal_input_manifest(
     store: ArtifactStore,
     manifest: ArtifactManifest,
     role: str,
-    can_read_source: Callable[[ArtifactID], bool],
+    can_read_source: Callable[[InputRef], bool],
 ) -> CoreJsonManifestBoundedRead:
     edges = [edge for edge in manifest.inputs if edge.role == role]
-    if (
-        len(edges) != 1
-        or edges[0].manifest_profile_sha256 is None
-        or not can_read_source(edges[0].artifact_id)
-    ):
+    if len(edges) != 1 or edges[0].manifest_profile_sha256 is None or not can_read_source(edges[0]):
         raise ValueError("selected_causal_input_unavailable")
     return read_core_input_manifest_profile_bounded(
         store, edges[0], max_manifest_bytes=INSPECTOR_MANIFEST_MAX_BYTES
@@ -878,7 +874,7 @@ def _read_selected_causal_input(
     store: ArtifactStore,
     manifest: ArtifactManifest,
     role: str,
-    can_read_source: Callable[[ArtifactID], bool],
+    can_read_source: Callable[[InputRef], bool],
 ) -> tuple[CoreJsonManifestBoundedRead, dict[str, Any]]:
     selected = _selected_causal_input_manifest(store, manifest, role, can_read_source)
     read = _read_inspector_semantic_json(
@@ -898,7 +894,7 @@ def _selected_causal_outcome_representation(
     source: CoreJsonManifestBoundedRead,
     source_payload: dict[str, Any],
     report: CausalEffectReport,
-    can_read_source: Callable[[ArtifactID], bool],
+    can_read_source: Callable[[InputRef], bool],
 ) -> dict[str, Any] | None:
     """Read the declared outcome measurement attached to the actual method input."""
     from polisyos.ir.observation import (
@@ -982,7 +978,7 @@ def _selected_did_report_basis(
     store: ArtifactStore,
     selected_report: CoreJsonManifestBoundedRead,
     report: CausalEffectReport,
-    can_read_source: Callable[[ArtifactID], bool],
+    can_read_source: Callable[[InputRef], bool],
 ) -> dict[str, Any]:
     """Verify the persisted candidates' identity without rerunning the method."""
     from polisyos.ir.analytics import CausalEffectReport
@@ -1032,7 +1028,7 @@ def _decision_packet_causal_projection(
     manifest: ArtifactManifest,
     payload: object,
     *,
-    can_read_source: Callable[[ArtifactID], bool] | None,
+    can_read_source: Callable[[InputRef], bool] | None,
     require_selected_method_result: bool = False,
 ) -> tuple[DecisionPacketCausalProjectionStatus, dict[str, Any] | None]:
     """Reconcile report fields selected by the packet.
@@ -1056,7 +1052,7 @@ def _decision_packet_causal_projection(
         "causal_report_ref" in artifacts and artifacts["causal_report_ref"] != str(edge.artifact_id)
     ):
         return "not_established", None
-    if can_read_source is None or not can_read_source(edge.artifact_id):
+    if can_read_source is None or not can_read_source(edge):
         return "not_established", None
 
     from polisyos.ir import CausalEffectReportRef, load_causal_effect_report
@@ -1070,6 +1066,11 @@ def _decision_packet_causal_projection(
             default = read_core_manifest_profile_bounded(
                 store, edge.artifact_id, max_manifest_bytes=INSPECTOR_MANIFEST_MAX_BYTES
             )
+            selected_edge = edge.model_copy(
+                update={"manifest_profile_sha256": default.effective_ref.manifest_profile_sha256}
+            )
+            if not can_read_source(selected_edge):
+                return "not_established", None
             source = read_core_manifest_profile_bounded(
                 store, default.effective_ref, max_manifest_bytes=INSPECTOR_MANIFEST_MAX_BYTES
             )
@@ -1102,9 +1103,16 @@ def _decision_packet_causal_projection(
     ):
         return "not_established", None
 
-    reported = report.model_dump(mode="json", include=_CAUSAL_REPORT_PREVIEW_FIELDS)
-    offered = {key: causal.get(key) for key in reported}
-    if json.dumps(offered, sort_keys=True) != json.dumps(reported, sort_keys=True):
+    saved = report.model_dump(mode="json", include=_CAUSAL_REPORT_PREVIEW_FIELDS)
+    interval = report.reported_confidence_interval
+    reported = {**saved, "confidence_interval": list(interval) if interval is not None else None}
+    offered = {key: causal.get(key) for key in saved}
+    # Older packets copied the source bounds verbatim. Reconcile that form
+    # against the selected report, then serve only the qualified projection.
+    offered_json = json.dumps(offered, sort_keys=True)
+    if offered_json != json.dumps(reported, sort_keys=True) and offered_json != json.dumps(
+        saved, sort_keys=True
+    ):
         return "not_established", None
     status: DecisionPacketCausalProjectionStatus = (
         "reconciled" if edge.manifest_profile_sha256 is not None else "legacy_default"
@@ -1349,7 +1357,7 @@ class ArtifactInspectorService:
         distributional_histogram_projection: DistributionalHistogramPreview | None = None,
         allow_candidate_distributional_histogram_surface: bool = False,
         technical_inspection_evidence_ref: ArtifactRef | None = None,
-        can_read_causal_report: Callable[[ArtifactID], bool] | None = None,
+        can_read_causal_report: Callable[[InputRef], bool] | None = None,
         candidate_causal_preview: bool = False,
         can_read_benchmark_accounting_source: Callable[[ArtifactRef], bool] | None = None,
     ) -> ArtifactContentPreview:
@@ -1375,8 +1383,8 @@ class ArtifactInspectorService:
                 surface signal. Defaults off.
             technical_inspection_evidence_ref: Exact selected evidence for the fixed
                 technical-inspection purpose, reverified at this read.
-            can_read_causal_report: Caller-supplied access check before opening
-                any linked causal source selected by the packet.
+            can_read_causal_report: Caller-supplied access check for each linked
+                causal source, including the exact profile selected by its edge.
             candidate_causal_preview: Read only the reconciled causal result of a
                 selected candidate packet. Raw content and other sections are withheld.
             can_read_benchmark_accounting_source: Tenant check for each exact source

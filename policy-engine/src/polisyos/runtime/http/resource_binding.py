@@ -33,7 +33,12 @@ from polisyos.runtime.http.container import (
     resolve_runtime_api_context,
     resolve_runtime_security,
 )
-from polisyos.runtime.http.dependencies import RuntimeAccessScope as AccessScope
+from polisyos.runtime.http.dependencies import (
+    RuntimeAccessScope as AccessScope,
+)
+from polisyos.runtime.http.dependencies import (
+    _has_scoped_artifact_view,
+)
 from polisyos.runtime.http.errors import (
     bad_request,
     conflict,
@@ -1323,10 +1328,58 @@ def _bind_owned_existing_path(
                 body=body,
             )
         else:
-            resource_id, tenant_id = _resolve_owned_artifact(ctx, scope, value)
+            selected_profile = None
+            if spec.resource_kind == "runtime.artifact.bureaucratic_render":
+                body_profile = body.get("manifest_profile_sha256")
+                if isinstance(body_profile, str) and _is_manifest_profile_sha256(body_profile):
+                    selected_profile = body_profile
+            elif spec.resource_kind == "runtime.artifact.policy_view":
+                profile_values = request.query_params.getlist("manifest_profile_sha256")
+                if profile_values:
+                    candidate_profile = _query_identifier(request, "manifest_profile_sha256")
+                    if _is_manifest_profile_sha256(candidate_profile):
+                        selected_profile = candidate_profile
+            resource_id, tenant_id = _resolve_owned_artifact(
+                ctx,
+                scope,
+                value,
+                manifest_profile_sha256=selected_profile,
+            )
             selector_name = "artifact_id"
     elif resolver_kind is _ResolverKind.RUN:
-        if spec.resource_kind == "runtime.run.model_input_use_result":
+        if spec.resource_kind == "runtime.run.normative_evidence":
+            control_run_id = _required_string(value, field_name="run_id")
+            control_job_id = _required_string(body.get("job_id"), field_name="job_id")
+            resource_id, tenant_id, owned_run_binding = _resolve_owned_run_for_binding(
+                request,
+                ctx,
+                scope,
+                control_run_id,
+                control_job_id=control_job_id,
+            )
+            if owned_run_binding is not None:
+                if (
+                    owned_run_binding.control_run_id != control_run_id
+                    or owned_run_binding.control_job_id != control_job_id
+                    or owned_run_binding.tenant_id != scope.tenant_id
+                    or owned_run_binding.cell_id != scope.cell_id
+                    or tenant_id != scope.tenant_id
+                ):
+                    raise forbidden(
+                        "Normative evidence does not match its completed Control-run owner",
+                        code="authorization_binding_run_unresolved",
+                    )
+                owned_path_selectors = (
+                    ("control_job_id", _canonical_json(owned_run_binding.control_job_id)),
+                    ("core_run_id", _canonical_json(owned_run_binding.core_run_id)),
+                    ("cell_id", _canonical_json(owned_run_binding.cell_id)),
+                    (
+                        "core_manifest_ref",
+                        _canonical_json(owned_run_binding.core_manifest_ref),
+                    ),
+                )
+            selector_name = "run_id"
+        elif spec.resource_kind == "runtime.run.model_input_use_result":
             selection_run_id = _required_string(value, field_name="run_id")
             if not scope.cell_id:
                 raise forbidden(
@@ -1862,10 +1915,23 @@ def _bind_resolved_selector_batch(
             code="authorization_binding_batch_unsupported",
         )
     ctx = _require_runtime_context(request)
-    resolved = [_resolve_lineage_selector(ctx, scope, lineage_id) for lineage_id in values]
     selected_refs = _artifact_ref_batch(
         body, field_name="selected_artifact_refs", expected_count=len(values)
     )
+    if selected_refs is not None and len(selected_refs) != len(values):
+        raise bad_request(
+            "selected_artifact_refs must align with lineage_ids",
+            code="authorization_binding_profile_list_mismatch",
+        )
+    resolved = [
+        _resolve_lineage_selector(
+            ctx,
+            scope,
+            lineage_id,
+            selected_artifact_ref=(selected_refs[index] if selected_refs is not None else None),
+        )
+        for index, lineage_id in enumerate(values)
+    ]
     raw_run_id = body.get("run_id")
     if raw_run_id is not None and not isinstance(raw_run_id, str):
         raise bad_request(
@@ -1895,15 +1961,14 @@ def _bind_resolved_selector_batch(
                     "The run decision packet has no admissible selected profile",
                     code=exc.code,
                 ) from exc
-    if selected_refs is not None and len(selected_refs) != len(resolved):
-        raise bad_request(
-            "selected_artifact_refs must align with lineage_ids",
-            code="authorization_binding_profile_list_mismatch",
-        )
-
     tenants = {item.tenant_id for item in resolved}
     tenants.update(
-        _resolve_owned_artifact(ctx, scope, str(ref.artifact_id))[1]
+        _resolve_owned_artifact(
+            ctx,
+            scope,
+            str(ref.artifact_id),
+            manifest_profile_sha256=ref.manifest_profile_sha256,
+        )[1]
         for ref in (selected_refs or ())
         if ref is not None
     )
@@ -2179,12 +2244,33 @@ def _resolve_lineage_selector(
     ctx: RuntimeApiContext,
     scope: AccessScope,
     lineage_id: str,
+    *,
+    selected_artifact_ref: artifacts.ArtifactRef | None = None,
 ) -> _ResolvedLineageSelector:
     artifact_candidate = lineage_id.removeprefix("artifact:")
     try:
         artifact_id = artifacts.ArtifactID.model_validate(artifact_candidate)
     except TypeError, ValueError:
         artifact_id = None
+    if selected_artifact_ref is not None:
+        if artifact_id is None or artifact_id != selected_artifact_ref.artifact_id:
+            raise forbidden(
+                "Selected artifact profile does not identify the requested lineage",
+                code="authorization_binding_profile_lineage_mismatch",
+            )
+        canonical_id, tenant_id = _resolve_owned_artifact(
+            ctx,
+            scope,
+            str(selected_artifact_ref.artifact_id),
+            manifest_profile_sha256=selected_artifact_ref.manifest_profile_sha256,
+        )
+        canonical_lineage_id = f"artifact:{canonical_id}"
+        return _ResolvedLineageSelector(
+            requested_id=lineage_id,
+            canonical_id=canonical_lineage_id,
+            tenant_id=tenant_id,
+            content_digest=canonical_id,
+        )
     if artifact_id is not None:
         canonical_id, tenant_id = _resolve_owned_artifact(ctx, scope, str(artifact_id))
         canonical_lineage_id = f"artifact:{canonical_id}"
@@ -2702,8 +2788,10 @@ def _resolve_owned_run_for_binding(
     ctx: RuntimeApiContext,
     scope: AccessScope,
     value: str,
+    *,
+    control_job_id: str | None = None,
 ) -> tuple[str, str, _OwnedRunBinding | None]:
-    """Resolve a Core run or one completed NL Control alias for DS9 routes."""
+    """Resolve a Core run or one exact completed NL Control alias."""
     run_id = _required_string(value, field_name="run_id")
     try:
         run = ctx.run_index.get_run_metadata(run_id)
@@ -2717,6 +2805,7 @@ def _resolve_owned_run_for_binding(
                 ctx,
                 scope,
                 control_run_id=run_id,
+                control_job_id=control_job_id,
             )
     tenant_id = run.details.tenant_id
     if not isinstance(tenant_id, str) or not tenant_id:
@@ -2738,8 +2827,9 @@ def _resolve_completed_nl_control_alias(
     scope: AccessScope,
     *,
     control_run_id: str,
+    control_job_id: str | None = None,
 ) -> tuple[str, str, _OwnedRunBinding]:
-    """Bind a DS9 source alias to its unique authenticated completed NL owner."""
+    """Bind a Control run alias to its authenticated completed NL owner."""
     if not scope.cell_id:
         raise forbidden(
             "Run resource ownership is not established for this cell",
@@ -2752,15 +2842,20 @@ def _resolve_completed_nl_control_alias(
             code="authorization_binding_run_unresolved",
         )
     try:
-        job = control._control_store.get_unique_completed_job_by_run_and_kind(
-            run_id=control_run_id,
-            kind="natural_language_run",
+        job = (
+            control._control_store.get_unique_completed_job_by_run_and_kind(
+                run_id=control_run_id,
+                kind="natural_language_run",
+            )
+            if control_job_id is None
+            else control._control_store.get_job(control_job_id)
         )
         if (
             job is None
             or job.kind != "natural_language_run"
             or job.state != "completed"
             or job.run_id != control_run_id
+            or (control_job_id is not None and job.job_id != control_job_id)
         ):
             raise ValueError("completed_nl_control_run_not_established")
         owner_scope = control._control_store.historical_completed_job_execution_scope(
@@ -2821,6 +2916,8 @@ def _resolve_owned_artifact(
     ctx: RuntimeApiContext,
     scope: AccessScope,
     value: str,
+    *,
+    manifest_profile_sha256: str | None = None,
 ) -> tuple[str, str]:
     raw = _required_string(value, field_name="artifact_id")
     try:
@@ -2837,30 +2934,45 @@ def _resolve_owned_artifact(
             "Artifact ownership resolver failed",
             code="authorization_binding_resolver_failed",
         ) from exc
-    if tenant_ids and scope.tenant_id not in tenant_ids:
-        raise forbidden(
-            "Artifact resource belongs to a different tenant",
-            code="authorization_binding_artifact_tenant_mismatch",
-        )
     try:
-        # The CAS owner check also binds the active cell and selected manifest view.
-        exists = ctx.store.has(artifact_id)
+        exists = _has_scoped_artifact_view(
+            ctx,
+            artifact_id,
+            tenant_id=scope.tenant_id,
+            cell_id=scope.cell_id,
+            manifest_profile_sha256=manifest_profile_sha256,
+        )
     except Exception as exc:
         raise service_unavailable(
             "Artifact ownership resolver failed",
             code="authorization_binding_resolver_failed",
         ) from exc
-    if not exists:
-        raise forbidden(
-            "Artifact resource could not be resolved",
-            code="authorization_binding_artifact_unresolved",
+    if exists:
+        return str(artifact_id), scope.tenant_id
+    if manifest_profile_sha256 is not None:
+        if tenant_ids and scope.tenant_id not in tenant_ids:
+            raise forbidden(
+                "Artifact resource belongs to a different tenant",
+                code="authorization_binding_artifact_tenant_mismatch",
+            )
+        raise not_found(
+            "Selected artifact manifest profile is unavailable",
+            code="artifact_manifest_profile_not_found",
         )
-    if scope.tenant_id not in tenant_ids:
+    if not tenant_ids:
         raise forbidden(
             "Artifact resource has no verified tenant ownership",
             code="authorization_binding_artifact_unscoped",
         )
-    return str(artifact_id), scope.tenant_id
+    if scope.tenant_id not in tenant_ids:
+        raise forbidden(
+            "Artifact resource belongs to a different tenant",
+            code="authorization_binding_artifact_tenant_mismatch",
+        )
+    raise forbidden(
+        "Artifact resource could not be resolved",
+        code="authorization_binding_artifact_unresolved",
+    )
 
 
 def _resolve_bureaucratic_draft_path_binding(
@@ -2875,7 +2987,14 @@ def _resolve_bureaucratic_draft_path_binding(
     from polisyos.core.contracts.runtime import BureaucraticDraftSaveRequest
     from polisyos.core.security import tenant_scope
 
-    source_id, source_tenant_id = _resolve_owned_artifact(ctx, scope, packet_id)
+    raw_source_id = _required_string(packet_id, field_name="artifact_id")
+    try:
+        source_id = str(artifacts.ArtifactID.model_validate(raw_source_id))
+    except (TypeError, ValueError) as exc:
+        raise bad_request(
+            "Artifact resource identifier is invalid",
+            code="authorization_binding_artifact_invalid",
+        ) from exc
     draft_id_value = getattr(request, "path_params", {}).get("draft_id")
     if draft_id_value is not None:
         draft_id = _required_string(draft_id_value, field_name="path parameter draft_id")
@@ -2887,11 +3006,6 @@ def _resolve_bureaucratic_draft_path_binding(
             manifest_profile_sha256=draft_profile,
             expected_source_id=source_id,
         )
-        if draft_tenant_id != source_tenant_id:
-            raise forbidden(
-                "Draft and source packet ownership do not match",
-                code="authorization_binding_bureaucratic_draft_scope_mismatch",
-            )
         if draft.source_ref.manifest_profile_sha256 is None:
             raise forbidden(
                 "Draft source requires an exact manifest profile",
@@ -2914,6 +3028,12 @@ def _resolve_bureaucratic_draft_path_binding(
             "Bureaucratic draft request is invalid",
             code="authorization_binding_bureaucratic_draft_request_invalid",
         ) from exc
+    source_id, source_tenant_id = _resolve_owned_artifact(
+        ctx,
+        scope,
+        source_id,
+        manifest_profile_sha256=save_request.manifest_profile_sha256,
+    )
     try:
         with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
             source_manifest = ctx.store.get_manifest_by_profile(
@@ -3059,6 +3179,7 @@ def _read_owned_bureaucratic_draft_ref(
         ctx,
         scope,
         str(draft.source_ref.artifact_id),
+        manifest_profile_sha256=draft.source_ref.manifest_profile_sha256,
     )
     try:
         with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
@@ -3372,6 +3493,15 @@ def _query_identifier(request: Request, name: str) -> str:
             code="authorization_binding_query_selector_invalid",
         )
     return _required_string(values[0], field_name=name)
+
+
+def _is_manifest_profile_sha256(value: str) -> bool:
+    """Return whether a request-body selector has the exact CAS profile shape."""
+    return (
+        len(value) == 71
+        and value.startswith("sha256:")
+        and all(character in "0123456789abcdef" for character in value[7:])
+    )
 
 
 def _resource_kind(spec: ResourceBindingSpec, authority: BindingAuthority) -> str:

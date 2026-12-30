@@ -286,6 +286,7 @@ def test_default_owner_only_is_not_a_selected_profile_grant_across_surfaces(
 
 def test_exact_profile_owner_can_read_selected_manifest_and_content_surfaces(
     tmp_path,
+    monkeypatch,
     runtime_api_env,
     pytestconfig,
 ) -> None:
@@ -309,6 +310,7 @@ def test_exact_profile_owner_can_read_selected_manifest_and_content_surfaces(
     )
     _assert_selected_view_is_owned(writer, ref)
     selected_profile = artifact_manifest_profile_sha256(writer.get_manifest(ref))
+    payload_reads = _track_payload_reads(monkeypatch, ref.artifact_id)
     app = create_runtime_api_app(
         **_selected_catalog_app_kwargs(runtime_api_env, pytestconfig),
         cas_root=cas_root,
@@ -334,6 +336,25 @@ def test_exact_profile_owner_can_read_selected_manifest_and_content_surfaces(
             params=params,
             headers={"Accept": "application/octet-stream"},
         )
+        payload_reads_before_invalid_selection = tuple(payload_reads)
+        duplicate_unknown_after_selected = client.get(
+            f"{base}/content",
+            params=[
+                ("manifest_profile_sha256", selected_profile),
+                ("manifest_profile_sha256", "sha256:" + "0" * 64),
+            ],
+        )
+        duplicate_selected_after_unknown = client.get(
+            base,
+            params=[
+                ("manifest_profile_sha256", "sha256:" + "0" * 64),
+                ("manifest_profile_sha256", selected_profile),
+            ],
+        )
+        malformed_profile = client.get(
+            f"{base}/content",
+            params={"manifest_profile_sha256": "sha256:" + "A" * 64},
+        )
 
     assert manifest.status_code == 200, manifest.text
     assert raw_content.status_code == 200, raw_content.text
@@ -345,6 +366,11 @@ def test_exact_profile_owner_can_read_selected_manifest_and_content_surfaces(
     assert marker.encode() in download.content
     assert manifest.json()["artifact"]["manifest_profile_sha256"] == selected_profile
     assert download.headers["Content-Disposition"].startswith("attachment;")
+    for response in (duplicate_unknown_after_selected, duplicate_selected_after_unknown):
+        assert response.status_code == 400, response.text
+        assert response.json()["code"] == "ambiguous_manifest_profile_selector"
+    assert malformed_profile.status_code == 422, malformed_profile.text
+    assert payload_reads == list(payload_reads_before_invalid_selection)
 
 
 def test_malformed_present_profile_refuses_before_artifact_payload_reads(

@@ -108,6 +108,7 @@ def test_profileless_v1_snapshot_and_idempotency_bytes_remain_legacy_exact() -> 
     legacy_values = request.model_dump(mode="json")
     for field_name in _NL_REQUEST_SNAPSHOT_NEW_FIELDS:
         legacy_values.pop(field_name, None)
+    legacy_values.pop("llm_profile_ids", None)
     expected_body = json.dumps(
         legacy_values,
         sort_keys=True,
@@ -125,9 +126,10 @@ def test_complete_predictive_basis_is_bound_to_v2_payload_and_typed_roots() -> N
     payload = _payload_for_snapshot(request)
 
     assert _nl_request_snapshot_schema(request) == _NL_REQUEST_SNAPSHOT_SCHEMA_V2
-    assert set(_NL_REQUEST_SNAPSHOT_NEW_FIELDS).issubset(
-        payload[_NL_REQUEST_SNAPSHOT_KEY]["request"]  # type: ignore[index]
-    )
+    selected_fields = set(_NL_REQUEST_SNAPSHOT_NEW_FIELDS).intersection(request.model_fields_set)
+    snapshot_request = payload[_NL_REQUEST_SNAPSHOT_KEY]["request"]  # type: ignore[index]
+    assert selected_fields == set(snapshot_request).intersection(_NL_REQUEST_SNAPSHOT_NEW_FIELDS)
+    assert selected_fields == set(payload).intersection(_NL_REQUEST_SNAPSHOT_NEW_FIELDS)
     _validate_nl_request_snapshot(payload, None)
 
     changed_payload = dict(payload)

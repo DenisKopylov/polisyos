@@ -132,12 +132,12 @@ def _persist_missing_consumption_replay(case, executed) -> SimulationResultRef:
     assert executed.method_execution_bundle_ref is not None
     bundle_ref = executed.method_execution_bundle_ref
     bundle = validate_core_model_json_artifact(MethodExecutionBundle, case.store, bundle_ref)
-    assert bundle.schema_version == "1.3"
+    assert bundle.schema_version in {"1.3", "1.4"}
     assert bundle.method_output_consumptions
     partial_payload = bundle.model_dump(mode="python")
     partial_payload["method_output_consumptions"] = None
     partial_bundle = MethodExecutionBundle.model_validate(partial_payload)
-    assert partial_bundle.schema_version == "1.3"
+    assert partial_bundle.schema_version == bundle.schema_version
     assert partial_bundle.method_output_consumptions is None
     bundle_manifest = case.store.get_manifest(bundle_ref)
     return _persist_method_execution_replay(
@@ -155,6 +155,11 @@ def _persist_method_execution_replay(
     """Select a changed method bundle without changing selected result body bytes."""
     assert executed.simulation_result_ref is not None
     assert executed.method_execution_bundle_ref is not None
+    schema_version = (
+        bundle_payload.schema_version
+        if isinstance(bundle_payload, MethodExecutionBundle)
+        else bundle_payload["schema_version"]
+    )
     selected_bundle = case.store.put_json(
         bundle_payload,
         PutOptions(
@@ -162,7 +167,7 @@ def _persist_method_execution_replay(
             media_type=MethodExecutionBundle.ARTIFACT_MEDIA_TYPE,
             schema=SchemaInfo(
                 name=MethodExecutionBundle.ARTIFACT_SCHEMA_NAME,
-                version="1.3",
+                version=schema_version,
             ),
             inputs=list(bundle_inputs),
         ),
@@ -308,7 +313,7 @@ graph = validate_core_model_json_artifact(
     ProgramGraph, store, admitted.basis.program_graph_ref
 )
 assert graph.schema_version == "0.3"
-assert bundle.schema_version == "1.3"
+assert bundle.schema_version == "1.4"
 producer, consumer = (
     next(item for item in bundle.occurrences if item.node_id == node_id)
     for node_id in ("flow.producer", "flow.consumer")
@@ -375,6 +380,7 @@ assert graph.edges.count(
 ) == 1
 print(json.dumps({
     "graph_version": graph.schema_version,
+    "bundle_schema": bundle.schema_version,
     "consumptions": len(bundle.method_output_consumptions),
     "producer_input_sha256": digest(npy_value),
     "consumer_input_sha256": digest(producer_value.value),
@@ -658,7 +664,8 @@ def test_selected_method_output_reaches_consumer_and_cold_reader(tmp_path, monke
             case.store,
             executed.method_execution_bundle_ref,
         )
-        assert bundle.schema_version == "1.3"
+        assert bundle.schema_version == "1.4"
+        assert bundle.runtime_schedules
         assert bundle.method_output_consumptions is not None
         (consumption,) = bundle.method_output_consumptions
         assert consumption.producer_node_id == PRODUCER_NODE_ID
@@ -747,6 +754,7 @@ def test_selected_method_output_reaches_consumer_and_cold_reader(tmp_path, monke
         fresh_summary = _fresh_process_read(case, executed.simulation_result_ref)
         assert fresh_summary == {
             "graph_version": "0.3",
+            "bundle_schema": "1.4",
             "consumptions": 1,
             "producer_input_sha256": source_digest,
             "consumer_input_sha256": producer_digest,
@@ -849,7 +857,8 @@ def test_failed_consumer_retains_actual_method_output_attempt(tmp_path) -> None:
             case.store,
             executed.method_execution_bundle_ref,
         )
-        assert bundle.schema_version == "1.3"
+        assert bundle.schema_version == "1.4"
+        assert bundle.runtime_schedules
         producer = _method_occurrence(bundle, PRODUCER_NODE_ID)
         consumer = _method_occurrence(bundle, CONSUMER_NODE_ID)
         assert producer.status == "succeeded"
@@ -1185,7 +1194,8 @@ def test_sql_state_backed_method_output_is_admitted_with_shared_read_budget(
             bundle = validate_core_model_json_artifact(
                 MethodExecutionBundle, store, executed.method_execution_bundle_ref
             )
-            assert bundle.schema_version == "1.3"
+            assert bundle.schema_version == "1.4"
+            assert bundle.runtime_schedules
             (transfer,) = bundle.method_output_consumptions or ()
             assert transfer.producer_node_id == PRODUCER_NODE_ID
             assert transfer.consumer_node_id == CONSUMER_NODE_ID
@@ -1249,10 +1259,29 @@ def test_sql_state_backed_method_output_is_admitted_with_shared_read_budget(
             ):
                 admit_execution_source_bounded(boundary, profileless, reader=reader)
 
+            misordered_payload = _reverse_method_transfer_order(bundle)
+            assert misordered_payload["schema_version"] == "1.4"
+            misordered_current = _persist_method_execution_replay(
+                case,
+                executed,
+                bundle_payload=misordered_payload,
+                bundle_inputs=bundle_manifest.inputs,
+            )
+            boundary, reader, _ = _bounded_reader(fresh)
+            with pytest.raises(
+                ValueError, match="method_execution_runtime_schedule_occurrence_mismatch"
+            ):
+                admit_execution_source_bounded(boundary, misordered_current, reader=reader)
+
+            # Keep the negative control on the 1.3 compatibility surface so
+            # the stale transfer is the deciding refusal, independent of the
+            # newer runtime-schedule evidence in this 1.4 execution.
+            misordered_payload["schema_version"] = "1.3"
+            misordered_payload["runtime_schedules"] = ()
             misordered = _persist_method_execution_replay(
                 case,
                 executed,
-                bundle_payload=_reverse_method_transfer_order(bundle),
+                bundle_payload=misordered_payload,
                 bundle_inputs=bundle_manifest.inputs,
             )
             boundary, reader, _ = _bounded_reader(fresh)

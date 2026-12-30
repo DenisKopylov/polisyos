@@ -4411,6 +4411,54 @@ def execute_program_graph(
     program_graph = load_model(store, program_ref, ProgramGraph)
     _validate_program_graph_method_input_profile(program_graph)
     exec_plan = load_model(store, exec_plan_ref, ExecPlan)
+    # Establish the owner before a refusal can modify or persist a capture.
+    binding_rows: tuple[MethodMetricBinding, ...] = ()
+    capture = method_execution_capture
+    binding_set_ref = _binding_ref_from_exec_plan_manifest(store, exec_plan_ref)
+    if binding_set_ref is not None:
+        plan_ref = _selected_typed_ref(store, exec_plan_ref, ExecPlanRef)
+        graph_ref = _selected_typed_ref(store, program_ref, ProgramGraphRef)
+        if capture is not None and (
+            capture.program_graph_ref != graph_ref
+            or capture.exec_plan_ref != plan_ref
+            or capture.method_metric_binding_set_ref != binding_set_ref
+        ):
+            raise ValueError("method_execution_capture_source_tuple_mismatch")
+        if capture is not None and capture.method_metric_bindings is not None:
+            binding_rows = capture.method_metric_bindings
+        else:
+            bounded_store = _require_bounded_core_json_store(store)
+            binding_set = _validate_method_metric_plan_binding(
+                bounded_store,
+                plan_ref=plan_ref,
+                graph_ref=graph_ref,
+                binding_set_ref=binding_set_ref,
+            )
+            binding_rows = tuple(binding_set.bindings)
+        if capture is None:
+            capture = MethodExecutionCapture(
+                program_graph_ref=graph_ref,
+                exec_plan_ref=plan_ref,
+                method_metric_binding_set_ref=binding_set_ref,
+                method_metric_bindings=binding_rows,
+            )
+        if capture.method_metric_bindings is None:
+            capture.method_metric_bindings = binding_rows
+    elif capture is not None:
+        raise ValueError("method_execution_capture_requires_compiled_binding_set")
+    if capture is not None:
+        # Ordering and constraint checks walk the selected order. Check the
+        # complete inventory before either consumer enumerates its members.
+        planned = len(exec_plan.order) or len(program_graph.nodes)
+        if (
+            len(capture.occurrences) + planned > _MAX_METHOD_EXECUTION_OCCURRENCES
+            or capture.invocation_count >= _MAX_METHOD_EXECUTION_OCCURRENCES
+        ):
+            _abort_method_capture_limit(
+                store,
+                capture,
+                reason="method_execution_occurrence_inventory_exceeds_capture_limit",
+            )
     if program_graph.lowered_ir_ref is None:
         raise ValueError("program_graph_missing_lowered_ir_ref")
     lowered_ir = load_model(store, program_graph.lowered_ir_ref, LoweredIR)
@@ -4538,43 +4586,7 @@ def execute_program_graph(
     metric_bindings: dict[tuple[str, str], MethodMetricBinding] = {}
     selected_slot_ids_by_node: dict[str, tuple[str, ...]] = {}
     metric_input_capture_required_by_node: dict[str, bool] = {}
-    capture = method_execution_capture
-    binding_set_ref = _binding_ref_from_exec_plan_manifest(store, exec_plan_ref)
-    if binding_set_ref is not None:
-        plan_ref = _selected_typed_ref(store, exec_plan_ref, ExecPlanRef)
-        graph_ref = _selected_typed_ref(store, program_ref, ProgramGraphRef)
-        if capture is not None and capture.method_metric_bindings is not None:
-            if (
-                capture.program_graph_ref != graph_ref
-                or capture.exec_plan_ref != plan_ref
-                or capture.method_metric_binding_set_ref != binding_set_ref
-            ):
-                raise ValueError("method_execution_capture_source_tuple_mismatch")
-            binding_rows = capture.method_metric_bindings
-        else:
-            bounded_store = _require_bounded_core_json_store(store)
-            binding_set = _validate_method_metric_plan_binding(
-                bounded_store,
-                plan_ref=plan_ref,
-                graph_ref=graph_ref,
-                binding_set_ref=binding_set_ref,
-            )
-            binding_rows = tuple(binding_set.bindings)
-        if capture is None:
-            capture = MethodExecutionCapture(
-                program_graph_ref=graph_ref,
-                exec_plan_ref=plan_ref,
-                method_metric_binding_set_ref=binding_set_ref,
-                method_metric_bindings=binding_rows,
-            )
-        elif (
-            capture.program_graph_ref != graph_ref
-            or capture.exec_plan_ref != plan_ref
-            or capture.method_metric_binding_set_ref != binding_set_ref
-        ):
-            raise ValueError("method_execution_capture_source_tuple_mismatch")
-        if capture.method_metric_bindings is None:
-            capture.method_metric_bindings = binding_rows
+    if capture is not None:
         if len(binding_rows) > METHOD_METRIC_BINDING_LIMIT:
             _abort_method_capture_limit(
                 store,
@@ -4599,19 +4611,6 @@ def execute_program_graph(
         selected_slot_ids_by_node = {
             node_id: tuple(sorted(slot_ids)) for node_id, slot_ids in selected_slots.items()
         }
-    elif capture is not None:
-        raise ValueError("method_execution_capture_requires_compiled_binding_set")
-    if capture is not None:
-        if (
-            len(order) > _MAX_METHOD_EXECUTION_OCCURRENCES
-            or len(capture.occurrences) + len(order) > _MAX_METHOD_EXECUTION_OCCURRENCES
-            or capture.invocation_count >= _MAX_METHOD_EXECUTION_OCCURRENCES
-        ):
-            _abort_method_capture_limit(
-                store,
-                capture,
-                reason="method_execution_occurrence_inventory_exceeds_capture_limit",
-            )
         if any(type(node_id) is not str or not node_id or len(node_id) > 256 for node_id in order):
             _abort_method_capture_limit(
                 store,

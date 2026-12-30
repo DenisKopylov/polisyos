@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+from collections.abc import Iterator
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import ClassVar
@@ -1273,11 +1274,95 @@ def test_over_limit_plan_is_refused_before_occurrence_scan(tmp_path, monkeypatch
     assert bundle.occurrences == []
 
 
+@pytest.mark.parametrize(
+    "field_name", ("program_graph_ref", "exec_plan_ref", "method_metric_binding_set_ref")
+)
+def test_capacity_refusal_cannot_finalize_a_foreign_capture(tmp_path, field_name: str) -> None:
+    store = FileSystemCAS(tmp_path)
+    graph_ref, plan_ref = _make_graph_and_plan(store)
+    capture = new_method_execution_capture(store, program_ref=graph_ref, exec_plan_ref=plan_ref)
+    assert capture is not None
+    # A different selected view of the same artifact still belongs to another execution.
+    selected = getattr(capture, field_name)
+    foreign_profile = "sha256:" + "a" * 64
+    assert selected.manifest_profile_sha256 != foreign_profile
+    changed = type(selected).model_validate(
+        {**selected.model_dump(mode="python"), "manifest_profile_sha256": foreign_profile}
+    )
+    foreign = replace(
+        capture,
+        invocation_count=graph_module._MAX_METHOD_EXECUTION_OCCURRENCES,
+        **{field_name: changed},
+    )
+    with pytest.raises(ValueError, match="method_execution_capture_source_tuple_mismatch"):
+        execute_program_graph(
+            store,
+            program_ref=graph_ref,
+            exec_plan_ref=plan_ref,
+            base_state=GlobalState.empty(n_agents=1, n_firms=1),
+            mechanism_registry=DEFAULT_MECHANISM_REGISTRY,
+            slot_registry=DEFAULT_SLOT_REGISTRY,
+            merge_registry=DEFAULT_MERGE_RULE_REGISTRY,
+            strictness=ExecutionStrictness.RESEARCH,
+            method_execution_capture=foreign,
+        )
+    assert foreign.limitations == []
+    assert foreign.method_execution_bundle_ref is None
+
+
+@pytest.fixture
+def _scalar_capture_registry() -> Iterator[None]:
+    with registry_scope() as registry:
+        registry.register(_ReturnsMetricScalar)
+        yield
+
+
+@pytest.mark.usefixtures("_scalar_capture_registry")
+def test_plan_at_occurrence_limit_is_executed_from_lazy_order(tmp_path, monkeypatch) -> None:
+    store = FileSystemCAS(tmp_path)
+    graph_ref, plan_ref = _make_graph_and_plan(store)
+    load_model = graph_module.load_model
+
+    class _LazyOrder:
+        def __len__(self) -> int:
+            return 128
+
+        def __iter__(self):
+            return ("metric_node" for _ in range(128))
+
+    def load_plan_with_lazy_order(store_arg, ref, model):
+        loaded = load_model(store_arg, ref, model)
+        if model is ExecPlan:
+            object.__setattr__(loaded, "order", _LazyOrder())
+        return loaded
+
+    monkeypatch.setattr(graph_module, "load_model", load_plan_with_lazy_order)
+    executed = execute_program_graph(
+        store,
+        program_ref=graph_ref,
+        exec_plan_ref=plan_ref,
+        base_state=GlobalState.empty(n_agents=1, n_firms=1),
+        mechanism_registry=DEFAULT_MECHANISM_REGISTRY,
+        slot_registry=DEFAULT_SLOT_REGISTRY,
+        merge_registry=DEFAULT_MERGE_RULE_REGISTRY,
+        strictness=ExecutionStrictness.RESEARCH,
+    )
+
+    assert executed.method_execution_bundle_ref is not None
+    bundle = validate_core_model_json_artifact(
+        MethodExecutionBundle,
+        store,
+        executed.method_execution_bundle_ref,
+    )
+    assert len(bundle.occurrences) == 128
+    assert all(occurrence.status == "succeeded" for occurrence in bundle.occurrences)
+
+
+@pytest.mark.usefixtures("_scalar_capture_registry")
 def test_shared_capture_keeps_feedback_occurrences_and_selected_profiles(
     tmp_path, monkeypatch
 ) -> None:
     store = FileSystemCAS(tmp_path)
-    MethodRegistry.get_instance().register(_ReturnsMetricScalar)
     graph_ref, plan_ref = _make_graph_and_plan(store)
     capture = new_method_execution_capture(
         store,

@@ -307,6 +307,15 @@ def test_method_execution_bundle_preserves_multiple_invocation_schedules() -> No
         "graph-invocation.000001",
         "graph-invocation.000002",
     }
+    with pytest.raises(ValidationError, match="runtime_schedule_version_mismatch"):
+        MethodExecutionBundle(
+            schema_version="1.3",
+            program_graph_ref=_program_graph_ref("1"),
+            exec_plan_ref=_exec_plan_ref("7"),
+            method_metric_binding_set_ref=binding_set_ref,
+            occurrences=[first, second],
+            runtime_schedules=schedules,
+        )
     with pytest.raises(ValidationError, match="schedule_invocations_not_unique"):
         MethodExecutionBundle(
             schema_version="1.4",

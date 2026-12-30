@@ -2194,6 +2194,7 @@ def test_b88_served_replay_uses_owned_fixture_catalog_and_reads_back_evidence(
             response = b88._post_ingest(
                 client,
                 headers,
+                intent_key="e02-b88-owned-session",
                 replay_selected_ref=selected_ref.model_dump(mode="json"),
             )
 
@@ -2220,7 +2221,7 @@ def test_b88_served_replay_uses_owned_fixture_catalog_and_reads_back_evidence(
                     b"b88-owned-catalog-replay",
                 )
 
-            for broken_body in (None, b"not-json"):
+            for case, broken_body in (("missing", None), ("invalid", b"not-json")):
                 with tenant_scope(None, tenant_id=env["tenant_a"], cell_id=cell_id):
                     broken_selected_ref, _ = b88._persist_session(
                         store,
@@ -2229,6 +2230,7 @@ def test_b88_served_replay_uses_owned_fixture_catalog_and_reads_back_evidence(
                 failed = b88._post_ingest(
                     client,
                     headers,
+                    intent_key=f"e02-b88-{case}-session",
                     replay_selected_ref=broken_selected_ref.model_dump(mode="json"),
                 )
                 assert failed.status_code == 200

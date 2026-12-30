@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as distribution_version
 from typing import Any, ClassVar
 
 import numpy as np
@@ -34,13 +36,11 @@ from polisyos.foundry.methods.catalog.causal._permutation_importance import (
     permutation_feature_importances,
     permutation_profile,
 )
-from polisyos.foundry.methods.catalog.causal.ci_backends import (
-    bootstrap_mean_interval,
-    robust_standard_error,
-)
 from polisyos.foundry.methods.catalog.causal.protocols import HTEObservationalData
-from polisyos.ir.analytics.causal import CausalMethod
+from polisyos.ir.analytics.causal import ATEIntervalEvidence, CausalMethod
 from polisyos.ir.analytics.hte import FeatureImportance, HTEResult, SubgroupEffect
+
+_STOCHTREE_POSTERIOR_DRAW_AXES = {"0.4.0": 1}
 
 
 def _estimate_propensity_scores(
@@ -108,25 +108,42 @@ def _predict_propensity_scores(
 
 
 def _coerce_stochtree_prediction(payload: Any, *, term: str) -> np.ndarray:
-    if isinstance(payload, dict):
-        for key in (term, "tau", "cate", "mu", "prognostic_function", "y_hat"):
-            value = payload.get(key)
-            if value is not None:
-                return np.asarray(value, dtype=float)
+    if isinstance(payload, Mapping):
+        value = payload.get(term)
+        if value is not None:
+            return np.asarray(value, dtype=float)
         raise KeyError(f"stochtree prediction missing requested term {term!r}")
     return np.asarray(payload, dtype=float)
 
 
-def _posterior_std_from_draws(draws: np.ndarray, *, n_obs: int) -> np.ndarray:
-    arr = np.asarray(draws, dtype=float)
-    if arr.ndim <= 1:
-        return np.full(n_obs, float(np.std(arr, ddof=1)) if arr.size > 1 else 0.0, dtype=float)
-    if arr.shape[0] == n_obs:
-        return np.std(arr, axis=1, ddof=1)
-    if arr.shape[-1] == n_obs:
-        return np.std(arr, axis=0, ddof=1)
-    flat = arr.reshape(-1)
-    return np.full(n_obs, float(np.std(flat, ddof=1)) if flat.size > 1 else 0.0, dtype=float)
+def _stochtree_posterior_draw_axis(version: str | None) -> int | None:
+    """Return the posterior-draw axis for a verified StochTree release."""
+    return _STOCHTREE_POSTERIOR_DRAW_AXES.get(version) if version is not None else None
+
+
+def _normalize_tau_draws(draws: Any, *, n_obs: int, draw_axis: int) -> np.ndarray | None:
+    """Normalize a known two-dimensional backend draw layout to ``(draws, rows)``."""
+    try:
+        values = np.asarray(draws, dtype=float)
+    except (TypeError, ValueError):
+        return None
+    if values.ndim != 2 or draw_axis not in (0, 1):
+        return None
+    if values.shape[0] == values.shape[1] == n_obs:
+        return None
+    observation_axis = 1 - draw_axis
+    if values.shape[observation_axis] != n_obs:
+        return None
+    normalized = values if draw_axis == 0 else values.T
+    if normalized.shape[0] < 2 or not np.isfinite(normalized).all():
+        return None
+    return normalized
+
+
+def _central_draw_interval(draws: np.ndarray, *, confidence_level: float) -> np.ndarray:
+    """Return equal-tailed bounds at the requested level from actual draws."""
+    tail_probability = (1.0 - confidence_level) / 2.0
+    return np.quantile(draws, (tail_probability, 1.0 - tail_probability), axis=0)
 
 
 def _ridge_fit(X: np.ndarray, y: np.ndarray, alpha: float = 1.0) -> np.ndarray:
@@ -219,7 +236,7 @@ def _fit_sklearn_pseudo_bcf(
 ) -> tuple[
     np.ndarray,
     np.ndarray,
-    np.ndarray,
+    np.ndarray | None,
     np.ndarray,
     list[str],
     Callable[[np.ndarray], np.ndarray] | None,
@@ -303,7 +320,6 @@ def _fit_sklearn_pseudo_bcf(
             _, _, tau_b = _fit_once(Xb, Tb, Yb, fit_seed=seed + 100 + b)
             boot[b] = np.asarray(tau_b.predict(X), dtype=float)
 
-        tau_std = np.std(boot, axis=0, ddof=1)
         coef = getattr(tau_model, "feature_importances_", np.array([]))
         if np.asarray(coef).size == 0 and hasattr(tau_model, "estimators_"):
             coef = np.std(boot, axis=0)
@@ -314,7 +330,7 @@ def _fit_sklearn_pseudo_bcf(
         return (
             mu_hat,
             tau_hat,
-            tau_std,
+            boot,
             np.asarray(coef, dtype=float),
             warnings,
             predict_tau,
@@ -326,9 +342,6 @@ def _fit_sklearn_pseudo_bcf(
         mu_hat, tau_hat, mu_beta, tau_beta = _fit_two_stage_linear_bcf(
             X, T, Y, ridge_alpha=ridge_alpha
         )
-        tau_std = np.full(
-            X.shape[0], float(np.std(tau_hat, ddof=1) / np.sqrt(max(len(tau_hat), 1)))
-        )
         coef = np.abs(tau_beta[1:])
         predict_tau = lambda X_new: np.asarray(
             _ridge_predict(np.asarray(X_new, dtype=float), tau_beta), dtype=float
@@ -339,7 +352,7 @@ def _fit_sklearn_pseudo_bcf(
         return (
             mu_hat,
             tau_hat,
-            tau_std,
+            None,
             coef,
             warnings,
             predict_tau,
@@ -359,7 +372,7 @@ def _fit_stochtree_bcf(
     tuple[
         np.ndarray,
         np.ndarray,
-        np.ndarray,
+        np.ndarray | None,
         np.ndarray,
         list[str],
         Callable[[np.ndarray], np.ndarray] | None,
@@ -418,17 +431,31 @@ def _fit_stochtree_bcf(
             ),
             term="mu",
         ).reshape(-1)
-        tau_draws = _coerce_stochtree_prediction(
-            model.predict(
-                X,
-                T,
-                propensity=propensity_train,
-                type="posterior",
-                terms="tau",
-            ),
-            term="tau",
-        )
-        tau_std = _posterior_std_from_draws(tau_draws, n_obs=X.shape[0])
+        try:
+            stochtree_version = distribution_version("stochtree")
+        except PackageNotFoundError:
+            stochtree_version = None
+        posterior_draw_axis = _stochtree_posterior_draw_axis(stochtree_version)
+        tau_draws = None
+        if posterior_draw_axis is not None:
+            tau_draws = _normalize_tau_draws(
+                _coerce_stochtree_prediction(
+                    model.predict(
+                        X,
+                        T,
+                        propensity=propensity_train,
+                        type="posterior",
+                        terms="tau",
+                    ),
+                    term="tau",
+                ),
+                n_obs=X.shape[0],
+                draw_axis=posterior_draw_axis,
+            )
+        else:
+            warnings.append(
+                "BCF posterior intervals unavailable: unsupported or unverified StochTree version"
+            )
 
         def _predict_tau(X_new: np.ndarray) -> np.ndarray:
             X_arr = np.asarray(X_new, dtype=float)
@@ -452,7 +479,7 @@ def _fit_stochtree_bcf(
         warnings.append(
             "stochtree backend uses explicit propensity augmentation with tau-term predictions"
         )
-        return mu_hat, tau_hat, tau_std, coef, warnings, _predict_tau
+        return mu_hat, tau_hat, tau_draws, coef, warnings, _predict_tau
     except Exception as exc:
         warnings.append(f"stochtree backend failed: {exc}")
         return None
@@ -566,6 +593,8 @@ class CausalBCF:
             seed = params.get("__seed__", 0)
         seed_int = int(seed)
         confidence_level = float(params.get("confidence_level", 0.95))
+        if not np.isfinite(confidence_level) or not 0.0 < confidence_level < 1.0:
+            raise ValueError("confidence_level must be strictly between 0 and 1")
         backend = str(params.get("backend", "auto")).lower()
         bootstrap_runs = int(params.get("bootstrap_runs", 100))
         feature_importance_mode = (
@@ -587,7 +616,15 @@ class CausalBCF:
         warnings: list[str] = []
 
         stochtree_result: (
-            tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[str]] | None
+            tuple[
+                np.ndarray,
+                np.ndarray,
+                np.ndarray | None,
+                np.ndarray,
+                list[str],
+                Callable[[np.ndarray], np.ndarray] | None,
+            ]
+            | None
         ) = None
         if backend in ("auto", "stochtree"):
             stochtree_result = _fit_stochtree_bcf(
@@ -605,7 +642,7 @@ class CausalBCF:
             (
                 mu_hat,
                 tau_hat,
-                tau_std,
+                tau_draws,
                 coef,
                 fit_warnings,
                 predict_tau,
@@ -625,24 +662,70 @@ class CausalBCF:
                 warnings.append(f"stochtree backend unavailable, using {backend_used} fallback")
             warnings.extend(fit_warnings)
         else:
-            mu_hat, tau_hat, tau_std, coef, fit_warnings, predict_tau = stochtree_result
+            (
+                mu_hat,
+                tau_hat,
+                tau_draws,
+                coef,
+                fit_warnings,
+                predict_tau,
+            ) = stochtree_result
             warnings.extend(fit_warnings)
 
         if backend == "pymc" and stochtree_result is None:
             warnings.append("pymc backend requested but unavailable; using sklearn/numpy fallback")
 
         tau_hat = np.asarray(tau_hat, dtype=float).reshape(-1)
-        tau_std = np.asarray(tau_std, dtype=float).reshape(-1)
-        if tau_std.shape != tau_hat.shape or not np.isfinite(tau_std).any():
-            tau_std = np.full_like(tau_hat, robust_standard_error(tau_hat))
-        tau_std = np.nan_to_num(tau_std, nan=0.0, posinf=0.0, neginf=0.0)
+        draw_matrix = _normalize_tau_draws(tau_draws, n_obs=tau_hat.size, draw_axis=0)
         ate = float(np.mean(tau_hat))
-        ate_se = robust_standard_error(tau_hat)
-        ci = bootstrap_mean_interval(
-            tau_hat,
-            seed=seed_int + 503,
-            draws=max(40, bootstrap_runs),
+        interval_route: str | None = None
+        native_interval: tuple[float, float] | None = None
+        ate_interval: tuple[float, float] | None = None
+        interval_status = "interval_unavailable"
+        cate_std_values: list[float] = []
+        cate_ci_lower_values: list[float] = []
+        cate_ci_upper_values: list[float] = []
+        cate_interval_source = "interval_unavailable"
+        if draw_matrix is not None and backend_used in {"stochtree", "sklearn"}:
+            interval_route = "posterior_draws" if backend_used == "stochtree" else "refit_bootstrap"
+            ate_draws = np.mean(draw_matrix, axis=1)
+            ate_bounds = _central_draw_interval(ate_draws, confidence_level=confidence_level)
+            native_interval = (float(ate_bounds[0]), float(ate_bounds[1]))
+            if native_interval[0] <= ate <= native_interval[1]:
+                ate_interval = native_interval
+                interval_status = "native_interval"
+            else:
+                interval_status = "point_outside_native_interval"
+                warnings.append(
+                    "BCF aggregate draw interval excludes the reported point; interval withheld"
+                )
+
+            cate_bounds = _central_draw_interval(draw_matrix, confidence_level=confidence_level)
+            cate_lower = np.asarray(cate_bounds[0], dtype=float)
+            cate_upper = np.asarray(cate_bounds[1], dtype=float)
+            cate_std = np.std(draw_matrix, axis=0, ddof=1)
+            cate_std_values = cate_std.tolist()
+            if np.all(cate_lower <= tau_hat) and np.all(tau_hat <= cate_upper):
+                cate_ci_lower_values = cate_lower.tolist()
+                cate_ci_upper_values = cate_upper.tolist()
+                cate_interval_source = interval_route
+            else:
+                warnings.append(
+                    "BCF conditional draw intervals exclude fitted points; row bounds withheld"
+                )
+        else:
+            warnings.append(
+                "BCF intervals unavailable: backend returned fewer than two finite CATE draws"
+            )
+
+        interval_evidence = ATEIntervalEvidence(
+            source="bcf",
+            status=interval_status,
+            requested_confidence_level=confidence_level,
+            native_route=interval_route,
+            native_interval=native_interval,
         )
+        interval_evidence_payload = interval_evidence.model_dump(mode="json")
 
         heterogeneity_signal = float(np.std(tau_hat, ddof=1)) if tau_hat.size > 1 else 0.0
         subgroup_payloads = build_cate_quantile_subgroups(
@@ -696,16 +779,19 @@ class CausalBCF:
                 )
 
         hte_result = HTEResult(
+            schema_version="2.0",
             method=CausalMethod.CAUSAL_BCF,
             ate=ate,
-            ate_ci_lower=float(ci[0]),
-            ate_ci_upper=float(ci[1]),
+            ate_ci_lower=ate_interval[0] if ate_interval is not None else None,
+            ate_ci_upper=ate_interval[1] if ate_interval is not None else None,
             ate_p_value=None,
-            confidence_level=confidence_level,
+            confidence_level=(
+                confidence_level if ate_interval is not None or cate_ci_lower_values else None
+            ),
             cate_values=tau_hat.tolist(),
-            cate_std_values=tau_std.tolist(),
-            cate_ci_lower_values=(tau_hat - 1.96 * tau_std).tolist(),
-            cate_ci_upper_values=(tau_hat + 1.96 * tau_std).tolist(),
+            cate_std_values=cate_std_values,
+            cate_ci_lower_values=cate_ci_lower_values,
+            cate_ci_upper_values=cate_ci_upper_values,
             subgroup_effects=[SubgroupEffect.model_validate(item) for item in subgroup_payloads],
             feature_importances=[
                 FeatureImportance.model_validate(item) for item in feature_importances
@@ -729,17 +815,26 @@ class CausalBCF:
                 "feature_importance_evaluation": importance_evaluation,
                 "heterogeneity_signal": heterogeneity_signal,
                 "permutation_repeats": permutation_repeats,
+                "ate_interval_evidence": interval_evidence_payload,
+                "cate_interval_source": cate_interval_source,
             },
         )
 
         report = build_success_report(
+            schema_version="2.0",
             method=CausalMethod.CAUSAL_BCF,
             estimand="ATE_from_CATE",
             point_estimate=ate,
-            confidence_interval=ci,
-            confidence_level=confidence_level,
+            confidence_interval=ate_interval,
+            confidence_level=confidence_level if ate_interval is not None else None,
             p_value=None,
-            inference_method=f"bcf_{backend_used}",
+            inference_method=(
+                "bayesian_posterior"
+                if interval_route == "posterior_draws" and ate_interval is not None
+                else "bootstrap"
+                if interval_route == "refit_bootstrap" and ate_interval is not None
+                else "none"
+            ),
             sample_size=int(hte.y.shape[0]),
             n_treated=int(np.sum(hte.t == 1)),
             n_control=int(np.sum(hte.t == 0)),
@@ -760,6 +855,7 @@ class CausalBCF:
                 "backend_used": backend_used,
                 "feature_importance_evaluation": importance_evaluation,
                 "warnings": list(warnings),
+                "ate_interval_evidence": interval_evidence_payload,
             },
         )
         return wrap_causal_output(

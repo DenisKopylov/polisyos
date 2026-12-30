@@ -10,8 +10,11 @@ import pytest
 
 from polisyos.foundry.methods.catalog.causal.causal_bcf import (
     CausalBCF,
+    _coerce_stochtree_prediction,
     _fit_stochtree_bcf,
     _fit_two_stage_linear_bcf,
+    _normalize_tau_draws,
+    _stochtree_posterior_draw_axis,
 )
 from polisyos.ir.analytics.causal import CausalMethod
 
@@ -38,6 +41,27 @@ def test_causal_bcf_returns_hte_result_and_backend_metadata():
     assert hte_result.method == CausalMethod.CAUSAL_BCF
     assert "backend_used" in hte_result.metadata
     assert result["warnings"] is not None
+    evidence = hte_result.ate_interval_evidence
+    assert evidence is not None
+    assert report.ate_interval_evidence == evidence
+    assert evidence.source == "bcf"
+    assert evidence.requested_confidence_level == 0.95
+    backend_used = hte_result.metadata["backend_used"]
+    if backend_used == "numpy_ridge":
+        assert evidence.status == "interval_unavailable"
+        assert hte_result.ate_ci_lower is None
+        assert hte_result.cate_ci_lower_values == []
+        assert report.confidence_interval is None
+        assert report.confidence_level is None
+    else:
+        assert evidence.native_route in {"posterior_draws", "refit_bootstrap"}
+        if evidence.status == "native_interval":
+            assert hte_result.ate_ci_lower is not None
+            assert report.confidence_level == 0.95
+        else:
+            assert evidence.status == "point_outside_native_interval"
+            assert hte_result.ate_ci_lower is None
+            assert report.confidence_interval is None
 
 
 def test_causal_bcf_recovers_linear_cate_reasonably():
@@ -108,19 +132,138 @@ def test_bcf_sklearn_fallback_reports_backend():
     assert len(hte_result.cate_values) == 200
 
 
-def test_bcf_confidence_intervals_cover_truth():
-    """BCF bootstrap CIs should cover the true ATE at reasonable rates."""
+def test_bcf_confidence_interval_records_requested_level():
+    """BCF aggregate uncertainty records the level used by its draw interval."""
     state = _make_hte_data(n=300, seed=99)
     result = CausalBCF.pure_step(
         state,
         {"backend": "sklearn", "__seed__": 77, "bootstrap_runs": 50, "confidence_level": 0.95},
     )
     hte_result = result["hte_result"]
-    # Check that standard errors are computed
-    assert hte_result.cate_std_values is not None
-    std_errors = np.asarray(hte_result.cate_std_values, dtype=float)
-    assert np.all(np.isfinite(std_errors))
-    assert np.all(std_errors >= 0.0)
+    evidence = hte_result.ate_interval_evidence
+    assert evidence is not None
+    assert evidence.requested_confidence_level == 0.95
+    if evidence.status == "native_interval":
+        assert result["report"].confidence_level == 0.95
+        assert hte_result.ate_ci_lower is not None
+        assert hte_result.ate_ci_upper is not None
+    else:
+        assert evidence.status in {"interval_unavailable", "point_outside_native_interval"}
+        assert result["report"].confidence_interval is None
+        assert result["report"].confidence_level is None
+
+
+def test_bcf_draw_intervals_follow_requested_confidence_and_aggregate_cate_draws(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = _make_hte_data(n=48, seed=100)
+    n_obs = state["covariates"].shape[0]
+    tau = np.linspace(-0.6, 0.9, n_obs)
+    draw_offsets = np.linspace(-1.4, 1.4, 101)
+    draw_scale = np.linspace(0.4, 1.6, n_obs)
+    tau_draws = tau[None, :] + draw_offsets[:, None] * draw_scale[None, :]
+
+    monkeypatch.setattr(
+        "polisyos.foundry.methods.catalog.causal.causal_bcf._fit_stochtree_bcf",
+        lambda *args, **kwargs: (
+            np.zeros(n_obs, dtype=float),
+            tau,
+            tau_draws,
+            np.zeros(state["covariates"].shape[1], dtype=float),
+            [],
+            None,
+        ),
+    )
+    low = CausalBCF.pure_step(
+        state,
+        {
+            "backend": "stochtree",
+            "confidence_level": 0.8,
+            "feature_importance_mode": "model_based",
+        },
+    )
+    high = CausalBCF.pure_step(
+        state,
+        {
+            "backend": "stochtree",
+            "confidence_level": 0.95,
+            "feature_importance_mode": "model_based",
+        },
+    )
+
+    low_hte = low["hte_result"]
+    high_hte = high["hte_result"]
+    expected_low_ate = np.quantile(tau_draws.mean(axis=1), (0.1, 0.9))
+    expected_high_ate = np.quantile(tau_draws.mean(axis=1), (0.025, 0.975))
+    expected_low_cate = np.quantile(tau_draws, (0.1, 0.9), axis=0)
+    expected_high_cate = np.quantile(tau_draws, (0.025, 0.975), axis=0)
+
+    assert low_hte.schema_version == "2.0"
+    assert low["report"].schema_version == "2.0"
+    assert low_hte.ate_interval_evidence is not None
+    assert low["report"].ate_interval_evidence == low_hte.ate_interval_evidence
+    assert low_hte.ate_interval_evidence.native_route == "posterior_draws"
+    assert low_hte.ate_interval_evidence.status == "native_interval"
+    assert low["report"].inference_method == "bayesian_posterior"
+    assert low["report"].confidence_level == 0.8
+    assert high["report"].confidence_level == 0.95
+    assert (low_hte.ate_ci_lower, low_hte.ate_ci_upper) == pytest.approx(expected_low_ate)
+    assert (high_hte.ate_ci_lower, high_hte.ate_ci_upper) == pytest.approx(expected_high_ate)
+    assert low_hte.cate_ci_lower_values == pytest.approx(expected_low_cate[0])
+    assert low_hte.cate_ci_upper_values == pytest.approx(expected_low_cate[1])
+    assert high_hte.cate_ci_lower_values == pytest.approx(expected_high_cate[0])
+    assert high_hte.cate_ci_upper_values == pytest.approx(expected_high_cate[1])
+    assert low_hte.ate_ci_upper - low_hte.ate_ci_lower < (
+        high_hte.ate_ci_upper - high_hte.ate_ci_lower
+    )
+    assert low_hte.cate_ci_upper_values[0] - low_hte.cate_ci_lower_values[0] < (
+        high_hte.cate_ci_upper_values[0] - high_hte.cate_ci_lower_values[0]
+    )
+
+
+def test_bcf_outside_point_keeps_candidate_but_withholds_draw_intervals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = _make_hte_data(n=48, seed=101)
+    n_obs = state["covariates"].shape[0]
+    tau = np.full(n_obs, 2.0, dtype=float)
+    tau_draws = np.tile(np.linspace(0.0, 1.0, 101)[:, None], (1, n_obs))
+    monkeypatch.setattr(
+        "polisyos.foundry.methods.catalog.causal.causal_bcf._fit_stochtree_bcf",
+        lambda *args, **kwargs: (
+            np.zeros(n_obs, dtype=float),
+            tau,
+            tau_draws,
+            np.zeros(state["covariates"].shape[1], dtype=float),
+            [],
+            None,
+        ),
+    )
+
+    result = CausalBCF.pure_step(
+        state,
+        {
+            "backend": "stochtree",
+            "confidence_level": 0.8,
+            "feature_importance_mode": "model_based",
+        },
+    )
+    hte_result = result["hte_result"]
+    evidence = hte_result.ate_interval_evidence
+
+    assert hte_result.ate == pytest.approx(2.0)
+    assert evidence is not None
+    assert result["report"].ate_interval_evidence == evidence
+    assert evidence.status == "point_outside_native_interval"
+    assert evidence.native_interval == pytest.approx((0.1, 0.9))
+    assert hte_result.ate_ci_lower is None
+    assert hte_result.cate_values == pytest.approx(tau)
+    assert hte_result.cate_ci_lower_values == []
+    assert hte_result.metadata["cate_interval_source"] == "interval_unavailable"
+    assert result["report"].point_estimate == pytest.approx(2.0)
+    assert result["report"].confidence_interval is None
+    assert result["report"].confidence_level is None
+    assert result["report"].inference_method == "none"
 
 
 def test_bcf_sklearn_fallback_does_not_hallucinate_large_hte_when_tau_is_constant():
@@ -163,10 +306,14 @@ def test_fit_stochtree_bcf_uses_tau_term_predictions_and_propensity(monkeypatch)
                 if terms == "mu":
                     return mu
             if type == "posterior" and terms == "tau":
-                return np.vstack([tau - 0.05, tau, tau + 0.05])
+                return np.column_stack([tau - 0.05, tau, tau + 0.05])
             raise AssertionError(f"unexpected predict request: type={type!r}, terms={terms!r}")
 
     monkeypatch.setitem(sys.modules, "stochtree", types.SimpleNamespace(BCFModel=FakeBCFModel))
+    monkeypatch.setattr(
+        "polisyos.foundry.methods.catalog.causal.causal_bcf.distribution_version",
+        lambda package: "0.4.0" if package == "stochtree" else "",
+    )
 
     state = _make_hte_data(n=120, seed=11)
     X = np.asarray(state["covariates"], dtype=float)
@@ -182,16 +329,54 @@ def test_fit_stochtree_bcf_uses_tau_term_predictions_and_propensity(monkeypatch)
     )
 
     assert result is not None
-    mu_hat, tau_hat, tau_std, _, warnings, predict_tau = result
+    mu_hat, tau_hat, tau_draws, _, warnings, predict_tau = result
     assert FakeBCFModel.last_instance is not None
     assert FakeBCFModel.last_instance.sample_kwargs["propensity_train"] is not None
     assert FakeBCFModel.last_instance.sample_kwargs["propensity_test"] is not None
     assert np.allclose(tau_hat, np.linspace(-0.2, 0.2, X.shape[0]))
     assert np.allclose(mu_hat, np.linspace(1.0, 2.0, X.shape[0]))
-    assert tau_std.shape == tau_hat.shape
-    assert np.all(tau_std > 0.0)
+    assert tau_draws is not None
+    assert tau_draws.shape == (3, X.shape[0])
+    assert np.allclose(tau_draws[:, 0], (-0.25, -0.2, -0.15))
+    assert np.all(np.std(tau_draws, axis=0, ddof=1) > 0.0)
     assert "stochtree backend uses explicit propensity augmentation" in " ".join(warnings)
     assert predict_tau(X[:8]).shape == (8,)
+
+
+def test_stochtree_prediction_mapping_requires_the_requested_term() -> None:
+    wrong_term_payload = {
+        "mu": np.array([1.0, 2.0]),
+        "cate": np.array([0.1, 0.2]),
+        "y_hat": np.array([1.1, 2.2]),
+    }
+
+    with pytest.raises(KeyError, match="missing requested term 'tau'"):
+        _coerce_stochtree_prediction(wrong_term_payload, term="tau")
+
+
+def test_stochtree_040_draw_axis_and_unknown_release_refusal() -> None:
+    assert _stochtree_posterior_draw_axis("0.4.0") == 1
+    assert _stochtree_posterior_draw_axis("0.5.0") is None
+    assert _stochtree_posterior_draw_axis(None) is None
+
+
+@pytest.mark.parametrize("draw_axis", (0, 1))
+def test_normalize_tau_draws_withholds_square_ambiguous_layout(draw_axis: int) -> None:
+    square = np.arange(25, dtype=float).reshape(5, 5)
+    assert _normalize_tau_draws(square, n_obs=5, draw_axis=draw_axis) is None
+
+
+def test_normalize_tau_draws_uses_declared_backend_axis() -> None:
+    obs_by_draw = np.arange(15, dtype=float).reshape(5, 3)
+
+    stochtree_draws = _normalize_tau_draws(obs_by_draw, n_obs=5, draw_axis=1)
+    refit_draws = _normalize_tau_draws(obs_by_draw.T, n_obs=5, draw_axis=0)
+
+    assert stochtree_draws is not None
+    assert refit_draws is not None
+    assert np.array_equal(stochtree_draws, obs_by_draw.T)
+    assert np.array_equal(refit_draws, obs_by_draw.T)
+    assert _normalize_tau_draws(obs_by_draw, n_obs=5, draw_axis=0) is None
 
 
 def test_bcf_requested_stochtree_fallback_reports_actual_backend(monkeypatch):
@@ -207,7 +392,13 @@ def test_bcf_requested_stochtree_fallback_reports_actual_backend(monkeypatch):
         lambda *args, **kwargs: (
             np.zeros(n, dtype=float),
             np.zeros(n, dtype=float),
-            np.full(n, 0.1, dtype=float),
+            np.vstack(
+                (
+                    np.full(n, -0.1, dtype=float),
+                    np.zeros(n, dtype=float),
+                    np.full(n, 0.1, dtype=float),
+                )
+            ),
             np.zeros(state["covariates"].shape[1], dtype=float),
             [],
             lambda X_new: np.zeros(X_new.shape[0], dtype=float),
@@ -222,6 +413,10 @@ def test_bcf_requested_stochtree_fallback_reports_actual_backend(monkeypatch):
     )
 
     assert result["hte_result"].metadata["backend_used"] == "sklearn"
+    evidence = result["hte_result"].ate_interval_evidence
+    assert evidence is not None
+    assert evidence.source == "bcf"
+    assert evidence.native_route == "refit_bootstrap"
 
 
 def test_causal_bcf_preserves_distinct_stochtree_warnings_once(monkeypatch):
@@ -237,7 +432,13 @@ def test_causal_bcf_preserves_distinct_stochtree_warnings_once(monkeypatch):
         lambda *args, **kwargs: (
             np.zeros(n_obs, dtype=float),
             np.linspace(-0.2, 0.2, n_obs),
-            np.full(n_obs, 0.1, dtype=float),
+            np.vstack(
+                (
+                    np.linspace(-0.3, 0.1, n_obs),
+                    np.linspace(-0.2, 0.2, n_obs),
+                    np.linspace(-0.1, 0.3, n_obs),
+                )
+            ),
             np.zeros(state["covariates"].shape[1] + 1, dtype=float),
             expected_warnings,
             lambda X_new: np.zeros(X_new.shape[0], dtype=float),
@@ -300,9 +501,22 @@ def test_causal_bcf_uses_numpy_ridge_when_requested_optional_backends_are_missin
     assert hte_result.econml_estimator_class == (
         f"{_fit_two_stage_linear_bcf.__module__}.{_fit_two_stage_linear_bcf.__qualname__}"
     )
-    assert report.inference_method == "bcf_numpy_ridge"
+    assert report.inference_method == "none"
     assert report.method_params["backend"] == "numpy_ridge"
     assert report.metadata["backend_used"] == "numpy_ridge"
+    evidence = hte_result.ate_interval_evidence
+    assert evidence is not None
+    assert report.ate_interval_evidence == evidence
+    assert evidence.source == "bcf"
+    assert evidence.status == "interval_unavailable"
+    assert hte_result.ate_ci_lower is None
+    assert hte_result.confidence_level is None
+    assert hte_result.cate_ci_lower_values == []
+    assert hte_result.cate_std_values == []
+    assert hte_result.metadata["cate_interval_source"] == "interval_unavailable"
+    assert report.confidence_interval is None
+    assert report.confidence_level is None
+    assert report.point_estimate == pytest.approx(hte_result.ate)
     assert "stochtree backend unavailable, using numpy_ridge fallback" in warnings
     assert any("sklearn fallback unavailable" in warning for warning in warnings)
     assert np.isfinite(hte_result.ate)

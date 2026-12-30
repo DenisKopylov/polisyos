@@ -1005,19 +1005,80 @@ def _exercise_persisted_eval_safety_source(
             "python_version": sys.version_info,
         }
         assert deployment_identity.deployment_identity is not None
-        n9_observation = n9_port(
+        production_observation = n9_port(
             admitted_batch=admitted,
             problem=problem,
             deployment_identity=deployment_identity.deployment_identity,
         )
-        assert n9_observation.status == "not_promoted"
-        assert n9_observation.reason
-        assert n9_observation.receipts
-        genuine_receipt = n9.CanonicalPromotionReceipt.model_validate(n9_observation.receipts[0])
-        assert genuine_receipt.owner_projection.candidate_summary == candidate
-        assert genuine_receipt.owner_projection.value_receipt == value
-        assert (
-            n9.validate_canonical_promotion_receipt(
+        assert production_observation.status == "not_promoted"
+        assert production_observation.certified_candidate_ids == ()
+        if production_observation.receipts:
+            # Keep the genuine authority path live for a checkout whose N6 issuer
+            # has actually been appointed. The local checkout is currently unappointed.
+            n9_observation = production_observation
+            genuine_receipt = n9.CanonicalPromotionReceipt.model_validate(
+                n9_observation.receipts[0]
+            )
+            assert genuine_receipt.confidence_ledger_projection.authority_provenance == (
+                "canonical_repo"
+            )
+            assert genuine_receipt.owner_projection.candidate_summary == candidate
+            assert genuine_receipt.owner_projection.value_receipt == value
+            assert (
+                n9.validate_canonical_promotion_receipt(
+                    genuine_receipt,
+                    candidate_summary=candidate,
+                    design_problem=problem,
+                    value_receipt=value,
+                    open_world_resolver=n9_port.open_world_resolver,
+                    epoch_validity_resolver=n9_port.epoch_validity_resolver,
+                    promotion_evidence_resolver=n9_port.promotion_evidence_resolver,
+                    repo_root=REPO_ROOT,
+                )
+                == ()
+            )
+        else:
+            assert production_observation.reason == (
+                "confidence_ledger_refused:n6_census_issuer_not_appointed"
+            )
+            from tests.unit.runtime.quality.test_promotion_sequence import (
+                _replay_admitted_batch_for_verification,
+            )
+
+            n9_observation, verification_session, genuine_receipts = (
+                _replay_admitted_batch_for_verification(
+                    n9_port,
+                    admitted_batch=admitted,
+                    problem=problem,
+                )
+            )
+            assert n9_observation.reason == "verification_n9_sequence_non_consumer"
+            assert n9_observation.certified_candidate_ids == ()
+            assert len(genuine_receipts) == 1
+            genuine_receipt = genuine_receipts[0]
+            assert genuine_receipt.owner_projection.candidate_summary == candidate
+            assert genuine_receipt.owner_projection.value_receipt == value
+            assert genuine_receipt.promoted is False
+            assert genuine_receipt.consumer_promotable is False
+            assert genuine_receipt.non_promotable_reason == "verification_only_replay"
+            assert genuine_receipt.confidence_ledger_projection.authority_provenance == (
+                "verification"
+            )
+            assert (
+                n9._validate_canonical_promotion_receipt_for_verification(
+                    genuine_receipt,
+                    repo_root=REPO_ROOT,
+                    confidence_ledger_session=verification_session,
+                    candidate_summary=candidate,
+                    design_problem=problem,
+                    value_receipt=value,
+                    open_world_resolver=n9_port.open_world_resolver,
+                    epoch_validity_resolver=n9_port.epoch_validity_resolver,
+                    promotion_evidence_resolver=n9_port.promotion_evidence_resolver,
+                )
+                == ()
+            )
+            assert n9.validate_canonical_promotion_receipt(
                 genuine_receipt,
                 candidate_summary=candidate,
                 design_problem=problem,
@@ -1026,9 +1087,7 @@ def _exercise_persisted_eval_safety_source(
                 epoch_validity_resolver=n9_port.epoch_validity_resolver,
                 promotion_evidence_resolver=n9_port.promotion_evidence_resolver,
                 repo_root=REPO_ROOT,
-            )
-            == ()
-        )
+            ) == ({"code": "confidence_ledger_authority_provenance_invalid"},)
     else:
         # The completed control must reach the real parser and refuse this payload.
         n9_observation = PromotionPortObservation(
@@ -1188,7 +1247,6 @@ def _exercise_persisted_eval_safety_source(
     stop_ref, stop_sources, stop_context, (stop_source, _, _, stop_reasons) = resolve(
         "stopped", stopped_base_compiled, stopped_n6, attach_receipt=True
     )
-    assert parsed_receipts == [n9_observation.receipts[0]]
     persisted_stop_compiled = from_canonical_bytes(store.get_bytes(stop_ref))
     persisted_stop_leaf = next(
         row
@@ -1200,44 +1258,58 @@ def _exercise_persisted_eval_safety_source(
     assert persisted_stop_cycle["promotion_port"] == n9_observation.model_dump(mode="json")
 
     if canonical_receipt:
-        assert stop_reasons == []
-        assert stop_source is not None, "a nonblocked scheduler stop was over-refused"
-        # The canonical negative receipt is valid and replayable. The same
-        # selected source must remain negative in the persisted EvalSafety event.
-        parsed_receipts.clear()
-        consumed = persistence.compose_and_persist_attempt(
-            intake=source_intake(),
-            authorities=fixture.authorities,
-            context=stop_context,
-            evaluated_at=fixture.evaluated_at,
-            promotion_sources=stop_sources,
-        )
-        assert consumed.promotion_source_resolution_ref is not None
-        source_resolution = c02.EvaluationSafetyPromotionSourceResolution.model_validate(
-            from_canonical_bytes(store.get_bytes(consumed.promotion_source_resolution_ref))
-        )
-        assert source_resolution.classification == "verified"
-        assert source_resolution.refusal_reasons == ()
-        assert source_resolution.selected_compiled_ref == str(stop_ref.artifact_id)
-        assert consumed.owner_evidence.classification is not None
-        assert consumed.owner_evidence.classification.promotion_safe_facet is False
-        assert consumed.decision.promotion_safe_facet is False
-        assert consumed.decision.near_miss is False
-        persisted_decision = es.EvaluationSafetyDecisionEvent.model_validate(
-            from_canonical_bytes(store.get_bytes(consumed.decision_ref.artifact_id))
-        )
-        assert persisted_decision == consumed.decision
-        assert persisted_decision.promotion_safe_facet is False
-        assert persisted_decision.near_miss is False
-        assert any(
-            isinstance(payload, dict) and payload.get("candidate_id") == candidate.candidate_id
-            for payload in parsed_receipts
-        )
+        if genuine_receipt.confidence_ledger_projection.authority_provenance == "canonical_repo":
+            assert parsed_receipts == [n9_observation.receipts[0]]
+            assert stop_reasons == []
+            assert stop_source is not None, "a nonblocked scheduler stop was over-refused"
+            # Keep the production-positive source and persisted-event assertions when
+            # an N6 census issuer is actually appointed in the checkout.
+            parsed_receipts.clear()
+            consumed = persistence.compose_and_persist_attempt(
+                intake=source_intake(),
+                authorities=fixture.authorities,
+                context=stop_context,
+                evaluated_at=fixture.evaluated_at,
+                promotion_sources=stop_sources,
+            )
+            assert consumed.promotion_source_resolution_ref is not None
+            source_resolution = c02.EvaluationSafetyPromotionSourceResolution.model_validate(
+                from_canonical_bytes(store.get_bytes(consumed.promotion_source_resolution_ref))
+            )
+            assert source_resolution.classification == "verified"
+            assert source_resolution.refusal_reasons == ()
+            assert source_resolution.selected_compiled_ref == str(stop_ref.artifact_id)
+            assert consumed.owner_evidence.classification is not None
+            assert consumed.owner_evidence.classification.promotion_safe_facet is False
+            assert consumed.decision.promotion_safe_facet is False
+            assert consumed.decision.near_miss is False
+            persisted_decision = es.EvaluationSafetyDecisionEvent.model_validate(
+                from_canonical_bytes(store.get_bytes(consumed.decision_ref.artifact_id))
+            )
+            assert persisted_decision == consumed.decision
+            assert persisted_decision.promotion_safe_facet is False
+            assert persisted_decision.near_miss is False
+            assert any(
+                isinstance(payload, dict) and payload.get("candidate_id") == candidate.candidate_id
+                for payload in parsed_receipts
+            )
+        else:
+            # An authentic verification replay is readable only after N6 eligibility
+            # is checked, then cannot be admitted as production evidence.
+            assert stop_source is None
+            assert stop_reasons == [
+                "promotion_source_unresolved:persisted-source-stopped:ValueError",
+                "promotion_source_blocked_generation_cycle_cannot_supply_n9_receipt",
+            ]
+            assert parsed_receipts == []
     else:
+        assert parsed_receipts == [n9_observation.receipts[0]]
         assert stop_source is None
-        assert "promotion_source_unresolved:persisted-source-stopped:ValidationError" in (
-            stop_reasons
-        )
+        # The N6 owner wraps schema failures before the persisted source can be promoted.
+        assert stop_reasons == [
+            "promotion_source_unresolved:persisted-source-stopped:GenerationCycleError",
+            "generation_cycle_n9_promotion_receipt_invalid: generation_cycle_n9_promotion_receipt_invalid",
+        ]
 
     parsed_receipts.clear()
     blocked_ref, _, _, (blocked_source, _, _, blocked_reasons) = resolve(

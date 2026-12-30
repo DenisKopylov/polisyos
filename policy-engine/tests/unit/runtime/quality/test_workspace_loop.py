@@ -188,7 +188,7 @@ def test_s2_design_search_has_distinct_executable_registration_and_preserves_ref
     )
 
 
-def test_workspace_loop_decomposes_children_and_composes_certificate(tmp_path: Path) -> None:
+def test_workspace_loop_keeps_unverified_fixture_boundaries_open(tmp_path: Path) -> None:
     loop = _workspace_loop_with_cas(tmp_path)
     children = loop.decompose_fixture(
         parent_workspace_id="ws-gyg-independent",
@@ -210,9 +210,12 @@ def test_workspace_loop_decomposes_children_and_composes_certificate(tmp_path: P
 
     assert all(isinstance(child, SubDesignContract) for child in children)
     assert isinstance(certificate, CompositionCertificate)
-    assert certificate.verdict == "composable"
-    assert certificate.composition_receipt_ref
+    assert certificate.verdict == "not_composable"
     assert certificate.coupling_gate["verdict"] == "valid"
+    assert certificate.authority_flow == []
+    assert "authority_evidence_unverified" in {
+        obligation.obligation_type for obligation in certificate.unresolved_obligations
+    }
 
 
 def test_child_acquisition_required_forces_parent_to_fund_cap_or_escalate(tmp_path: Path) -> None:

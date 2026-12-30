@@ -50,6 +50,7 @@ owner = "team-runtime-quality"
 regenerate = "uv run python tools/quality/validation/check_layer3_gy_composition_artifacts.py --repo-root . --write --output-format json"
 stale_output_behavior = "fail"
 outputs = [
+  "architecture/policy_design_case/layer3_gy_composition_boundary_evidence.json",
   "architecture/policy_design_case/layer3_gy_composition_certificates.json",
 ]
 

@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
+
+import pytest
 
 from polisyos.pdc import (
     ArtifactRef,
@@ -20,6 +24,7 @@ from polisyos.pdc import (
     SubDesignContract,
     gy_content_hash,
 )
+from polisyos.runtime.quality.design_axes import coupling_composition as composition_owner
 from polisyos.runtime.quality.design_axes.coupling_composition import (
     CouplingEdge,
     CouplingGraph,
@@ -27,11 +32,17 @@ from polisyos.runtime.quality.design_axes.coupling_composition import (
 )
 from polisyos.runtime.quality.evidence_independence import build_evidence_independence_map
 from tests._helpers.hds_quality import sha
+from tools.quality.validation.check_layer3_gy_composition_artifacts import (
+    BOUNDARY_EVIDENCE_PATH,
+    CERTIFICATES_PATH,
+    _boundary_evidence_cases,
+)
 
 RULE_REF = "policyos.gy.composition.test.v1"
 COMPOSITION_CERTIFICATES_REF = (
     "repo://architecture/policy_design_case/layer3_gy_composition_certificates.json"
 )
+SUBDESIGN_VERIFIER_REF = f"repo://{BOUNDARY_EVIDENCE_PATH}"
 CLAIM_REF = "claim://program/system-effect"
 P14_VERIFICATION_REF = (
     "repo://architecture/policy_design_case/layer3_gy_composition_certificates.json"
@@ -186,7 +197,7 @@ def _subdesign(
         search_exit=search_exit,
         unresolved_obligations=[],
         internal_trace_ref=trace_ref
-        or f"{COMPOSITION_CERTIFICATES_REF}#subdesign-ws-parent-{subdesign_id}",
+        or f"{SUBDESIGN_VERIFIER_REF}#subdesign-ws-parent-{subdesign_id}",
     )
 
 
@@ -208,6 +219,11 @@ def _coupling_graph(
     )
 
 
+def _verified_graph(case: str = "independent") -> CouplingGraph:
+    graphs, _ = _boundary_evidence_cases()
+    return graphs[case]
+
+
 def _claim(
     *,
     grounding_authority: AuthorityBoundary | None,
@@ -218,6 +234,9 @@ def _claim(
     payload: dict[str, Any] = {
         "claim_ref": CLAIM_REF,
         "required_grounding": required_grounding or ["system_dynamics"],
+        "target_policy_program_ref": "pdc://gyg/independent/design",
+        "outcome_variable": "total_units",
+        "numeric_effect": 7,
         "grounding_refs": [grounding_ref] if grounding_authority else [],
     }
     if grounding_authority is not None:
@@ -310,7 +329,7 @@ def test_independent_chapters_compose_through_ports_with_certificate() -> None:
     certificate = compose_subdesigns(
         subdesigns=[_subdesign("chapter-a"), _subdesign("chapter-b")],
         claims=[],
-        graph=_coupling_graph("independent"),
+        graph=_verified_graph(),
         parent_workspace_id="ws-parent",
     )
 
@@ -318,10 +337,13 @@ def test_independent_chapters_compose_through_ports_with_certificate() -> None:
     assert certificate.verdict == "composable"
     assert certificate.composition_receipt_ref
     assert certificate.coupling_gate["verdict"] == "valid"
-    assert {flow["from_port"] for flow in certificate.authority_flow} == {
+    assert len(certificate.authority_flow) == 1
+    flow = certificate.authority_flow[0]
+    assert (flow.from_port, flow.to_port, flow.coupling_kind) == (
         "port-chapter-a",
         "port-chapter-b",
-    }
+        "independent",
+    )
 
 
 def test_in_memory_subdesign_port_authority_pseudo_ref_fails_closed() -> None:
@@ -337,7 +359,7 @@ def test_in_memory_subdesign_port_authority_pseudo_ref_fails_closed() -> None:
             ),
         ],
         claims=[],
-        graph=_coupling_graph("pseudo-ref-authority"),
+        graph=_verified_graph(),
         parent_workspace_id="ws-parent",
     )
 
@@ -412,21 +434,13 @@ def test_feedback_edge_without_consistency_evidence_cannot_be_laundered_by_name(
 
 
 def test_feedback_word_in_verified_independent_edge_does_not_overblock() -> None:
-    edge = CouplingEdge(
-        boundary_ref="boundary://independent-survey",
-        source_module_ref="ws-chapter-a",
-        target_module_ref="ws-chapter-b",
-        relation="independent_feedback_survey",
-        interaction_strength="none",
-        feedback_intensity="none",
-        feedback=False,
-        evidence_ref="evidence://independent-survey",
-    )
+    graph = _verified_graph()
+    assert "feedback" in graph.interaction_edges[0].relation
 
     certificate = compose_subdesigns(
         subdesigns=[_subdesign("chapter-a"), _subdesign("chapter-b")],
         claims=[],
-        graph=_coupling_graph("independent-survey", edges=(edge,)),
+        graph=graph,
         parent_workspace_id="ws-parent",
     )
 
@@ -569,7 +583,7 @@ def test_emergent_claim_is_capped_to_own_grounding_not_inherited_from_parts() ->
                 grounding_ref=SIMULATION_GROUNDING_VERIFICATION_REF,
             )
         ],
-        graph=_coupling_graph("emergent"),
+        graph=_verified_graph(),
         parent_workspace_id="ws-parent",
     )
 
@@ -589,7 +603,7 @@ def test_missing_p14_independence_map_blocks_emergent_support_inflation() -> Non
     certificate = compose_subdesigns(
         subdesigns=[_subdesign("chapter-a"), _subdesign("chapter-b")],
         claims=[_claim(grounding_authority=grounding)],
-        graph=_coupling_graph("missing-p14-map"),
+        graph=_verified_graph(),
         parent_workspace_id="ws-parent",
     )
 
@@ -607,7 +621,7 @@ def test_missing_emergent_grounding_fails_closed() -> None:
     certificate = compose_subdesigns(
         subdesigns=[_subdesign("chapter-a"), _subdesign("chapter-b")],
         claims=[_claim(grounding_authority=None)],
-        graph=_coupling_graph("missing-grounding"),
+        graph=_verified_graph(),
         parent_workspace_id="ws-parent",
     )
 
@@ -636,7 +650,7 @@ def test_inline_emergent_grounding_fake_ref_fails_closed() -> None:
                 independence_map=_bound_independence_map("composition-inline-fake-map"),
             )
         ],
-        graph=_coupling_graph("inline-fake-grounding"),
+        graph=_verified_graph(),
         parent_workspace_id="ws-parent",
     )
 
@@ -666,7 +680,7 @@ def test_non_independent_evidence_count_collapses_before_support_can_compose() -
     certificate = compose_subdesigns(
         subdesigns=[_subdesign("chapter-a"), _subdesign("chapter-b")],
         claims=[_claim(grounding_authority=grounding, independence_map=independence_map)],
-        graph=_coupling_graph("p14"),
+        graph=_verified_graph(),
         parent_workspace_id="ws-parent",
     )
 
@@ -686,7 +700,7 @@ def test_independent_evidence_count_remains_raw_when_sources_are_distinct() -> N
                 independence_map=_bound_independence_map("composition-independent-map"),
             )
         ],
-        graph=_coupling_graph("p14-independent"),
+        graph=_verified_graph(),
         parent_workspace_id="ws-parent",
     )
 
@@ -705,7 +719,7 @@ def test_unbound_valid_p14_map_does_not_support_composed_claim() -> None:
                 independence_map=_independent_evidence_map("composition-unbound-map"),
             )
         ],
-        graph=_coupling_graph("p14-unbound"),
+        graph=_verified_graph(),
         parent_workspace_id="ws-parent",
     )
 
@@ -739,7 +753,7 @@ def test_fabricated_p14_binding_records_do_not_support_composed_claim() -> None:
                 independence_map=independence_map,
             )
         ],
-        graph=_coupling_graph("p14-fabricated"),
+        graph=_verified_graph(),
         parent_workspace_id="ws-parent",
     )
 
@@ -766,31 +780,21 @@ def test_unknown_coupling_fails_closed_instead_of_composing() -> None:
 
 
 def test_empty_authoritative_for_after_port_meet_fails_closed() -> None:
-    edge = CouplingEdge(
-        boundary_ref="boundary://sequential",
-        source_module_ref="ws-chapter-a",
-        target_module_ref="ws-chapter-b",
-        relation="upstream_caps_downstream",
-        interaction_strength="strong",
-        feedback_intensity="none",
-        feedback=False,
-        evidence_ref="evidence://sequential",
-    )
     chapter_a = _subdesign(
         "chapter-a",
         boundary=_authority("boundary-a", authoritative_for=["chapter_a_only"]),
-        trace_ref=f"{COMPOSITION_CERTIFICATES_REF}#subdesign-ws-parent-chapter-a-empty-meet",
+        trace_ref=f"{SUBDESIGN_VERIFIER_REF}#subdesign-ws-parent-chapter-a-empty-meet",
     )
     chapter_b = _subdesign(
         "chapter-b",
         boundary=_authority("boundary-b", authoritative_for=["chapter_b_only"]),
-        trace_ref=f"{COMPOSITION_CERTIFICATES_REF}#subdesign-ws-parent-chapter-b-empty-meet",
+        trace_ref=f"{SUBDESIGN_VERIFIER_REF}#subdesign-ws-parent-chapter-b-empty-meet",
     )
 
     certificate = compose_subdesigns(
         subdesigns=[chapter_a, chapter_b],
         claims=[],
-        graph=_coupling_graph("empty-meet", edges=(edge,)),
+        graph=_verified_graph("sequential"),
         parent_workspace_id="ws-parent",
     )
 
@@ -844,7 +848,7 @@ def test_child_acquisition_strips_all_composed_authority() -> None:
                 independence_map=_bound_independence_map("composition-child-acquisition-map"),
             )
         ],
-        graph=_coupling_graph("child-acquisition"),
+        graph=_verified_graph(),
         parent_workspace_id="ws-parent",
     )
 
@@ -854,6 +858,216 @@ def test_child_acquisition_strips_all_composed_authority() -> None:
     assert "child_acquisition_required" in {
         obligation.obligation_type for obligation in certificate.unresolved_obligations
     }
+
+
+def test_ordered_coupling_does_not_inherit_unlimited_authority() -> None:
+    certificate = compose_subdesigns(
+        subdesigns=[_subdesign("chapter-a"), _subdesign("chapter-b")],
+        claims=[],
+        graph=_verified_graph("sequential"),
+        parent_workspace_id="ws-parent",
+    )
+
+    assert certificate.verdict == "composable_with_limits"
+    assert certificate.authority_flow[0].coupling_kind == "sequential"
+
+
+def test_observed_roster_without_boundary_evidence_remains_unknown() -> None:
+    certificate = compose_subdesigns(
+        subdesigns=[_subdesign("chapter-a"), _subdesign("chapter-b")],
+        claims=[],
+        graph=_coupling_graph("observed-without-edges"),
+        parent_workspace_id="ws-parent",
+    )
+
+    assert certificate.verdict == "not_composable"
+    assert certificate.coupling_gate.invalid_reason == "unknown_coupling_requires_discovery"
+    assert certificate.authority_flow == []
+
+
+def test_boundary_proof_does_not_extend_to_unobserved_children() -> None:
+    graph = _verified_graph("sequential")
+    certificate = compose_subdesigns(
+        subdesigns=[_subdesign("chapter-a"), _subdesign("chapter-b"), _subdesign("chapter-c")],
+        claims=[],
+        graph=graph.model_copy(update={"module_refs": [*graph.module_refs, "ws-chapter-c"]}),
+        parent_workspace_id="ws-parent",
+    )
+
+    assert certificate.verdict == "not_composable"
+    assert certificate.authority_flow == []
+    assert "coupling_boundary_coverage_incomplete" in {
+        obligation.obligation_type for obligation in certificate.unresolved_obligations
+    }
+
+
+def test_joint_claim_closes_only_after_matching_evidence_and_reopens_on_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo_root = composition_owner.REPO_ROOT
+    # Use the real repo-ref reader against independently copied inputs. No
+    # resolver override or inline grant takes the place of reading the bytes.
+    for relative in (
+        "architecture/generated_artifacts.toml",
+        CERTIFICATES_PATH,
+        BOUNDARY_EVIDENCE_PATH,
+    ):
+        copied = tmp_path / relative
+        copied.parent.mkdir(parents=True, exist_ok=True)
+        copied.write_bytes((repo_root / relative).read_bytes())
+    monkeypatch.setattr(composition_owner, "REPO_ROOT", tmp_path)
+    graph = _verified_graph()
+    edge = graph.interaction_edges[0]
+    children = [_subdesign("chapter-a"), _subdesign("chapter-b")]
+    claim = _claim(
+        grounding_authority=_authority("boundary-independent-evidence"),
+        independence_map=_bound_independence_map("composition-joint-removal"),
+    )
+
+    def evaluate(
+        selected: CouplingGraph,
+        *,
+        grounded: bool = True,
+        subdesigns: list[SubDesignContract] | None = None,
+    ) -> CompositionCertificate:
+        outcome = compose_subdesigns(
+            subdesigns=children if subdesigns is None else subdesigns,
+            claims=[claim if grounded else {**claim, "grounding_refs": []}],
+            graph=selected,
+            parent_workspace_id="ws-parent",
+        )
+        return CompositionCertificate.model_validate_json(outcome.model_dump_json())
+
+    no_boundary = evaluate(
+        graph.model_copy(
+            update={
+                "interaction_edges": [
+                    edge.model_copy(update={"independence_consistency_ref": None})
+                ]
+            }
+        )
+    )
+    no_grounding = evaluate(graph, grounded=False)
+    supported = evaluate(graph)
+    certificate_path = tmp_path / CERTIFICATES_PATH
+    certificate_payload = json.loads(certificate_path.read_text())
+    certificate_payload["certificates"][0] = supported.model_dump(mode="json")
+    certificate_payload["composition_replay_inputs"][supported.certificate_id] = {
+        "graph": graph.model_dump(mode="json"),
+        "subdesign_refs": [child.internal_trace_ref for child in children],
+        "claims": [claim],
+    }
+    certificate_path.write_text(json.dumps(certificate_payload))
+    certificate_ref = f"{COMPOSITION_CERTIFICATES_REF}#{supported.certificate_id}"
+    consumer_context = {
+        "purpose": "composition_certificate",
+        "target_policy_program_ref": graph.design_ref,
+        "claim_refs": [CLAIM_REF],
+    }
+    assert composition_owner.resolve_bind_verify(certificate_ref, context=consumer_context) is None
+    consumer_context["authority_scope"] = "contract_testing"
+    assert composition_owner.resolve_bind_verify(certificate_ref, context=consumer_context)
+    altered_scope = evaluate(
+        graph,
+        subdesigns=[
+            children[0].model_copy(update={"scope": {**children[0].scope, "time_horizon": "2027"}}),
+            children[1],
+        ],
+    )
+    proofs = tmp_path / BOUNDARY_EVIDENCE_PATH
+    original = proofs.read_text()
+    for remove_point in (True, False):
+        evidence = json.loads(original)
+        readings = evidence["coupling_boundary_verifications"][0]["observations"]
+        if remove_point:
+            readings.pop()
+        else:
+            readings[0]["output"][0] = 99
+        proofs.write_text(json.dumps(evidence))
+        assert (
+            composition_owner.resolve_bind_verify(certificate_ref, context=consumer_context) is None
+        )
+    evidence = json.loads(original)
+    evidence["coupling_boundary_verifications"][0]["status"] = "withdrawn"
+    proofs.write_text(json.dumps(evidence))
+    withdrawn = evaluate(graph)
+    assert composition_owner.resolve_bind_verify(certificate_ref, context=consumer_context) is None
+    proofs.unlink()
+    removed = evaluate(graph)
+
+    assert supported.verdict == "composable"
+    assert supported.emergent_claims[0].resulting_authority is not None
+    for outcome in (no_boundary, no_grounding, altered_scope, withdrawn, removed):
+        assert outcome.verdict == "not_composable"
+        assert outcome.authority_flow == []
+        assert all(row.resulting_authority is None for row in outcome.emergent_claims)
+        assert outcome.claim_refs == supported.claim_refs == [CLAIM_REF]
+    assert {row.obligation_type for row in no_boundary.unresolved_obligations} >= {
+        "coupling_boundary_evidence_unverified"
+    }
+    assert {row.obligation_type for row in no_grounding.unresolved_obligations} == {
+        "emergent_grounding_missing"
+    }
+    assert {row.obligation_type for row in altered_scope.unresolved_obligations} >= {
+        "coupling_boundary_evidence_unverified"
+    }
+    assert withdrawn.coupling_gate.invalid_reason == "unknown_coupling_requires_discovery"
+    assert removed.coupling_gate.invalid_reason == "unknown_coupling_requires_discovery"
+
+
+def test_missing_registered_subdesign_fragment_does_not_self_verify() -> None:
+    certificate = compose_subdesigns(
+        subdesigns=[
+            _subdesign("chapter-a", trace_ref=f"{SUBDESIGN_VERIFIER_REF}#unknown-child"),
+            _subdesign("chapter-b"),
+        ],
+        claims=[],
+        graph=_verified_graph(),
+        parent_workspace_id="ws-parent",
+    )
+
+    assert certificate.verdict == "not_composable"
+    assert certificate.authority_flow == []
+    assert "authority_evidence_unverified" in {
+        obligation.obligation_type for obligation in certificate.unresolved_obligations
+    }
+
+
+def test_verified_subdesign_reference_applies_only_to_its_port() -> None:
+    first = _subdesign("chapter-a")
+    certificate = compose_subdesigns(
+        subdesigns=[first, _subdesign("chapter-b", trace_ref=first.internal_trace_ref)],
+        claims=[],
+        graph=_verified_graph(),
+        parent_workspace_id="ws-parent",
+    )
+
+    assert certificate.verdict == "not_composable"
+    assert certificate.authority_flow == []
+    assert [row.obligation_type for row in certificate.unresolved_obligations] == [
+        "authority_evidence_unverified"
+    ]
+
+
+def test_joint_evidence_cannot_move_between_claims_with_the_same_name() -> None:
+    claim = _claim(
+        grounding_authority=_authority("boundary-independent-evidence"),
+        independence_map=_bound_independence_map("composition-changed-estimand"),
+    )
+    certificate = compose_subdesigns(
+        subdesigns=[_subdesign("chapter-a"), _subdesign("chapter-b")],
+        claims=[claim, {**claim, "numeric_effect": 8}],
+        graph=_verified_graph(),
+        parent_workspace_id="ws-parent",
+    )
+
+    assert certificate.verdict == "not_composable"
+    assert certificate.authority_flow == []
+    assert tuple(result.grounding_status for result in certificate.emergent_claims) == (
+        "grounded",
+        "unresolved",
+    )
+    assert all(result.resulting_authority is None for result in certificate.emergent_claims)
 
 
 def _portfolio_design() -> dict[str, object]:

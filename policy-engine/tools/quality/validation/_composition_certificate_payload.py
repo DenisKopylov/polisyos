@@ -5,6 +5,10 @@ from __future__ import annotations
 import json
 from typing import Any
 
+COMPOSITION_CERTIFICATE_ARTIFACT_SCHEMA = (
+    "policyos.policy_design_case.layer3_gy.composition_certificates.v2"
+)
+
 
 def _unique_records_by_id(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     unique: dict[str, dict[str, Any]] = {}
@@ -221,7 +225,7 @@ def _synthetic_subdesign(
         unresolved_obligations=[],
         internal_trace_ref=(
             "repo://architecture/policy_design_case/"
-            "layer3_gy_composition_certificates.json"
+            "layer3_gy_composition_boundary_evidence.json"
             f"#subdesign-ws-parent-{subdesign_id}{suffix}"
         ),
     )
@@ -304,6 +308,8 @@ def _emergent_grounding_verification_record(
     grounding_ref: str,
     evidence_kind: str,
     decision_grade: str,
+    claim_content_sha256: str,
+    scope_digest: str,
 ) -> dict[str, Any]:
     from polisyos.pdc import ArtifactRef
 
@@ -331,6 +337,8 @@ def _emergent_grounding_verification_record(
         "binding": {
             "grounding_ref": grounding_ref,
             "claim_refs": ["claim://program/system-effect"],
+            "claim_content_sha256": claim_content_sha256,
+            "scope_digest": scope_digest,
             "subdesign_refs": ["chapter-a", "chapter-b"],
             "producer_root_refs": [
                 "root-chapter-a",
@@ -506,9 +514,7 @@ def _validate_certificate_payload(
     *,
     path: str,
 ) -> None:
-    if payload.get("schema_version") != (
-        "policyos.policy_design_case.layer3_gy.composition_certificates.v1"
-    ):
+    if payload.get("schema_version") != COMPOSITION_CERTIFICATE_ARTIFACT_SCHEMA:
         issues.append({"code": "layer3_gy_composition_schema_invalid", "path": path})
     if payload.get("writer_role") != "system_verifier":
         issues.append({"code": "layer3_gy_composition_writer_role_invalid", "path": path})
@@ -537,8 +543,13 @@ def _validate_certificate_payload(
                 issues.append({"code": "layer3_gy_composition_receipt_ref_unresolved"})
     if not isinstance(payload.get("p14_independence_verifications"), list):
         issues.append({"code": "layer3_gy_composition_p14_verifications_missing"})
-    if not isinstance(payload.get("subdesign_contract_verifications"), list):
-        issues.append({"code": "layer3_gy_composition_subdesign_verifications_missing"})
+    replay_records = payload.get("composition_replay_inputs")
+    if not isinstance(replay_records, dict) or any(
+        certificate.get("certificate_id") not in replay_records
+        for certificate in certificates
+        if isinstance(certificate, dict) and certificate.get("verdict") == "composable"
+    ):
+        issues.append({"code": "layer3_gy_composition_replay_inputs_missing"})
     if not isinstance(payload.get("independence_consistency_verifications"), list):
         issues.append({"code": "layer3_gy_composition_consistency_verifications_missing"})
     if not isinstance(payload.get("emergent_grounding_verifications"), list):

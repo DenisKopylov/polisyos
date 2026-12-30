@@ -1760,6 +1760,7 @@ promotion_target = "registered canonical GY-G recursion and composition proof ar
 stale_output_behavior = "fail"
 source_of_truth = "src/polisyos/runtime/quality/design_axes/coupling_composition.py, src/polisyos/runtime/quality/recursive_generation_cycle.py, src/polisyos/runtime/quality/joint_simulation_horizon.py, and tools/quality/validation/check_layer3_gy_composition_artifacts.py"
 outputs = [
+  "architecture/policy_design_case/layer3_gy_composition_boundary_evidence.json",
   "architecture/policy_design_case/layer3_gy_composition_certificates.json",
 ]
 regenerate_commands = [

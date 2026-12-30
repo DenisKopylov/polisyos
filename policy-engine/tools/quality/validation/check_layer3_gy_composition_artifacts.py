@@ -16,11 +16,13 @@ import subprocess
 import sys
 import time
 import tomllib
+from itertools import product
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tools.lib.timing import parse_args_for_timing, run_timed_entrypoint
 from tools.quality.validation._composition_certificate_payload import (
+    COMPOSITION_CERTIFICATE_ARTIFACT_SCHEMA,
     _emergent_grounding_verification_record,
     _gyg_p14_evidence_lines,
     _normalise_payload_for_artifact,
@@ -32,8 +34,14 @@ from tools.quality.validation._composition_certificate_payload import (
     _validate_certificate_payload,
 )
 
+if TYPE_CHECKING:
+    from polisyos.runtime.quality.design_axes.coupling_composition import CouplingGraph
+
 FAMILY_ID = "policy-design-case-layer3-gy-composition-artifacts"
 CERTIFICATES_PATH = "architecture/policy_design_case/layer3_gy_composition_certificates.json"
+BOUNDARY_EVIDENCE_PATH = (
+    "architecture/policy_design_case/layer3_gy_composition_boundary_evidence.json"
+)
 
 
 def _run_source_flip(
@@ -248,7 +256,7 @@ def run_source_flip_mutations(repo_root: Path) -> tuple[dict[str, Any], ...]:
 def declared_outputs() -> list[str]:
     """Return the generated artifacts this validator writes in --write mode."""
 
-    return [CERTIFICATES_PATH]
+    return [BOUNDARY_EVIDENCE_PATH, CERTIFICATES_PATH]
 
 
 def validate(
@@ -269,21 +277,30 @@ def validate(
         issues.append({"code": "layer3_gy_composition_family_missing"})
     else:
         outputs = set(family.get("outputs") or [])
-        if CERTIFICATES_PATH not in outputs:
-            issues.append(
-                {
-                    "code": "layer3_gy_composition_output_not_registered",
-                    "path": CERTIFICATES_PATH,
-                }
-            )
+        for path in declared_outputs():
+            if path not in outputs:
+                issues.append(
+                    {
+                        "code": "layer3_gy_composition_output_not_registered",
+                        "path": path,
+                    }
+                )
         if family.get("stale_output_behavior") != "fail":
             issues.append({"code": "layer3_gy_composition_stale_output_not_fail_closed"})
         if "--check" not in list(family.get("check_command") or []):
             issues.append({"code": "layer3_gy_composition_check_command_missing_check_mode"})
 
-    live_payload = _normalise_payload_for_artifact(
-        build_live_composition_artifacts(repo_root)[CERTIFICATES_PATH]
-    )
+    # Boundary receipts are computed from the finite operand model. The
+    # composition producer subsequently opens these bytes through its usual
+    # verifier-facing reader, including when there is no previous receipt.
+    if write and not issues:
+        _, boundary_evidence = _boundary_evidence_cases()
+        (repo_root / BOUNDARY_EVIDENCE_PATH).write_text(
+            json.dumps(boundary_evidence, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+    live = build_live_composition_artifacts(repo_root)
+    live_payload = _normalise_payload_for_artifact(live[CERTIFICATES_PATH])
     live_comparison = _checked_comparison_payload(live_payload, issues, path="$live")
     if write and not issues:
         output_path = repo_root / CERTIFICATES_PATH
@@ -293,6 +310,14 @@ def validate(
             encoding="utf-8",
         )
     elif not write:
+        committed_boundaries = _read_json(repo_root / BOUNDARY_EVIDENCE_PATH, issues)
+        if committed_boundaries != live[BOUNDARY_EVIDENCE_PATH]:
+            issues.append(
+                {
+                    "code": "layer3_gy_composition_boundary_evidence_drift",
+                    "path": BOUNDARY_EVIDENCE_PATH,
+                }
+            )
         committed = _read_json(repo_root / CERTIFICATES_PATH, issues)
         if committed:
             committed_comparison = _checked_comparison_payload(committed, issues, path="$committed")
@@ -322,7 +347,7 @@ def validate(
     return {
         "status": "pass" if not issues else "fail",
         "issues": issues,
-        "checked_artifacts": [CERTIFICATES_PATH],
+        "checked_artifacts": declared_outputs(),
         "family_id": FAMILY_ID,
         "write": write,
         "corrupt_field_drift_check": corrupt_field_drift_check,
@@ -336,8 +361,8 @@ def build_live_composition_artifacts(repo_root: Path) -> dict[str, dict[str, Any
     from polisyos.pdc import ArtifactRef, gy_content_hash
     from polisyos.runtime.quality.design_axes.coupling_composition import (
         CouplingEdge,
+        _composition_claim_digest,
         build_composition_receipt,
-        build_coupling_graph,
         classify_coupling,
         compose_subdesigns,
         decompose_design,
@@ -349,22 +374,23 @@ def build_live_composition_artifacts(repo_root: Path) -> dict[str, dict[str, Any
     independent_children = _synthetic_composition_subdesigns(
         artifact_ref_factory=ArtifactRef.from_payload
     )
-    independent_edge = CouplingEdge(
-        boundary_ref="boundary://gyg/observed-independent",
-        source_module_ref=independent_children[0].workspace_id,
-        target_module_ref=independent_children[1].workspace_id,
-        relation="observed_independent_measurement",
-        interaction_strength="none",
-        evidence_ref="evidence://gyg/observed-independent",
+    graphs, boundary_evidence = _boundary_evidence_cases()
+    independent_graph = graphs["independent"]
+    independent_witness = boundary_evidence["coupling_boundary_verifications"][0]
+    observations = independent_witness["observations"]
+    endpoints = {tuple(row["input"]): sum(row["output"]) for row in observations}
+    joint_claim_digest = _composition_claim_digest(
+        {
+            "claim_ref": "claim://program/system-effect",
+            "required_grounding": ["system_dynamics"],
+            "target_policy_program_ref": independent_graph.design_ref,
+            "outcome_variable": "total_units",
+            "numeric_effect": endpoints[1, 1] - endpoints[0, 0],
+        }
     )
-    independent_graph = build_coupling_graph(
-        design_ref="pdc://gyg/independent/design",
-        module_refs=[child.workspace_id for child in independent_children],
-        module_discovery_ref="pdc://gyg/independent/module-discovery",
-        interaction_edges=(independent_edge,),
-        evidence_state="observed",
-        rule_version_ref="policyos.gy.composition.v1",
-    )
+    if joint_claim_digest is None:
+        raise ValueError("composition_fixture_joint_claim_invalid")
+    joint_scope_digest = independent_witness["binding"]["scope_digest"]
     independent_classification = classify_coupling(independent_graph)
     independent_decomposition = decompose_design(
         independent_graph,
@@ -373,7 +399,7 @@ def build_live_composition_artifacts(repo_root: Path) -> dict[str, dict[str, Any
     )
     independent_receipt = build_composition_receipt(independent_decomposition)
     independent_certificate = compose_subdesigns(
-        parent_workspace_id="ws-gyg-independent",
+        parent_workspace_id="ws-parent",
         subdesigns=independent_children,
         graph=independent_graph,
         claims=(),
@@ -417,22 +443,6 @@ def build_live_composition_artifacts(repo_root: Path) -> dict[str, dict[str, Any
         subdesigns=independent_children,
     )
     strangle_receipt = recompute_depth_n_strangle_receipt(repo_root)
-    subdesign_verifications = _unique_records_by_id(
-        [
-            *_subdesign_verification_records(
-                independent_children,
-                gy_content_hash=gy_content_hash,
-            ),
-            *_subdesign_verification_records(
-                _synthetic_composition_subdesigns(artifact_ref_factory=ArtifactRef.from_payload),
-                gy_content_hash=gy_content_hash,
-            ),
-            *_subdesign_verification_records(
-                _synthetic_empty_meet_subdesigns(artifact_ref_factory=ArtifactRef.from_payload),
-                gy_content_hash=gy_content_hash,
-            ),
-        ]
-    )
     p14_independent = _p14_verification_record(
         verification_id="p14-independent-test",
         evidence_lines=_gyg_p14_evidence_lines(independent=True),
@@ -450,9 +460,10 @@ def build_live_composition_artifacts(repo_root: Path) -> dict[str, dict[str, Any
         artifact_ref_factory=ArtifactRef.from_payload,
     )
     payload = {
-        "schema_version": "policyos.policy_design_case.layer3_gy.composition_certificates.v1",
+        "schema_version": COMPOSITION_CERTIFICATE_ARTIFACT_SCHEMA,
         "owner": "team-runtime-quality",
         "writer_role": "system_verifier",
+        "authority_scope": "contract_testing",
         "proof_source": "recursive_generation_cycle_recomputed",
         "produced_by": "tools/quality/validation/check_layer3_gy_composition_artifacts.py",
         "composition_engine_owner": ("polisyos.runtime.quality.design_axes.coupling_composition"),
@@ -461,7 +472,13 @@ def build_live_composition_artifacts(repo_root: Path) -> dict[str, dict[str, Any
             feedback_certificate.model_dump(mode="json"),
         ],
         "composition_receipts": [independent_receipt.model_dump(mode="json")],
-        "subdesign_contract_verifications": subdesign_verifications,
+        "composition_replay_inputs": {
+            independent_certificate.certificate_id: {
+                "graph": independent_graph.model_dump(mode="json"),
+                "subdesign_refs": [child.internal_trace_ref for child in independent_children],
+                "claims": [],
+            }
+        },
         "independence_consistency_verifications": [
             {
                 "verification_id": "independence-consistency-other-edge",
@@ -489,6 +506,8 @@ def build_live_composition_artifacts(repo_root: Path) -> dict[str, dict[str, Any
                 ),
                 evidence_kind="measurement",
                 decision_grade="decision_admissible",
+                claim_content_sha256=joint_claim_digest,
+                scope_digest=joint_scope_digest,
             ),
             _emergent_grounding_verification_record(
                 verification_id="emergent-grounding-simulation-test",
@@ -499,6 +518,8 @@ def build_live_composition_artifacts(repo_root: Path) -> dict[str, dict[str, Any
                 ),
                 evidence_kind="simulation",
                 decision_grade="advisory_admissible",
+                claim_content_sha256=joint_claim_digest,
+                scope_digest=joint_scope_digest,
             ),
         ],
         "recursive_runs": [
@@ -506,7 +527,98 @@ def build_live_composition_artifacts(repo_root: Path) -> dict[str, dict[str, Any
         ],
         "depth_n_strangle_receipt": strangle_receipt.model_dump(mode="json"),
     }
-    return {CERTIFICATES_PATH: _normalise_payload_for_artifact(payload)}
+    return {
+        CERTIFICATES_PATH: _normalise_payload_for_artifact(payload),
+        BOUNDARY_EVIDENCE_PATH: boundary_evidence,
+    }
+
+
+def _boundary_evidence_cases() -> tuple[dict[str, CouplingGraph], dict[str, Any]]:
+    """Recompute boundary evidence for two finite contract-testing models."""
+    from polisyos.pdc import ArtifactRef, gy_content_hash
+    from polisyos.runtime.quality.design_axes.coupling_composition import (
+        CouplingEdge,
+        _composition_boundary_binding,
+        _composition_exact_digest,
+        _composition_scope_digest,
+        build_coupling_graph,
+    )
+
+    children = _synthetic_composition_subdesigns(artifact_ref_factory=ArtifactRef.from_payload)
+    source, target = (child.workspace_id for child in children)
+    graphs = {}
+    rows = []
+    for case_id, cross_effect in (("independent", 0), ("sequential", 2)):
+        # Enumerate the exact finite interventions on the two switches. Hold
+        # each switch fixed in turn and test the cross-effect on both outcomes.
+        readings = {
+            (a, b): (100 + 4 * a, 40 + 3 * b + cross_effect * a * b)
+            for a, b in product((0, 1), repeat=2)
+        }
+        source_invariant = all(readings[a, 0][0] == readings[a, 1][0] for a in (0, 1))
+        target_invariant = all(readings[0, b][1] == readings[1, b][1] for b in (0, 1))
+        if not source_invariant or target_invariant != (case_id == "independent"):
+            raise ValueError("composition_fixture_boundary_property_mismatch")
+
+        observations = [
+            {"input": list(inputs), "output": list(outputs)} for inputs, outputs in readings.items()
+        ]
+        verification_id = f"{case_id}@{_composition_exact_digest(observations)}"
+        proof_ref = f"repo://{BOUNDARY_EVIDENCE_PATH}#{verification_id}"
+        edge = CouplingEdge(
+            boundary_ref=f"boundary://gyg/observed-{case_id}",
+            source_module_ref=source,
+            target_module_ref=target,
+            relation=("independent_feedback_survey" if target_invariant else "cross_effect"),
+            interaction_strength="none" if target_invariant else "strong",
+            evidence_ref=f"evidence://gyg/{case_id}" if target_invariant else proof_ref,
+            independence_consistency_ref=proof_ref if target_invariant else None,
+        )
+        graph = build_coupling_graph(
+            design_ref=f"pdc://gyg/{case_id}/design",
+            module_refs=(source, target),
+            module_discovery_ref=f"pdc://gyg/{case_id}/module-discovery",
+            interaction_edges=(edge,),
+            evidence_state="observed",
+            rule_version_ref="policyos.gy.composition.test.v1",
+        )
+        graphs[case_id] = graph
+        rows.append(
+            {
+                "verification_id": verification_id,
+                "status": "verified",
+                "observation_protocol": "complete_binary_switches.v1",
+                "binding": _composition_boundary_binding(
+                    gy_content_hash(graph.model_dump(mode="json")),
+                    edge,
+                    scope_digest=_composition_scope_digest(
+                        graph, subdesigns=children, parent_workspace_id="ws-parent"
+                    ),
+                ),
+                "observations": observations,
+            }
+        )
+    return graphs, {
+        "schema_version": (
+            "policyos.policy_design_case.layer3_gy.composition_boundary_verifications.v1"
+        ),
+        "owner": "team-runtime-quality",
+        "writer_role": "system_verifier",
+        "produced_by": "tools/quality/validation/check_layer3_gy_composition_artifacts.py",
+        "authority_scope": "contract_testing",
+        "coupling_boundary_verifications": rows,
+        "subdesign_contract_verifications": _unique_records_by_id(
+            _subdesign_verification_records(
+                [
+                    *children,
+                    *_synthetic_empty_meet_subdesigns(
+                        artifact_ref_factory=ArtifactRef.from_payload
+                    ),
+                ],
+                gy_content_hash=gy_content_hash,
+            )
+        ),
+    }
 
 
 def _recomputed_foreign_graph_hash(graph: Any) -> str:

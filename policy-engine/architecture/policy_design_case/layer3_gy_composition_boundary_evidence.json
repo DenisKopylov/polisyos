@@ -1,0 +1,1233 @@
+{
+  "authority_scope": "contract_testing",
+  "coupling_boundary_verifications": [
+    {
+      "binding": {
+        "boundary_ref": "boundary://gyg/observed-independent",
+        "graph_hash": "sha256:78555bb8baf7131168cf27d9d5ab2d07f38ef2ce14c94bc5b053cf9048b10692",
+        "relation": "independent_feedback_survey",
+        "scope_digest": "sha256:8f38ef750f0d9a4cda9bc5afb9acdf6a98e9d3f6c97e25a0b285326121f91a7a",
+        "source_module_ref": "ws-chapter-a",
+        "target_module_ref": "ws-chapter-b"
+      },
+      "observation_protocol": "complete_binary_switches.v1",
+      "observations": [
+        {
+          "input": [
+            0,
+            0
+          ],
+          "output": [
+            100,
+            40
+          ]
+        },
+        {
+          "input": [
+            0,
+            1
+          ],
+          "output": [
+            100,
+            43
+          ]
+        },
+        {
+          "input": [
+            1,
+            0
+          ],
+          "output": [
+            104,
+            40
+          ]
+        },
+        {
+          "input": [
+            1,
+            1
+          ],
+          "output": [
+            104,
+            43
+          ]
+        }
+      ],
+      "status": "verified",
+      "verification_id": "independent@sha256:ee6a60b437a7c31de1d405266cb5c5e5b54b591ad41736a9a36849ef8820b08a"
+    },
+    {
+      "binding": {
+        "boundary_ref": "boundary://gyg/observed-sequential",
+        "graph_hash": "sha256:25c0383de854c463be43f6e7bfadbff580a8fb56838cf49a9c83329bd65fed70",
+        "relation": "cross_effect",
+        "scope_digest": "sha256:3a317ca9c7e067c8c854afdeb0191c8300818447ae13c534cd76c0ad25c2156d",
+        "source_module_ref": "ws-chapter-a",
+        "target_module_ref": "ws-chapter-b"
+      },
+      "observation_protocol": "complete_binary_switches.v1",
+      "observations": [
+        {
+          "input": [
+            0,
+            0
+          ],
+          "output": [
+            100,
+            40
+          ]
+        },
+        {
+          "input": [
+            0,
+            1
+          ],
+          "output": [
+            100,
+            43
+          ]
+        },
+        {
+          "input": [
+            1,
+            0
+          ],
+          "output": [
+            104,
+            40
+          ]
+        },
+        {
+          "input": [
+            1,
+            1
+          ],
+          "output": [
+            104,
+            45
+          ]
+        }
+      ],
+      "status": "verified",
+      "verification_id": "sequential@sha256:16b75d23d24e46b70e710f4b763dfb7d5a495b5393f2e44b4e8a3ff7282d3773"
+    }
+  ],
+  "owner": "team-runtime-quality",
+  "produced_by": "tools/quality/validation/check_layer3_gy_composition_artifacts.py",
+  "schema_version": "policyos.policy_design_case.layer3_gy.composition_boundary_verifications.v1",
+  "subdesign_contract_verifications": [
+    {
+      "authority_boundary": {
+        "authoritative_for": [
+          "policy_program_claim"
+        ],
+        "boundary_id": "boundary-chapter-a",
+        "decision_grade": "decision_admissible",
+        "evidence_basis": {
+          "calibration_refs": [
+            "calibration://test"
+          ],
+          "counterexamples_closed": [
+            "counterexample://closed"
+          ],
+          "method_refs": [
+            "measurement.root"
+          ],
+          "producer_roots": [
+            {
+              "artifact_id": "root-boundary-chapter-a",
+              "artifact_type": "MeasurementRoot",
+              "content_hash": "sha256:4356c08bd9a0790eeafa55fed4407e7f7615f6f548739a5eaf80867e92bc9e61",
+              "schema_ref": "policyos.gy.test.v1",
+              "uri": "cas://root-boundary-chapter-a",
+              "version": "v1"
+            }
+          ]
+        },
+        "evidence_kind": "measurement",
+        "known_limits": [],
+        "may_not_use_for": [
+          "production_claim_authority_without_composition"
+        ],
+        "posture": "governed",
+        "rule_version_refs": [
+          "policyos.gy.composition.test.v1"
+        ],
+        "source_authority": "deterministic_producer"
+      },
+      "binding": {
+        "parent_workspace_id": "ws-parent",
+        "port_id": "port-chapter-a",
+        "producer_root_content_hashes": [
+          "sha256:85e97dae944e50ed01ea7841c865f1d2fd13a89afb0d79df5277eb9627a097e4"
+        ],
+        "producer_root_refs": [
+          "root-chapter-a",
+          "cas://root-chapter-a"
+        ],
+        "provided_authority_content_hash": "sha256:5b99e02f4646551c516209e86528d3d0b39f0c2d13427f52a7246e0fa2d6479c",
+        "search_exit_content_hash": "sha256:44ba8e657638c3011a16a78b56d09ff6508f188c9044dfac33a19724afe1ad0a",
+        "search_exit_ref": "exit-ws-chapter-a",
+        "subdesign_id": "chapter-a",
+        "workspace_id": "ws-chapter-a"
+      },
+      "produced_by": "tools/quality/validation/check_layer3_gy_composition_artifacts.py",
+      "subdesign_contract": {
+        "coupling_declarations": [],
+        "internal_trace_ref": "repo://architecture/policy_design_case/layer3_gy_composition_boundary_evidence.json#subdesign-ws-parent-chapter-a",
+        "parent_workspace_id": "ws-parent",
+        "producer_roots": [
+          {
+            "artifact_id": "root-chapter-a",
+            "artifact_type": "MeasurementRoot",
+            "content_hash": "sha256:85e97dae944e50ed01ea7841c865f1d2fd13a89afb0d79df5277eb9627a097e4",
+            "schema_ref": "policyos.gy.test.v1",
+            "uri": "cas://root-chapter-a",
+            "version": "v1"
+          }
+        ],
+        "provides": [
+          {
+            "claim_shape": {
+              "claim_type": "policy_program_claim"
+            },
+            "constraints": {},
+            "direction": "provides",
+            "multiplicity": {
+              "max": 1,
+              "min": 1
+            },
+            "port_id": "port-chapter-a",
+            "port_type": "Estimate",
+            "provided_authority": {
+              "authoritative_for": [
+                "policy_program_claim"
+              ],
+              "boundary_id": "boundary-chapter-a",
+              "decision_grade": "decision_admissible",
+              "evidence_basis": {
+                "calibration_refs": [
+                  "calibration://test"
+                ],
+                "counterexamples_closed": [
+                  "counterexample://closed"
+                ],
+                "method_refs": [
+                  "measurement.root"
+                ],
+                "producer_roots": [
+                  {
+                    "artifact_id": "root-boundary-chapter-a",
+                    "artifact_type": "MeasurementRoot",
+                    "content_hash": "sha256:4356c08bd9a0790eeafa55fed4407e7f7615f6f548739a5eaf80867e92bc9e61",
+                    "schema_ref": "policyos.gy.test.v1",
+                    "uri": "cas://root-boundary-chapter-a",
+                    "version": "v1"
+                  }
+                ]
+              },
+              "evidence_kind": "measurement",
+              "known_limits": [],
+              "may_not_use_for": [
+                "production_claim_authority_without_composition"
+              ],
+              "posture": "governed",
+              "rule_version_refs": [
+                "policyos.gy.composition.test.v1"
+              ],
+              "source_authority": "deterministic_producer"
+            },
+            "required_authority": null
+          }
+        ],
+        "requires": [],
+        "scope": {
+          "domain": "energy",
+          "jurisdiction": "PL",
+          "posture": "advisory",
+          "scale": "chapter",
+          "time_horizon": "2026"
+        },
+        "search_exit": {
+          "authority_boundary": {
+            "authoritative_for": [
+              "policy_program_claim"
+            ],
+            "boundary_id": "boundary-chapter-a",
+            "decision_grade": "decision_admissible",
+            "evidence_basis": {
+              "calibration_refs": [
+                "calibration://test"
+              ],
+              "counterexamples_closed": [
+                "counterexample://closed"
+              ],
+              "method_refs": [
+                "measurement.root"
+              ],
+              "producer_roots": [
+                {
+                  "artifact_id": "root-boundary-chapter-a",
+                  "artifact_type": "MeasurementRoot",
+                  "content_hash": "sha256:4356c08bd9a0790eeafa55fed4407e7f7615f6f548739a5eaf80867e92bc9e61",
+                  "schema_ref": "policyos.gy.test.v1",
+                  "uri": "cas://root-boundary-chapter-a",
+                  "version": "v1"
+                }
+              ]
+            },
+            "evidence_kind": "measurement",
+            "known_limits": [],
+            "may_not_use_for": [
+              "production_claim_authority_without_composition"
+            ],
+            "posture": "governed",
+            "rule_version_refs": [
+              "policyos.gy.composition.test.v1"
+            ],
+            "source_authority": "deterministic_producer"
+          },
+          "budget_ledger": {
+            "consumed": {},
+            "remaining": {}
+          },
+          "cycle_index": 1,
+          "decision_grade": "decision_admissible",
+          "evidence_kind": "measurement",
+          "evidence_ladder_rung": "measurement",
+          "exit_id": "exit-ws-chapter-a",
+          "frontier_snapshot": {
+            "current_best": [
+              {
+                "artifact_id": "estimate-ws-chapter-a",
+                "artifact_type": "MeasurementRoot",
+                "content_hash": "sha256:c96cb0969f80a289c671343ab7ea27aada0fe59d9283379171cca496293a6bc7",
+                "schema_ref": "policyos.gy.test.v1",
+                "uri": "cas://estimate-ws-chapter-a",
+                "version": "v1"
+              }
+            ],
+            "cycle_index": 1,
+            "dominated_candidates": [],
+            "frontier_metrics": {
+              "candidate_count": 1
+            },
+            "promoted_candidates": [
+              {
+                "artifact_id": "estimate-ws-chapter-a",
+                "artifact_type": "MeasurementRoot",
+                "content_hash": "sha256:c96cb0969f80a289c671343ab7ea27aada0fe59d9283379171cca496293a6bc7",
+                "schema_ref": "policyos.gy.test.v1",
+                "uri": "cas://estimate-ws-chapter-a",
+                "version": "v1"
+              }
+            ],
+            "rejected_candidates": [],
+            "shadow_candidates": [],
+            "snapshot_id": "frontier-ws-chapter-a",
+            "workspace_id": "ws-chapter-a"
+          },
+          "incompleteness_record": {
+            "budget": {
+              "consumed": {},
+              "exhausted": [],
+              "remaining": {}
+            },
+            "ceiling_classification": "domain_ceiling",
+            "coverage": {
+              "jurisdictions_checked": [],
+              "methods_attempted": [],
+              "operations_attempted": [
+                "VERIFY"
+              ],
+              "operations_not_attempted": [],
+              "source_classes_checked": [
+                "official"
+              ],
+              "source_classes_missing": [],
+              "time_horizons_checked": []
+            },
+            "next_best_actions": [],
+            "record_id": "incomplete-ws-chapter-a",
+            "search_quality": {
+              "freshness_ok": true,
+              "known_seeds_missed": [],
+              "recall_at_known_seeds": 1.0,
+              "semantic_benchmark_run": null,
+              "stale_source_classes": []
+            },
+            "unresolved": {
+              "counterexamples": [],
+              "human_questions": [],
+              "missing_data": [],
+              "unmet_required_ports": [],
+              "unresolved_couplings": []
+            },
+            "workspace_id": "ws-chapter-a"
+          },
+          "next_best_actions": [],
+          "output_artifacts": [
+            {
+              "artifact_id": "estimate-ws-chapter-a",
+              "artifact_type": "MeasurementRoot",
+              "content_hash": "sha256:c96cb0969f80a289c671343ab7ea27aada0fe59d9283379171cca496293a6bc7",
+              "schema_ref": "policyos.gy.test.v1",
+              "uri": "cas://estimate-ws-chapter-a",
+              "version": "v1"
+            }
+          ],
+          "terminal_state": {
+            "blocking_obligations": [],
+            "budget_kind": null,
+            "costed_plan": null,
+            "data_need_spec": null,
+            "kind": "grounded_partial_admissible",
+            "reason": "test child workspace grounded a port"
+          },
+          "workspace_id": "ws-chapter-a"
+        },
+        "subdesign_id": "chapter-a",
+        "unresolved_obligations": [],
+        "workspace_id": "ws-chapter-a"
+      },
+      "subdesign_contract_ref": "repo://architecture/policy_design_case/layer3_gy_composition_boundary_evidence.json#subdesign-ws-parent-chapter-a",
+      "verification_id": "subdesign-ws-parent-chapter-a",
+      "writer_role": "system_verifier"
+    },
+    {
+      "authority_boundary": {
+        "authoritative_for": [
+          "policy_program_claim"
+        ],
+        "boundary_id": "boundary-chapter-b",
+        "decision_grade": "decision_admissible",
+        "evidence_basis": {
+          "calibration_refs": [
+            "calibration://test"
+          ],
+          "counterexamples_closed": [
+            "counterexample://closed"
+          ],
+          "method_refs": [
+            "measurement.root"
+          ],
+          "producer_roots": [
+            {
+              "artifact_id": "root-boundary-chapter-b",
+              "artifact_type": "MeasurementRoot",
+              "content_hash": "sha256:195bd0bb142f97559c637c2839443d91c9988239378b063a9ac0e77199ddc30c",
+              "schema_ref": "policyos.gy.test.v1",
+              "uri": "cas://root-boundary-chapter-b",
+              "version": "v1"
+            }
+          ]
+        },
+        "evidence_kind": "measurement",
+        "known_limits": [],
+        "may_not_use_for": [
+          "production_claim_authority_without_composition"
+        ],
+        "posture": "governed",
+        "rule_version_refs": [
+          "policyos.gy.composition.test.v1"
+        ],
+        "source_authority": "deterministic_producer"
+      },
+      "binding": {
+        "parent_workspace_id": "ws-parent",
+        "port_id": "port-chapter-b",
+        "producer_root_content_hashes": [
+          "sha256:e87f5e0076833e35e60df77176300bcb3a9c3c435e696e4f4c309ffb8d6799fa"
+        ],
+        "producer_root_refs": [
+          "root-chapter-b",
+          "cas://root-chapter-b"
+        ],
+        "provided_authority_content_hash": "sha256:c5dd2397823bf47a39e77404fdbf961d4943111b255e75a94ee542cef1812cb2",
+        "search_exit_content_hash": "sha256:76f3fd7f1f80f038ddd8a78fa979c295481caabcae3f80aa1f9cf4facbee12c7",
+        "search_exit_ref": "exit-ws-chapter-b",
+        "subdesign_id": "chapter-b",
+        "workspace_id": "ws-chapter-b"
+      },
+      "produced_by": "tools/quality/validation/check_layer3_gy_composition_artifacts.py",
+      "subdesign_contract": {
+        "coupling_declarations": [],
+        "internal_trace_ref": "repo://architecture/policy_design_case/layer3_gy_composition_boundary_evidence.json#subdesign-ws-parent-chapter-b",
+        "parent_workspace_id": "ws-parent",
+        "producer_roots": [
+          {
+            "artifact_id": "root-chapter-b",
+            "artifact_type": "MeasurementRoot",
+            "content_hash": "sha256:e87f5e0076833e35e60df77176300bcb3a9c3c435e696e4f4c309ffb8d6799fa",
+            "schema_ref": "policyos.gy.test.v1",
+            "uri": "cas://root-chapter-b",
+            "version": "v1"
+          }
+        ],
+        "provides": [
+          {
+            "claim_shape": {
+              "claim_type": "policy_program_claim"
+            },
+            "constraints": {},
+            "direction": "provides",
+            "multiplicity": {
+              "max": 1,
+              "min": 1
+            },
+            "port_id": "port-chapter-b",
+            "port_type": "Estimate",
+            "provided_authority": {
+              "authoritative_for": [
+                "policy_program_claim"
+              ],
+              "boundary_id": "boundary-chapter-b",
+              "decision_grade": "decision_admissible",
+              "evidence_basis": {
+                "calibration_refs": [
+                  "calibration://test"
+                ],
+                "counterexamples_closed": [
+                  "counterexample://closed"
+                ],
+                "method_refs": [
+                  "measurement.root"
+                ],
+                "producer_roots": [
+                  {
+                    "artifact_id": "root-boundary-chapter-b",
+                    "artifact_type": "MeasurementRoot",
+                    "content_hash": "sha256:195bd0bb142f97559c637c2839443d91c9988239378b063a9ac0e77199ddc30c",
+                    "schema_ref": "policyos.gy.test.v1",
+                    "uri": "cas://root-boundary-chapter-b",
+                    "version": "v1"
+                  }
+                ]
+              },
+              "evidence_kind": "measurement",
+              "known_limits": [],
+              "may_not_use_for": [
+                "production_claim_authority_without_composition"
+              ],
+              "posture": "governed",
+              "rule_version_refs": [
+                "policyos.gy.composition.test.v1"
+              ],
+              "source_authority": "deterministic_producer"
+            },
+            "required_authority": null
+          }
+        ],
+        "requires": [],
+        "scope": {
+          "domain": "energy",
+          "jurisdiction": "PL",
+          "posture": "advisory",
+          "scale": "chapter",
+          "time_horizon": "2026"
+        },
+        "search_exit": {
+          "authority_boundary": {
+            "authoritative_for": [
+              "policy_program_claim"
+            ],
+            "boundary_id": "boundary-chapter-b",
+            "decision_grade": "decision_admissible",
+            "evidence_basis": {
+              "calibration_refs": [
+                "calibration://test"
+              ],
+              "counterexamples_closed": [
+                "counterexample://closed"
+              ],
+              "method_refs": [
+                "measurement.root"
+              ],
+              "producer_roots": [
+                {
+                  "artifact_id": "root-boundary-chapter-b",
+                  "artifact_type": "MeasurementRoot",
+                  "content_hash": "sha256:195bd0bb142f97559c637c2839443d91c9988239378b063a9ac0e77199ddc30c",
+                  "schema_ref": "policyos.gy.test.v1",
+                  "uri": "cas://root-boundary-chapter-b",
+                  "version": "v1"
+                }
+              ]
+            },
+            "evidence_kind": "measurement",
+            "known_limits": [],
+            "may_not_use_for": [
+              "production_claim_authority_without_composition"
+            ],
+            "posture": "governed",
+            "rule_version_refs": [
+              "policyos.gy.composition.test.v1"
+            ],
+            "source_authority": "deterministic_producer"
+          },
+          "budget_ledger": {
+            "consumed": {},
+            "remaining": {}
+          },
+          "cycle_index": 1,
+          "decision_grade": "decision_admissible",
+          "evidence_kind": "measurement",
+          "evidence_ladder_rung": "measurement",
+          "exit_id": "exit-ws-chapter-b",
+          "frontier_snapshot": {
+            "current_best": [
+              {
+                "artifact_id": "estimate-ws-chapter-b",
+                "artifact_type": "MeasurementRoot",
+                "content_hash": "sha256:02683c10ceb5ddd8073f57db308d121bb9cd15bd90e27e6f67101ab3e32eea1b",
+                "schema_ref": "policyos.gy.test.v1",
+                "uri": "cas://estimate-ws-chapter-b",
+                "version": "v1"
+              }
+            ],
+            "cycle_index": 1,
+            "dominated_candidates": [],
+            "frontier_metrics": {
+              "candidate_count": 1
+            },
+            "promoted_candidates": [
+              {
+                "artifact_id": "estimate-ws-chapter-b",
+                "artifact_type": "MeasurementRoot",
+                "content_hash": "sha256:02683c10ceb5ddd8073f57db308d121bb9cd15bd90e27e6f67101ab3e32eea1b",
+                "schema_ref": "policyos.gy.test.v1",
+                "uri": "cas://estimate-ws-chapter-b",
+                "version": "v1"
+              }
+            ],
+            "rejected_candidates": [],
+            "shadow_candidates": [],
+            "snapshot_id": "frontier-ws-chapter-b",
+            "workspace_id": "ws-chapter-b"
+          },
+          "incompleteness_record": {
+            "budget": {
+              "consumed": {},
+              "exhausted": [],
+              "remaining": {}
+            },
+            "ceiling_classification": "domain_ceiling",
+            "coverage": {
+              "jurisdictions_checked": [],
+              "methods_attempted": [],
+              "operations_attempted": [
+                "VERIFY"
+              ],
+              "operations_not_attempted": [],
+              "source_classes_checked": [
+                "official"
+              ],
+              "source_classes_missing": [],
+              "time_horizons_checked": []
+            },
+            "next_best_actions": [],
+            "record_id": "incomplete-ws-chapter-b",
+            "search_quality": {
+              "freshness_ok": true,
+              "known_seeds_missed": [],
+              "recall_at_known_seeds": 1.0,
+              "semantic_benchmark_run": null,
+              "stale_source_classes": []
+            },
+            "unresolved": {
+              "counterexamples": [],
+              "human_questions": [],
+              "missing_data": [],
+              "unmet_required_ports": [],
+              "unresolved_couplings": []
+            },
+            "workspace_id": "ws-chapter-b"
+          },
+          "next_best_actions": [],
+          "output_artifacts": [
+            {
+              "artifact_id": "estimate-ws-chapter-b",
+              "artifact_type": "MeasurementRoot",
+              "content_hash": "sha256:02683c10ceb5ddd8073f57db308d121bb9cd15bd90e27e6f67101ab3e32eea1b",
+              "schema_ref": "policyos.gy.test.v1",
+              "uri": "cas://estimate-ws-chapter-b",
+              "version": "v1"
+            }
+          ],
+          "terminal_state": {
+            "blocking_obligations": [],
+            "budget_kind": null,
+            "costed_plan": null,
+            "data_need_spec": null,
+            "kind": "grounded_partial_admissible",
+            "reason": "test child workspace grounded a port"
+          },
+          "workspace_id": "ws-chapter-b"
+        },
+        "subdesign_id": "chapter-b",
+        "unresolved_obligations": [],
+        "workspace_id": "ws-chapter-b"
+      },
+      "subdesign_contract_ref": "repo://architecture/policy_design_case/layer3_gy_composition_boundary_evidence.json#subdesign-ws-parent-chapter-b",
+      "verification_id": "subdesign-ws-parent-chapter-b",
+      "writer_role": "system_verifier"
+    },
+    {
+      "authority_boundary": {
+        "authoritative_for": [
+          "chapter_a_only"
+        ],
+        "boundary_id": "boundary-a",
+        "decision_grade": "decision_admissible",
+        "evidence_basis": {
+          "calibration_refs": [
+            "calibration://test"
+          ],
+          "counterexamples_closed": [
+            "counterexample://closed"
+          ],
+          "method_refs": [
+            "measurement.root"
+          ],
+          "producer_roots": [
+            {
+              "artifact_id": "root-boundary-a",
+              "artifact_type": "MeasurementRoot",
+              "content_hash": "sha256:2bb841959debb1c8e2d3ffa6c0cf08fbbc9c40b6b538ca54840e0431ac1b7421",
+              "schema_ref": "policyos.gy.test.v1",
+              "uri": "cas://root-boundary-a",
+              "version": "v1"
+            }
+          ]
+        },
+        "evidence_kind": "measurement",
+        "known_limits": [],
+        "may_not_use_for": [
+          "production_claim_authority_without_composition"
+        ],
+        "posture": "governed",
+        "rule_version_refs": [
+          "policyos.gy.composition.test.v1"
+        ],
+        "source_authority": "deterministic_producer"
+      },
+      "binding": {
+        "parent_workspace_id": "ws-parent",
+        "port_id": "port-chapter-a",
+        "producer_root_content_hashes": [
+          "sha256:85e97dae944e50ed01ea7841c865f1d2fd13a89afb0d79df5277eb9627a097e4"
+        ],
+        "producer_root_refs": [
+          "root-chapter-a",
+          "cas://root-chapter-a"
+        ],
+        "provided_authority_content_hash": "sha256:82667922b05f0d70a6eee31bc71c2bb135f57986ca08ff47326c2e2efa1f4930",
+        "search_exit_content_hash": "sha256:6ec3dba0dd6320dd564a9640f20bf177e299ed07bc0a28d3905695822a49278f",
+        "search_exit_ref": "exit-ws-chapter-a",
+        "subdesign_id": "chapter-a",
+        "workspace_id": "ws-chapter-a"
+      },
+      "produced_by": "tools/quality/validation/check_layer3_gy_composition_artifacts.py",
+      "subdesign_contract": {
+        "coupling_declarations": [],
+        "internal_trace_ref": "repo://architecture/policy_design_case/layer3_gy_composition_boundary_evidence.json#subdesign-ws-parent-chapter-a-empty-meet",
+        "parent_workspace_id": "ws-parent",
+        "producer_roots": [
+          {
+            "artifact_id": "root-chapter-a",
+            "artifact_type": "MeasurementRoot",
+            "content_hash": "sha256:85e97dae944e50ed01ea7841c865f1d2fd13a89afb0d79df5277eb9627a097e4",
+            "schema_ref": "policyos.gy.test.v1",
+            "uri": "cas://root-chapter-a",
+            "version": "v1"
+          }
+        ],
+        "provides": [
+          {
+            "claim_shape": {
+              "claim_type": "policy_program_claim"
+            },
+            "constraints": {},
+            "direction": "provides",
+            "multiplicity": {
+              "max": 1,
+              "min": 1
+            },
+            "port_id": "port-chapter-a",
+            "port_type": "Estimate",
+            "provided_authority": {
+              "authoritative_for": [
+                "chapter_a_only"
+              ],
+              "boundary_id": "boundary-a",
+              "decision_grade": "decision_admissible",
+              "evidence_basis": {
+                "calibration_refs": [
+                  "calibration://test"
+                ],
+                "counterexamples_closed": [
+                  "counterexample://closed"
+                ],
+                "method_refs": [
+                  "measurement.root"
+                ],
+                "producer_roots": [
+                  {
+                    "artifact_id": "root-boundary-a",
+                    "artifact_type": "MeasurementRoot",
+                    "content_hash": "sha256:2bb841959debb1c8e2d3ffa6c0cf08fbbc9c40b6b538ca54840e0431ac1b7421",
+                    "schema_ref": "policyos.gy.test.v1",
+                    "uri": "cas://root-boundary-a",
+                    "version": "v1"
+                  }
+                ]
+              },
+              "evidence_kind": "measurement",
+              "known_limits": [],
+              "may_not_use_for": [
+                "production_claim_authority_without_composition"
+              ],
+              "posture": "governed",
+              "rule_version_refs": [
+                "policyos.gy.composition.test.v1"
+              ],
+              "source_authority": "deterministic_producer"
+            },
+            "required_authority": null
+          }
+        ],
+        "requires": [],
+        "scope": {
+          "domain": "energy",
+          "jurisdiction": "PL",
+          "posture": "advisory",
+          "scale": "chapter",
+          "time_horizon": "2026"
+        },
+        "search_exit": {
+          "authority_boundary": {
+            "authoritative_for": [
+              "chapter_a_only"
+            ],
+            "boundary_id": "boundary-a",
+            "decision_grade": "decision_admissible",
+            "evidence_basis": {
+              "calibration_refs": [
+                "calibration://test"
+              ],
+              "counterexamples_closed": [
+                "counterexample://closed"
+              ],
+              "method_refs": [
+                "measurement.root"
+              ],
+              "producer_roots": [
+                {
+                  "artifact_id": "root-boundary-a",
+                  "artifact_type": "MeasurementRoot",
+                  "content_hash": "sha256:2bb841959debb1c8e2d3ffa6c0cf08fbbc9c40b6b538ca54840e0431ac1b7421",
+                  "schema_ref": "policyos.gy.test.v1",
+                  "uri": "cas://root-boundary-a",
+                  "version": "v1"
+                }
+              ]
+            },
+            "evidence_kind": "measurement",
+            "known_limits": [],
+            "may_not_use_for": [
+              "production_claim_authority_without_composition"
+            ],
+            "posture": "governed",
+            "rule_version_refs": [
+              "policyos.gy.composition.test.v1"
+            ],
+            "source_authority": "deterministic_producer"
+          },
+          "budget_ledger": {
+            "consumed": {},
+            "remaining": {}
+          },
+          "cycle_index": 1,
+          "decision_grade": "decision_admissible",
+          "evidence_kind": "measurement",
+          "evidence_ladder_rung": "measurement",
+          "exit_id": "exit-ws-chapter-a",
+          "frontier_snapshot": {
+            "current_best": [
+              {
+                "artifact_id": "estimate-ws-chapter-a",
+                "artifact_type": "MeasurementRoot",
+                "content_hash": "sha256:c96cb0969f80a289c671343ab7ea27aada0fe59d9283379171cca496293a6bc7",
+                "schema_ref": "policyos.gy.test.v1",
+                "uri": "cas://estimate-ws-chapter-a",
+                "version": "v1"
+              }
+            ],
+            "cycle_index": 1,
+            "dominated_candidates": [],
+            "frontier_metrics": {
+              "candidate_count": 1
+            },
+            "promoted_candidates": [
+              {
+                "artifact_id": "estimate-ws-chapter-a",
+                "artifact_type": "MeasurementRoot",
+                "content_hash": "sha256:c96cb0969f80a289c671343ab7ea27aada0fe59d9283379171cca496293a6bc7",
+                "schema_ref": "policyos.gy.test.v1",
+                "uri": "cas://estimate-ws-chapter-a",
+                "version": "v1"
+              }
+            ],
+            "rejected_candidates": [],
+            "shadow_candidates": [],
+            "snapshot_id": "frontier-ws-chapter-a",
+            "workspace_id": "ws-chapter-a"
+          },
+          "incompleteness_record": {
+            "budget": {
+              "consumed": {},
+              "exhausted": [],
+              "remaining": {}
+            },
+            "ceiling_classification": "domain_ceiling",
+            "coverage": {
+              "jurisdictions_checked": [],
+              "methods_attempted": [],
+              "operations_attempted": [
+                "VERIFY"
+              ],
+              "operations_not_attempted": [],
+              "source_classes_checked": [
+                "official"
+              ],
+              "source_classes_missing": [],
+              "time_horizons_checked": []
+            },
+            "next_best_actions": [],
+            "record_id": "incomplete-ws-chapter-a",
+            "search_quality": {
+              "freshness_ok": true,
+              "known_seeds_missed": [],
+              "recall_at_known_seeds": 1.0,
+              "semantic_benchmark_run": null,
+              "stale_source_classes": []
+            },
+            "unresolved": {
+              "counterexamples": [],
+              "human_questions": [],
+              "missing_data": [],
+              "unmet_required_ports": [],
+              "unresolved_couplings": []
+            },
+            "workspace_id": "ws-chapter-a"
+          },
+          "next_best_actions": [],
+          "output_artifacts": [
+            {
+              "artifact_id": "estimate-ws-chapter-a",
+              "artifact_type": "MeasurementRoot",
+              "content_hash": "sha256:c96cb0969f80a289c671343ab7ea27aada0fe59d9283379171cca496293a6bc7",
+              "schema_ref": "policyos.gy.test.v1",
+              "uri": "cas://estimate-ws-chapter-a",
+              "version": "v1"
+            }
+          ],
+          "terminal_state": {
+            "blocking_obligations": [],
+            "budget_kind": null,
+            "costed_plan": null,
+            "data_need_spec": null,
+            "kind": "grounded_partial_admissible",
+            "reason": "test child workspace grounded a port"
+          },
+          "workspace_id": "ws-chapter-a"
+        },
+        "subdesign_id": "chapter-a",
+        "unresolved_obligations": [],
+        "workspace_id": "ws-chapter-a"
+      },
+      "subdesign_contract_ref": "repo://architecture/policy_design_case/layer3_gy_composition_boundary_evidence.json#subdesign-ws-parent-chapter-a-empty-meet",
+      "verification_id": "subdesign-ws-parent-chapter-a-empty-meet",
+      "writer_role": "system_verifier"
+    },
+    {
+      "authority_boundary": {
+        "authoritative_for": [
+          "chapter_b_only"
+        ],
+        "boundary_id": "boundary-b",
+        "decision_grade": "decision_admissible",
+        "evidence_basis": {
+          "calibration_refs": [
+            "calibration://test"
+          ],
+          "counterexamples_closed": [
+            "counterexample://closed"
+          ],
+          "method_refs": [
+            "measurement.root"
+          ],
+          "producer_roots": [
+            {
+              "artifact_id": "root-boundary-b",
+              "artifact_type": "MeasurementRoot",
+              "content_hash": "sha256:6fb2120642528426c19cd1769c0e807698c68cd38c78781db9e4bce4ecf4b093",
+              "schema_ref": "policyos.gy.test.v1",
+              "uri": "cas://root-boundary-b",
+              "version": "v1"
+            }
+          ]
+        },
+        "evidence_kind": "measurement",
+        "known_limits": [],
+        "may_not_use_for": [
+          "production_claim_authority_without_composition"
+        ],
+        "posture": "governed",
+        "rule_version_refs": [
+          "policyos.gy.composition.test.v1"
+        ],
+        "source_authority": "deterministic_producer"
+      },
+      "binding": {
+        "parent_workspace_id": "ws-parent",
+        "port_id": "port-chapter-b",
+        "producer_root_content_hashes": [
+          "sha256:e87f5e0076833e35e60df77176300bcb3a9c3c435e696e4f4c309ffb8d6799fa"
+        ],
+        "producer_root_refs": [
+          "root-chapter-b",
+          "cas://root-chapter-b"
+        ],
+        "provided_authority_content_hash": "sha256:54668840b77c8bdc4b25987f5920aa34d08adc5c4109f201a8d85b10d5b4f47e",
+        "search_exit_content_hash": "sha256:c680498feecf20a885570feb6205a709070159bf135cf3c6d420aa1186383a00",
+        "search_exit_ref": "exit-ws-chapter-b",
+        "subdesign_id": "chapter-b",
+        "workspace_id": "ws-chapter-b"
+      },
+      "produced_by": "tools/quality/validation/check_layer3_gy_composition_artifacts.py",
+      "subdesign_contract": {
+        "coupling_declarations": [],
+        "internal_trace_ref": "repo://architecture/policy_design_case/layer3_gy_composition_boundary_evidence.json#subdesign-ws-parent-chapter-b-empty-meet",
+        "parent_workspace_id": "ws-parent",
+        "producer_roots": [
+          {
+            "artifact_id": "root-chapter-b",
+            "artifact_type": "MeasurementRoot",
+            "content_hash": "sha256:e87f5e0076833e35e60df77176300bcb3a9c3c435e696e4f4c309ffb8d6799fa",
+            "schema_ref": "policyos.gy.test.v1",
+            "uri": "cas://root-chapter-b",
+            "version": "v1"
+          }
+        ],
+        "provides": [
+          {
+            "claim_shape": {
+              "claim_type": "policy_program_claim"
+            },
+            "constraints": {},
+            "direction": "provides",
+            "multiplicity": {
+              "max": 1,
+              "min": 1
+            },
+            "port_id": "port-chapter-b",
+            "port_type": "Estimate",
+            "provided_authority": {
+              "authoritative_for": [
+                "chapter_b_only"
+              ],
+              "boundary_id": "boundary-b",
+              "decision_grade": "decision_admissible",
+              "evidence_basis": {
+                "calibration_refs": [
+                  "calibration://test"
+                ],
+                "counterexamples_closed": [
+                  "counterexample://closed"
+                ],
+                "method_refs": [
+                  "measurement.root"
+                ],
+                "producer_roots": [
+                  {
+                    "artifact_id": "root-boundary-b",
+                    "artifact_type": "MeasurementRoot",
+                    "content_hash": "sha256:6fb2120642528426c19cd1769c0e807698c68cd38c78781db9e4bce4ecf4b093",
+                    "schema_ref": "policyos.gy.test.v1",
+                    "uri": "cas://root-boundary-b",
+                    "version": "v1"
+                  }
+                ]
+              },
+              "evidence_kind": "measurement",
+              "known_limits": [],
+              "may_not_use_for": [
+                "production_claim_authority_without_composition"
+              ],
+              "posture": "governed",
+              "rule_version_refs": [
+                "policyos.gy.composition.test.v1"
+              ],
+              "source_authority": "deterministic_producer"
+            },
+            "required_authority": null
+          }
+        ],
+        "requires": [],
+        "scope": {
+          "domain": "energy",
+          "jurisdiction": "PL",
+          "posture": "advisory",
+          "scale": "chapter",
+          "time_horizon": "2026"
+        },
+        "search_exit": {
+          "authority_boundary": {
+            "authoritative_for": [
+              "chapter_b_only"
+            ],
+            "boundary_id": "boundary-b",
+            "decision_grade": "decision_admissible",
+            "evidence_basis": {
+              "calibration_refs": [
+                "calibration://test"
+              ],
+              "counterexamples_closed": [
+                "counterexample://closed"
+              ],
+              "method_refs": [
+                "measurement.root"
+              ],
+              "producer_roots": [
+                {
+                  "artifact_id": "root-boundary-b",
+                  "artifact_type": "MeasurementRoot",
+                  "content_hash": "sha256:6fb2120642528426c19cd1769c0e807698c68cd38c78781db9e4bce4ecf4b093",
+                  "schema_ref": "policyos.gy.test.v1",
+                  "uri": "cas://root-boundary-b",
+                  "version": "v1"
+                }
+              ]
+            },
+            "evidence_kind": "measurement",
+            "known_limits": [],
+            "may_not_use_for": [
+              "production_claim_authority_without_composition"
+            ],
+            "posture": "governed",
+            "rule_version_refs": [
+              "policyos.gy.composition.test.v1"
+            ],
+            "source_authority": "deterministic_producer"
+          },
+          "budget_ledger": {
+            "consumed": {},
+            "remaining": {}
+          },
+          "cycle_index": 1,
+          "decision_grade": "decision_admissible",
+          "evidence_kind": "measurement",
+          "evidence_ladder_rung": "measurement",
+          "exit_id": "exit-ws-chapter-b",
+          "frontier_snapshot": {
+            "current_best": [
+              {
+                "artifact_id": "estimate-ws-chapter-b",
+                "artifact_type": "MeasurementRoot",
+                "content_hash": "sha256:02683c10ceb5ddd8073f57db308d121bb9cd15bd90e27e6f67101ab3e32eea1b",
+                "schema_ref": "policyos.gy.test.v1",
+                "uri": "cas://estimate-ws-chapter-b",
+                "version": "v1"
+              }
+            ],
+            "cycle_index": 1,
+            "dominated_candidates": [],
+            "frontier_metrics": {
+              "candidate_count": 1
+            },
+            "promoted_candidates": [
+              {
+                "artifact_id": "estimate-ws-chapter-b",
+                "artifact_type": "MeasurementRoot",
+                "content_hash": "sha256:02683c10ceb5ddd8073f57db308d121bb9cd15bd90e27e6f67101ab3e32eea1b",
+                "schema_ref": "policyos.gy.test.v1",
+                "uri": "cas://estimate-ws-chapter-b",
+                "version": "v1"
+              }
+            ],
+            "rejected_candidates": [],
+            "shadow_candidates": [],
+            "snapshot_id": "frontier-ws-chapter-b",
+            "workspace_id": "ws-chapter-b"
+          },
+          "incompleteness_record": {
+            "budget": {
+              "consumed": {},
+              "exhausted": [],
+              "remaining": {}
+            },
+            "ceiling_classification": "domain_ceiling",
+            "coverage": {
+              "jurisdictions_checked": [],
+              "methods_attempted": [],
+              "operations_attempted": [
+                "VERIFY"
+              ],
+              "operations_not_attempted": [],
+              "source_classes_checked": [
+                "official"
+              ],
+              "source_classes_missing": [],
+              "time_horizons_checked": []
+            },
+            "next_best_actions": [],
+            "record_id": "incomplete-ws-chapter-b",
+            "search_quality": {
+              "freshness_ok": true,
+              "known_seeds_missed": [],
+              "recall_at_known_seeds": 1.0,
+              "semantic_benchmark_run": null,
+              "stale_source_classes": []
+            },
+            "unresolved": {
+              "counterexamples": [],
+              "human_questions": [],
+              "missing_data": [],
+              "unmet_required_ports": [],
+              "unresolved_couplings": []
+            },
+            "workspace_id": "ws-chapter-b"
+          },
+          "next_best_actions": [],
+          "output_artifacts": [
+            {
+              "artifact_id": "estimate-ws-chapter-b",
+              "artifact_type": "MeasurementRoot",
+              "content_hash": "sha256:02683c10ceb5ddd8073f57db308d121bb9cd15bd90e27e6f67101ab3e32eea1b",
+              "schema_ref": "policyos.gy.test.v1",
+              "uri": "cas://estimate-ws-chapter-b",
+              "version": "v1"
+            }
+          ],
+          "terminal_state": {
+            "blocking_obligations": [],
+            "budget_kind": null,
+            "costed_plan": null,
+            "data_need_spec": null,
+            "kind": "grounded_partial_admissible",
+            "reason": "test child workspace grounded a port"
+          },
+          "workspace_id": "ws-chapter-b"
+        },
+        "subdesign_id": "chapter-b",
+        "unresolved_obligations": [],
+        "workspace_id": "ws-chapter-b"
+      },
+      "subdesign_contract_ref": "repo://architecture/policy_design_case/layer3_gy_composition_boundary_evidence.json#subdesign-ws-parent-chapter-b-empty-meet",
+      "verification_id": "subdesign-ws-parent-chapter-b-empty-meet",
+      "writer_role": "system_verifier"
+    }
+  ],
+  "writer_role": "system_verifier"
+}

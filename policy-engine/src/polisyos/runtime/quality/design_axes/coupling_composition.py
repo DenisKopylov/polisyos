@@ -56,6 +56,9 @@ REPO_ROOT = Path(__file__).resolve().parents[5]
 GY_COMPOSITION_CERTIFICATES_PATH = Path(
     "architecture/policy_design_case/layer3_gy_composition_certificates.json"
 )
+_COUPLING_VERIFICATION_SCHEMA = (
+    "policyos.policy_design_case.layer3_gy.composition_boundary_verifications.v1"
+)
 
 BoundaryCouplingKind = Literal[
     "independent",
@@ -801,82 +804,18 @@ def resolve_bind_verify(
         return None
     resolved = _resolve_registered_artifact_ref(str(ref))
     if resolved is None:
-        return _resolve_live_subdesign_authority_ref(str(ref), context=context)
+        return None
     artifact_payload, fragment_payload, relative_path = resolved
     if not _artifact_has_verifier_provenance(
         artifact_payload,
         fragment_payload,
         relative_path=relative_path,
     ):
-        return _resolve_live_subdesign_authority_ref(str(ref), context=context)
-    if not _artifact_content_binds(
-        artifact_payload,
-        fragment_payload,
-        context=context,
-    ):
-        return _resolve_live_subdesign_authority_ref(str(ref), context=context)
-    return fragment_payload
-
-
-def _resolve_live_subdesign_authority_ref(
-    ref: str,
-    *,
-    context: Mapping[str, object],
-) -> Mapping[str, object] | None:
-    if str(context.get("purpose") or "") != "subdesign_port_authority":
-        return None
-    path, selector = _repo_ref_path_and_selector(ref)
-    if path is None:
-        return None
-    try:
-        relative_path = path.relative_to(REPO_ROOT).as_posix()
-    except ValueError:
-        return None
-    if not _generated_artifact_output_is_registered(relative_path):
-        return None
-    subdesign_payload = _mapping_value(context.get("live_subdesign_contract"))
-    authority_payload = _mapping_value(context.get("live_provided_authority"))
-    if not subdesign_payload or not authority_payload:
-        return None
-    binding = {
-        key: context.get(key)
-        for key in (
-            "subdesign_id",
-            "workspace_id",
-            "parent_workspace_id",
-            "port_id",
-            "search_exit_ref",
-            "search_exit_content_hash",
-            "provided_authority_content_hash",
-            "producer_root_refs",
-            "producer_root_content_hashes",
-        )
-    }
-    fragment_payload = {
-        "verification_id": selector or ref,
-        "subdesign_contract_ref": ref,
-        "writer_role": "system_verifier",
-        "produced_by": "polisyos.runtime.quality.design_axes.coupling_composition",
-        "binding": binding,
-        "authority_boundary": authority_payload,
-        "subdesign_contract": subdesign_payload,
-    }
-    artifact_payload = {
-        "schema_version": "policyos.policy_design_case.layer3_gy.composition_certificates.v1",
-        "writer_role": "system_verifier",
-        "produced_by": "polisyos.runtime.quality.design_axes.coupling_composition",
-        "subdesign_contract_verifications": [fragment_payload],
-    }
-    if not _artifact_has_verifier_provenance(
-        artifact_payload,
-        fragment_payload,
-        relative_path=relative_path,
-    ):
         return None
     if not _artifact_content_binds(
         artifact_payload,
         fragment_payload,
-        context=context,
+        context={**context, "resolved_ref": ref},
     ):
         return None
     return fragment_payload
@@ -961,6 +900,7 @@ def _artifact_fragment(
         "composition_receipts",
         "subdesign_contract_verifications",
         "independence_consistency_verifications",
+        "coupling_boundary_verifications",
         "p14_independence_verifications",
         "emergent_grounding_verifications",
     ):
@@ -1071,7 +1011,23 @@ def _artifact_content_binds(
     if purpose == "subdesign_port_authority":
         return _subdesign_port_authority_binds(fragment_payload, context=context)
     if purpose == "independence_consistency":
-        return _independence_consistency_binds(fragment_payload, context=context)
+        return (
+            artifact_payload.get("schema_version") != _COUPLING_VERIFICATION_SCHEMA
+            or _verified_boundary_observations(fragment_payload, context=context, independent=True)
+        ) and _independence_consistency_binds(fragment_payload, context=context)
+    if purpose == "composition_boundary":
+        expected = _mapping_value(context.get("binding"))
+        return (
+            bool(expected)
+            and artifact_payload.get("schema_version") == _COUPLING_VERIFICATION_SCHEMA
+            and artifact_payload.get("authority_scope") == "contract_testing"
+            and fragment_payload.get("binding") == expected
+            and _verified_boundary_observations(
+                fragment_payload,
+                context=context,
+                independent=context.get("independent") is True,
+            )
+        )
     if purpose == "p14_independence_map":
         return _p14_verification_binds(fragment_payload, context=context)
     if purpose == "emergent_grounding":
@@ -1093,6 +1049,8 @@ def _subdesign_port_authority_binds(
     binding = _mapping_value(fragment_payload.get("binding"))
     if not binding:
         return False
+    if fragment_payload.get("subdesign_contract_ref") != context.get("subdesign_contract_ref"):
+        return False
     for key in (
         "subdesign_id",
         "workspace_id",
@@ -1108,7 +1066,7 @@ def _subdesign_port_authority_binds(
     for key in ("producer_root_refs", "producer_root_content_hashes"):
         expected_set = set(_string_values(context.get(key)))
         actual_set = set(_string_values(binding.get(key)))
-        if not expected_set or not expected_set <= actual_set:
+        if not expected_set or expected_set != actual_set:
             return False
     authority_payload = _mapping_value(fragment_payload.get("authority_boundary"))
     if not authority_payload:
@@ -1170,6 +1128,43 @@ def _independence_consistency_binds(
     return all(str(binding.get(key) or "") == value for key, value in expected.items())
 
 
+def _verified_boundary_observations(
+    fragment: Mapping[str, object],
+    *,
+    context: Mapping[str, object],
+    independent: bool,
+) -> bool:
+    """Reconcile the pinned observations in the finite binary test protocol."""
+    observations = fragment.get("observations")
+    if (
+        fragment.get("status") != "verified"
+        or fragment.get("observation_protocol") != "complete_binary_switches.v1"
+        or not isinstance(observations, list)
+        or len(observations) != 4
+    ):
+        return False
+    readings: dict[tuple[int, int], tuple[int, int]] = {}
+    for row in observations:
+        if not isinstance(row, dict) or set(row) != {"input", "output"}:
+            return False
+        inputs, outputs = row["input"], row["output"]
+        if not all(
+            isinstance(pair, list) and len(pair) == 2 and all(type(n) is int for n in pair)
+            for pair in (inputs, outputs)
+        ):
+            return False
+        readings[inputs[0], inputs[1]] = outputs[0], outputs[1]
+    if set(readings) != {(0, 0), (1, 0), (0, 1), (1, 1)}:
+        return False
+    ref = str(context.get("resolved_ref") or "")
+    _, qualifier, expected_digest = ref.rpartition("@")
+    if not qualifier or _composition_exact_digest(observations) != expected_digest:
+        return False
+    source_invariant = all(readings[a, 0][0] == readings[a, 1][0] for a in (0, 1))
+    target_invariant = all(readings[0, b][1] == readings[1, b][1] for b in (0, 1))
+    return source_invariant and target_invariant == independent
+
+
 def _p14_verification_binds(
     fragment_payload: Mapping[str, object],
     *,
@@ -1207,6 +1202,11 @@ def _composition_certificate_binds(
     *,
     context: Mapping[str, object],
 ) -> bool:
+    if (
+        artifact_payload.get("authority_scope") == "contract_testing"
+        and context.get("authority_scope") != "contract_testing"
+    ):
+        return False
     try:
         certificate = CompositionCertificate.model_validate(certificate_payload)
     except (TypeError, ValueError):
@@ -1252,7 +1252,47 @@ def _composition_certificate_binds(
     if expected_program and certificate.target_policy_program_ref != expected_program:
         return False
     expected_claims = set(_string_values(context.get("claim_refs")))
-    return not (expected_claims and not expected_claims <= set(certificate.claim_refs))
+    if expected_claims and not expected_claims <= set(certificate.claim_refs):
+        return False
+    current = _replay_composition_certificate(artifact_payload, certificate)
+    return current == certificate
+
+
+class _CompositionReplayInputs(Layer2ReadinessModel):
+    graph: CouplingGraph
+    subdesign_refs: tuple[str, ...]
+    claims: tuple[dict[str, object], ...]
+
+
+def _replay_composition_certificate(
+    artifact_payload: Mapping[str, object], certificate: CompositionCertificate
+) -> CompositionCertificate | None:
+    replay_records = _mapping_value(artifact_payload.get("composition_replay_inputs"))
+    try:
+        inputs = _CompositionReplayInputs.model_validate(
+            replay_records.get(certificate.certificate_id)
+        )
+        children = []
+        for ref in inputs.subdesign_refs:
+            resolved = _resolve_registered_artifact_ref(ref)
+            if resolved is None or not _artifact_has_verifier_provenance(
+                resolved[0], resolved[1], relative_path=resolved[2]
+            ):
+                return None
+            child = SubDesignContract.model_validate(
+                resolved[1].get("subdesign_contract"), context={"writer_role": "system_verifier"}
+            )
+            if child.internal_trace_ref != ref:
+                return None
+            children.append(child)
+        return compose_subdesigns(
+            graph=inputs.graph,
+            subdesigns=children,
+            claims=inputs.claims,
+            parent_workspace_id=certificate.parent_workspace_id,
+        )
+    except (TypeError, ValueError):
+        return None
 
 
 def _emergent_grounding_verification_binds(
@@ -1263,6 +1303,9 @@ def _emergent_grounding_verification_binds(
     binding = _mapping_value(fragment_payload.get("binding"))
     if not binding:
         return False
+    for key in ("claim_content_sha256", "scope_digest"):
+        if not context.get(key) or binding.get(key) != context[key]:
+            return False
     for key in (
         "claim_refs",
         "subdesign_refs",
@@ -1272,7 +1315,7 @@ def _emergent_grounding_verification_binds(
     ):
         expected = set(_string_values(context.get(key)))
         actual = set(_string_values(binding.get(key)))
-        if expected and not expected <= actual:
+        if expected != actual:
             return False
     expected_claims = set(_string_values(context.get("claim_refs")))
     if not expected_claims:
@@ -1342,7 +1385,12 @@ def compose_subdesigns(
     decomposition: DecompositionResult | None = None
     system_dynamics: SystemDynamicsRequirement | None = None
 
-    if graph is None or graph.evidence_state != "observed" or not graph.module_discovery_ref:
+    if (
+        graph is None
+        or graph.evidence_state != "observed"
+        or not graph.module_discovery_ref
+        or not graph.interaction_edges
+    ):
         classification = classify_coupling(
             graph,
             design_ref=f"pdc://gy/{_stable_token(parent_workspace_id, 'unknown')}/design",
@@ -1527,6 +1575,7 @@ def compose_subdesigns(
             )
 
     verified_evidence = _collect_verified_evidence(
+        graph=graph,
         parent_workspace_id=parent_workspace_id,
         subdesigns=child_contracts,
         claims=claims,
@@ -1539,6 +1588,21 @@ def compose_subdesigns(
         obligations=obligations,
         verified_evidence=verified_evidence,
     )
+    if authority_flow:
+        boundary_deficit = _composition_boundary_deficit(
+            graph, subdesigns=child_contracts, parent_workspace_id=parent_workspace_id
+        )
+        if boundary_deficit is not None:
+            reason, description = boundary_deficit
+            obligations.append(
+                _composition_obligation(
+                    parent_workspace_id=parent_workspace_id,
+                    reason=reason,
+                    description=description,
+                    operation_class=OperationClass.VERIFY,
+                )
+            )
+            authority_flow = []
     weakest_part = _weakest_authority_from_flow(authority_flow)
     emergent = _emergent_claim_grounding(
         parent_workspace_id=parent_workspace_id,
@@ -1672,6 +1736,135 @@ def _stable_content_hash(value: object) -> str:
     return gy_content_hash(payload)
 
 
+def _composition_scope_digest(
+    graph: CouplingGraph,
+    *,
+    subdesigns: Sequence[SubDesignContract],
+    parent_workspace_id: str,
+) -> str:
+    """Bind boundary evidence to the exact scope, origins, ports and graph."""
+    payload = {
+        "parent_workspace_id": parent_workspace_id,
+        "graph": graph.model_dump(mode="json"),
+        "children": [
+            child.model_dump(
+                mode="json",
+                include={
+                    "subdesign_id",
+                    "workspace_id",
+                    "parent_workspace_id",
+                    "scope",
+                    "provides",
+                    "requires",
+                    "coupling_declarations",
+                    "producer_roots",
+                    "internal_trace_ref",
+                },
+            )
+            for child in sorted(subdesigns, key=lambda child: child.subdesign_id)
+        ],
+    }
+    return _composition_exact_digest(payload)
+
+
+def _composition_exact_digest(payload: object) -> str:
+    encoded = json.dumps(payload, allow_nan=False, separators=(",", ":"), sort_keys=True).encode(
+        "utf-8"
+    )
+    return "sha256:" + sha256(encoded).hexdigest()
+
+
+def _composition_claim_digest(claim: Mapping[str, object]) -> str | None:
+    """Hash the scoped assertion, independently of supplied proof references."""
+    controls = {"grounding_authority", "grounding_refs", "independence_map"}
+    try:
+        return _composition_exact_digest(
+            {key: value for key, value in claim.items() if key not in controls}
+        )
+    except (TypeError, ValueError):
+        return None
+
+
+def _composition_boundary_binding(
+    graph_hash: str, edge: CouplingEdge, *, scope_digest: str
+) -> dict[str, str]:
+    """Bind a verifier result to one specific relation in the composed scope."""
+    return {
+        "graph_hash": graph_hash,
+        "boundary_ref": edge.boundary_ref,
+        "source_module_ref": edge.source_module_ref,
+        "target_module_ref": edge.target_module_ref,
+        "relation": edge.relation,
+        "scope_digest": scope_digest,
+    }
+
+
+def _composition_boundary_deficit(
+    graph: CouplingGraph,
+    *,
+    subdesigns: Sequence[SubDesignContract],
+    parent_workspace_id: str,
+) -> tuple[str, str] | None:
+    children_by_ref = _subdesigns_by_ref(subdesigns)
+    expected_children = {child.subdesign_id for child in subdesigns}
+    graph_children = {
+        children_by_ref[ref].subdesign_id for ref in graph.module_refs if ref in children_by_ref
+    }
+    structural_pairs = set()
+    edges_in_scope = True
+    for edge in graph.interaction_edges:
+        source = children_by_ref.get(edge.source_module_ref)
+        target = children_by_ref.get(edge.target_module_ref)
+        if source is None or target is None or source.subdesign_id == target.subdesign_id:
+            edges_in_scope = False
+        else:
+            structural_pairs.add(frozenset((source.subdesign_id, target.subdesign_id)))
+
+    child_count = len(subdesigns)
+    expected_pairs = child_count * (child_count - 1) // 2
+    if (
+        not edges_in_scope
+        or len(graph.module_refs) != child_count
+        or len(expected_children) != child_count
+        or graph_children != expected_children
+        or len(structural_pairs) != expected_pairs
+    ):
+        return (
+            "coupling_boundary_coverage_incomplete",
+            f"Composition admits {len(structural_pairs)} of {expected_pairs} child pair boundaries "
+            "and requires an exact participant roster.",
+        )
+
+    scope_digest = _composition_scope_digest(
+        graph, subdesigns=subdesigns, parent_workspace_id=parent_workspace_id
+    )
+    graph_hash = gy_content_hash(graph.model_dump(mode="json"))
+    for edge in graph.interaction_edges:
+        ref = (
+            edge.independence_consistency_ref
+            if edge.interaction_strength == "none"
+            else edge.evidence_ref
+        )
+        if (
+            resolve_bind_verify(
+                ref,
+                context={
+                    "purpose": "composition_boundary",
+                    "independent": edge.interaction_strength == "none",
+                    "binding": _composition_boundary_binding(
+                        graph_hash, edge, scope_digest=scope_digest
+                    ),
+                },
+            )
+            is None
+        ):
+            return (
+                "coupling_boundary_evidence_unverified",
+                f"Boundary {edge.boundary_ref} lacks verifier evidence for this composed scope.",
+            )
+    return None
+
+
 def _search_exit_binding_hash(value: object) -> str:
     payload = _mapping_value(value)
     if not payload:
@@ -1701,6 +1894,7 @@ def _normalise_generated_at(value: object) -> None:
 
 def _collect_verified_evidence(
     *,
+    graph: CouplingGraph,
     parent_workspace_id: str,
     subdesigns: Sequence[SubDesignContract],
     claims: Sequence[Mapping[str, object]],
@@ -1721,16 +1915,28 @@ def _collect_verified_evidence(
             )
             if resolved is not None:
                 verified[ref] = resolved
+    scope_digest = None
     for claim in claims:
         claim_ref = str(claim.get("claim_ref") or "claim://unknown")
         required_grounding = _required_grounding_values(claim.get("required_grounding"))
         for grounding_ref in _string_values(claim.get("grounding_refs")):
+            if not grounding_ref.startswith("repo://"):
+                continue
+            claim_digest = _composition_claim_digest(claim)
+            if claim_digest is None:
+                continue
+            if scope_digest is None:
+                scope_digest = _composition_scope_digest(
+                    graph, subdesigns=subdesigns, parent_workspace_id=parent_workspace_id
+                )
             resolved = resolve_bind_verify(
                 grounding_ref,
                 context={
                     "purpose": "emergent_grounding",
                     "grounding_ref": grounding_ref,
                     "claim_refs": [claim_ref],
+                    "claim_content_sha256": claim_digest,
+                    "scope_digest": scope_digest,
                     "subdesign_refs": [child.subdesign_id for child in subdesigns],
                     "producer_root_refs": _producer_root_refs(subdesigns),
                     "producer_root_content_hashes": _producer_root_hashes(subdesigns),
@@ -1774,10 +1980,6 @@ def _subdesign_port_authority_context(
         ),
         "producer_root_refs": _producer_root_refs([child]),
         "producer_root_content_hashes": _producer_root_hashes([child]),
-        "live_subdesign_contract": child.model_dump(mode="json"),
-        "live_provided_authority": (
-            authority.model_dump(mode="json") if authority is not None else {}
-        ),
         "provided_authority_content_hash": (
             _stable_content_hash(authority.model_dump(mode="json")) if authority is not None else ""
         ),
@@ -1786,12 +1988,20 @@ def _subdesign_port_authority_context(
 
 def _verified_port_authority(
     verified_evidence: Mapping[str, Mapping[str, object]],
-    ref: str | None,
+    ref: str,
+    *,
+    child: SubDesignContract,
+    port: PortSpec,
 ) -> AuthorityBoundary | None:
-    if ref is None:
-        return None
     payload = verified_evidence.get(ref)
     if payload is None:
+        return None
+    binding = _mapping_value(payload.get("binding"))
+    if (
+        binding.get("subdesign_id") != child.subdesign_id
+        or binding.get("workspace_id") != child.workspace_id
+        or binding.get("port_id") != port.port_id
+    ):
         return None
     authority_payload = _mapping_value(payload.get("authority_boundary"))
     if not authority_payload:
@@ -1851,69 +2061,7 @@ def _per_port_authority_flow(
     coupling_kind_by_boundary = {
         row.boundary_ref: row.coupling_kind for row in classification.boundary_classifications
     }
-    if not graph.interaction_edges:
-        flows: list[AuthorityFlowResult] = []
-        for child in subdesigns:
-            port = _first_provided_authority_port(child)
-            rationale_ref = _verified_port_authority_ref(child, port)
-            if port is None or port.provided_authority is None:
-                obligations.append(
-                    _composition_obligation(
-                        parent_workspace_id=parent_workspace_id,
-                        reason="provided_authority_missing",
-                        description=(
-                            f"Child workspace {child.workspace_id} has no "
-                            "authority-bearing provided port."
-                        ),
-                        operation_class=OperationClass.VERIFY,
-                        blocks=[{"subdesign_ref": child.subdesign_id}],
-                    )
-                )
-                continue
-            if rationale_ref is None or rationale_ref not in verified_evidence:
-                obligations.append(
-                    _composition_obligation(
-                        parent_workspace_id=parent_workspace_id,
-                        reason="authority_evidence_unverified",
-                        description=(
-                            f"Child workspace {child.workspace_id} provided authority "
-                            "without verifier-bound SubDesignContract evidence."
-                        ),
-                        operation_class=OperationClass.VERIFY,
-                        blocks=[{"subdesign_ref": child.subdesign_id}],
-                    )
-                )
-                continue
-            resulting_authority = _verified_port_authority(
-                verified_evidence,
-                rationale_ref,
-            )
-            if resulting_authority is None:
-                obligations.append(
-                    _composition_obligation(
-                        parent_workspace_id=parent_workspace_id,
-                        reason="authority_evidence_unverified",
-                        description=(
-                            f"Child workspace {child.workspace_id} SubDesignContract "
-                            "evidence did not resolve to authority-bearing content."
-                        ),
-                        operation_class=OperationClass.VERIFY,
-                        blocks=[{"subdesign_ref": child.subdesign_id}],
-                    )
-                )
-                continue
-            flows.append(
-                AuthorityFlowResult(
-                    from_port=port.port_id,
-                    to_port=f"{parent_workspace_id}:policy_program_claim",
-                    resulting_authority=resulting_authority,
-                    rationale_ref=rationale_ref,
-                    coupling_kind="independent",
-                )
-            )
-        return flows
-
-    flows = []
+    flows: list[AuthorityFlowResult] = []
     for edge in graph.interaction_edges:
         source = children_by_ref.get(edge.source_module_ref)
         target = children_by_ref.get(edge.target_module_ref)
@@ -1972,8 +2120,12 @@ def _per_port_authority_flow(
                 )
             )
             continue
-        source_authority = _verified_port_authority(verified_evidence, source_ref)
-        target_authority = _verified_port_authority(verified_evidence, target_ref)
+        source_authority = _verified_port_authority(
+            verified_evidence, source_ref, child=source, port=source_port
+        )
+        target_authority = _verified_port_authority(
+            verified_evidence, target_ref, child=target, port=target_port
+        )
         if source_authority is None or target_authority is None:
             obligations.append(
                 _composition_obligation(
@@ -2100,6 +2252,7 @@ def _emergent_claim_grounding(
         required_grounding = _required_grounding_values(claim.get("required_grounding"))
         grounding_refs = _string_values(claim.get("grounding_refs"))
         grounding_ref, grounding_authority = _verified_grounding_authority(
+            claim_digest=_composition_claim_digest(claim),
             grounding_refs=grounding_refs,
             verified_evidence=verified_evidence,
         )
@@ -2299,7 +2452,7 @@ def _emergent_claim_grounding(
                 ),
                 required_grounding=required_grounding,
                 resulting_authority=resulting,
-                grounding_refs=grounding_refs,
+                grounding_refs=[grounding_ref],
                 raw_evidence_line_count=raw_count,
                 effective_independent_evidence_count=effective_count,
                 limiting_deficits=limiting_deficits,
@@ -2318,12 +2471,17 @@ def _grounding_authority(value: object) -> AuthorityBoundary | None:
 
 def _verified_grounding_authority(
     *,
+    claim_digest: str | None,
     grounding_refs: Sequence[str],
     verified_evidence: Mapping[str, Mapping[str, object]],
 ) -> tuple[str | None, AuthorityBoundary | None]:
     for grounding_ref in grounding_refs:
         payload = verified_evidence.get(grounding_ref)
-        if payload is None:
+        if (
+            payload is None
+            or claim_digest is None
+            or _mapping_value(payload.get("binding")).get("claim_content_sha256") != claim_digest
+        ):
             continue
         authority_payload = _mapping_value(payload.get("authority_boundary"))
         if not authority_payload:
@@ -2571,6 +2729,8 @@ def _composition_verdict(
 ) -> Literal["composable", "composable_with_limits", "not_composable"]:
     blocking_obligation_types = {
         "child_acquisition_required",
+        "coupling_boundary_coverage_incomplete",
+        "coupling_boundary_evidence_unverified",
         "coupling_edge_subdesign_missing",
         "empty_authoritative_for",
         "emergent_grounding_missing",

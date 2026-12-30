@@ -348,6 +348,7 @@ def _double_resume_worker(
     queue: Any,
     resource_deadline_ns: int | None = None,
     reconcile_budget: bool | None = None,
+    initial_checkpoint_ref: ArtifactRef | None = None,
 ) -> None:
     """Stop after an actual accepted checkpoint or finish the real resume."""
     os.environ["POLISYOS_RUNNER_BACKEND"] = "local"
@@ -379,7 +380,10 @@ def _double_resume_worker(
         lock = acquire_run_lock(Path(root) / "runs" / run_id, run_id=run_id, mode="execute")
         try:
             initial_state = ExperimentState(
-                run_id=run_id, inputs={"registry_bundle_ref": bundle}, params={"seed": 7}
+                run_id=run_id,
+                inputs={"registry_bundle_ref": bundle},
+                params={"seed": 7},
+                last_checkpoint_ref=initial_checkpoint_ref,
             )
             if resource_kwargs:
                 from polisyos.common import async_tools
@@ -759,6 +763,64 @@ def test_checkpoint_resume_reattaches_waiting_node_without_replaying_completed_w
     finally:
         if held is not None:
             held.release()
+        for child in children:
+            if child.is_alive():
+                child.terminate()
+                child.join(timeout=5)
+        result_queue.close()
+
+
+def test_reconciled_resume_rejects_foreign_checkpoint_pointer_before_dispatch(
+    tmp_path: Path,
+) -> None:
+    """A foreign persisted checkpoint pointer is not replaced by the selected head."""
+    root = tmp_path / "foreign-pointer-cas"
+    store = FileSystemCAS(root)
+    foreign_ref = store.put_json(
+        {"run_id": "R_foreign_pointer"},
+        PutOptions(kind="scientist.test_foreign_checkpoint", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    deadline_ns = time.time_ns() + 300_000_000_000
+    process_context = multiprocessing.get_context("spawn")
+    result_queue = process_context.Queue()
+    run_trace_path = root / "runs" / "R_res01_two_stops" / "trace.jsonl"
+    invocation_path = root / "invocations.txt"
+    children: list[Any] = []
+
+    def run_trace_tail() -> list[str]:
+        if not run_trace_path.exists():
+            return []
+        return run_trace_path.read_text(encoding="utf-8").splitlines()[-8:]
+
+    def start(stage: int):
+        child = process_context.Process(
+            target=_double_resume_worker,
+            args=(str(root), stage, result_queue, deadline_ns, None, foreign_ref),
+        )
+        child.start()
+        children.append(child)
+        return child
+
+    try:
+        first = start(0)
+        first.join(timeout=60)
+        assert first.exitcode == 71, (run_trace_tail(),)
+        trace_before_resume = run_trace_path.read_bytes()
+        invocations_before_resume = invocation_path.read_text(encoding="utf-8").splitlines()
+
+        rejected = start(1)
+        rejected.join(timeout=60)
+        assert rejected.exitcode == 1, (invocations_before_resume, run_trace_tail())
+        assert invocation_path.read_text(encoding="utf-8").splitlines() == invocations_before_resume
+        assert run_trace_path.read_bytes() == trace_before_resume
+        head = load_checkpoint_head(run_trace_path.parent)
+        assert head is not None
+        resolved = resolve_latest_checkpoint(store, "R_res01_two_stops")
+        assert resolved is not None
+        assert resolved[0].checkpoint_ref == head.checkpoint_ref
+        assert ExperimentState.model_validate(resolved[1].state).last_checkpoint_ref == foreign_ref
+    finally:
         for child in children:
             if child.is_alive():
                 child.terminate()

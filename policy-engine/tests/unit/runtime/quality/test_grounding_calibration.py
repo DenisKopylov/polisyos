@@ -296,17 +296,20 @@ def test_frame_intakes_recompute_mutable_nested_content(intake: str) -> None:
         action()
 
 
-def _actual_proof_world_declaration():
+def _produced_proof_world_declaration(tmp_path):
     from pathlib import Path
 
+    from tests._helpers.world_model_record import _build_record
+
     owner = importlib.import_module("polisyos.runtime.quality.grounding_calibration")
-    root = Path(__file__).resolve().parents[4]
+    repo_root = Path(__file__).resolve().parents[4]
+    store, built, _, _ = _build_record(tmp_path / "proof-world")
     declaration = owner.produce_grounding_proof_world_input(
-        root,
-        world_cas=root / ".tmp/gy-s-composed-wmr-cas",
-        world_ref="sha256:e96949676a6f0c9278cc8a82bf083d34f982e90b1c071097e953b2ffbb585bb5",
+        tmp_path,
+        world_cas=store.root,
+        world_ref=str(built.record_ref.artifact_id),
     )
-    return owner, root, declaration
+    return owner, tmp_path, repo_root, store, declaration
 
 
 def _rehashed_proof_declaration(owner, declaration, **updates):
@@ -319,18 +322,20 @@ def _rehashed_proof_declaration(owner, declaration, **updates):
     return owner.GroundingProofWorldInput.model_validate(payload)
 
 
-def test_actual_proof_world_pin_replays_original_bytes_time_and_structural_reference() -> None:
-    owner, root, declaration = _actual_proof_world_declaration()
-    first = owner.resolve_grounding_proof_world_input(root, declaration)
-    second = owner.resolve_grounding_proof_world_input(root, declaration)
+def test_produced_proof_world_pin_replays_original_bytes_time_and_structural_reference(
+    tmp_path,
+) -> None:
+    owner, cas_root, repo_root, _store, declaration = _produced_proof_world_declaration(tmp_path)
+    first = owner.resolve_grounding_proof_world_input(cas_root, declaration)
+    second = owner.resolve_grounding_proof_world_input(cas_root, declaration)
     assert first.model_dump(mode="json") == second.model_dump(mode="json")
-    assert first.created_at == declaration.world_created_at == "2026-09-08T16:59:01.685331+00:00"
+    assert first.created_at == declaration.world_created_at
     assert first.content_hash == declaration.world_content_hash
     assert str(declaration.source_ref.artifact_id) != first.content_hash
     assert declaration.synthetic is True
     assert declaration.purpose == "structural_grounding_proof_only"
-    a = owner.build_refusal_reference_scaffold(root, first)
-    b = owner.build_refusal_reference_scaffold(root, second)
+    a = owner.build_refusal_reference_scaffold(repo_root, first)
+    b = owner.build_refusal_reference_scaffold(repo_root, second)
     assert a.schema_version == owner.CREDAL_REFERENCE_LEGACY_SCHEMA_VERSION
     assert a.data_forge_catalog_source_profile is None
     assert a.reference_hash == b.reference_hash
@@ -346,102 +351,98 @@ def test_actual_proof_world_pin_replays_original_bytes_time_and_structural_refer
         ("source_schema_version", "policyos.runtime.world_model_record.invalid"),
     ],
 )
-def test_proof_world_pin_refuses_rehashed_false_source_metadata(field, replacement) -> None:
-    owner, root, declaration = _actual_proof_world_declaration()
+def test_proof_world_pin_refuses_rehashed_false_source_metadata(
+    field, replacement, tmp_path
+) -> None:
+    owner, cas_root, _repo_root, _store, declaration = _produced_proof_world_declaration(tmp_path)
     invalid = _rehashed_proof_declaration(owner, declaration, **{field: replacement})
     with pytest.raises(ValueError, match="grounding_proof_world_binding_mismatch"):
-        owner.resolve_grounding_proof_world_input(root, invalid)
+        owner.resolve_grounding_proof_world_input(cas_root, invalid)
 
 
 @pytest.mark.parametrize("field", ["kind", "media_type", "artifact_id"])
-def test_proof_world_pin_refuses_fake_source_identity_or_role(field) -> None:
-    owner, root, declaration = _actual_proof_world_declaration()
+def test_proof_world_pin_refuses_fake_source_identity_or_role(field, tmp_path) -> None:
+    owner, cas_root, _repo_root, _store, declaration = _produced_proof_world_declaration(tmp_path)
     source = declaration.source_ref.model_dump(mode="json")
     source[field] = "sha256:" + "f" * 64 if field == "artifact_id" else "present-but-fake"
     invalid = _rehashed_proof_declaration(owner, declaration, source_ref=source)
     with pytest.raises((ValueError, FileNotFoundError)):
-        owner.resolve_grounding_proof_world_input(root, invalid)
+        owner.resolve_grounding_proof_world_input(cas_root, invalid)
 
 
-def test_another_actual_proof_world_pin_is_data_only_and_changes_epoch() -> None:
-    owner, root, declaration = _actual_proof_world_declaration()
+def test_another_proof_world_pin_is_data_only_and_changes_epoch(tmp_path) -> None:
+    from datetime import datetime, timedelta
+
+    from polisyos.runtime.quality.world_model_record import persist_world_model_record
+
+    owner, cas_root, repo_root, store, declaration = _produced_proof_world_declaration(tmp_path)
     # This is a diagnostic/control source, never the official pre-outcome pin.
-    alternate = owner.produce_grounding_proof_world_input(
-        root,
-        world_cas=root / declaration.cas_root,
-        world_ref="sha256:6476888e5fb6b8b7ac9d4389dbc7d0dfa9a0d0ea3095a217355214e85ede1d62",
+    original_world = owner.resolve_grounding_proof_world_input(cas_root, declaration)
+    later_world = original_world.model_copy(
+        update={
+            "created_at": (
+                datetime.fromisoformat(original_world.created_at) + timedelta(seconds=1)
+            ).isoformat()
+        }
     )
-    original_world = owner.resolve_grounding_proof_world_input(root, declaration)
-    alternate_world = owner.resolve_grounding_proof_world_input(root, alternate)
+    alternate_ref = persist_world_model_record(store, later_world)
+    alternate = owner.produce_grounding_proof_world_input(
+        cas_root,
+        world_cas=store.root,
+        world_ref=str(alternate_ref.artifact_id),
+    )
+    alternate_world = owner.resolve_grounding_proof_world_input(cas_root, alternate)
     assert original_world.content_hash == alternate_world.content_hash
     assert declaration.source_ref != alternate.source_ref
-    a = owner.build_refusal_reference_scaffold(root, original_world)
-    b = owner.build_refusal_reference_scaffold(root, alternate_world)
+    a = owner.build_refusal_reference_scaffold(repo_root, original_world)
+    b = owner.build_refusal_reference_scaffold(repo_root, alternate_world)
     assert a.essential_edges == b.essential_edges
     assert a.as_of != b.as_of
     assert a.reference_hash != b.reference_hash
 
 
-def test_proof_source_matching_removal_is_decisive_with_original_positive(monkeypatch) -> None:
-    owner, root, declaration = _actual_proof_world_declaration()
+def test_proof_source_matching_removal_is_decisive_with_original_positive(
+    monkeypatch, tmp_path
+) -> None:
+    owner, cas_root, _repo_root, _store, declaration = _produced_proof_world_declaration(tmp_path)
     invalid = _rehashed_proof_declaration(
         owner, declaration, world_created_at="2026-09-09T00:00:00+00:00"
     )
     assert (
-        owner.resolve_grounding_proof_world_input(root, declaration).created_at
+        owner.resolve_grounding_proof_world_input(cas_root, declaration).created_at
         == declaration.world_created_at
     )
     with pytest.raises(ValueError, match="grounding_proof_world_binding_mismatch"):
-        owner.resolve_grounding_proof_world_input(root, invalid)
+        owner.resolve_grounding_proof_world_input(cas_root, invalid)
     monkeypatch.setattr(owner, "_world_matches_proof_input", lambda *_args: True)
     assert (
-        owner.resolve_grounding_proof_world_input(root, declaration).created_at
+        owner.resolve_grounding_proof_world_input(cas_root, declaration).created_at
         == declaration.world_created_at
     )
     # The unchanged refusal gate, when invoked with the guard removed, must red.
     assert (
-        owner.resolve_grounding_proof_world_input(root, invalid).created_at
+        owner.resolve_grounding_proof_world_input(cas_root, invalid).created_at
         != invalid.world_created_at
     )
 
 
-def test_proof_world_pin_uses_core_integrity_for_bytes_outside_logical_hash() -> None:
+def test_proof_world_pin_uses_core_integrity_for_bytes_outside_logical_hash(tmp_path) -> None:
     import json
-    from pathlib import Path
-    from tempfile import TemporaryDirectory
 
-    from polisyos.core.artifacts import FileSystemCAS, PutOptions, SchemaInfo
-    from polisyos.core.canon import CanonSpec
-
-    owner, root, declaration = _actual_proof_world_declaration()
-    original = owner.resolve_grounding_proof_world_input(root, declaration)
-    with TemporaryDirectory(dir=root / ".tmp", prefix="proof-input-integrity-") as directory:
-        store = FileSystemCAS(Path(directory))
-        ref = store.put_json(
-            original,
-            PutOptions(
-                kind=declaration.source_ref.kind,
-                media_type=declaration.source_ref.media_type,
-                schema=SchemaInfo(
-                    name="polisyos.runtime.quality.WorldModelRecord",
-                    version=declaration.source_schema_version,
-                ),
-            ),
-            canon_spec=CanonSpec(forbid_floats=False),
-        )
-        assert ref.artifact_id == declaration.source_ref.artifact_id
-        copied = owner.produce_grounding_proof_world_input(
-            root, world_cas=Path(directory), world_ref=str(ref.artifact_id)
-        )
-        assert owner.resolve_grounding_proof_world_input(root, copied) == original
-        blob, _manifest = store._paths(ref.artifact_id)
-        original_bytes = blob.read_bytes()
-        altered = json.loads(original_bytes)
-        # WMR's logical hash excludes this field; full Core byte identity does not.
-        altered["producer_ref"] = "unverified_changed_producer"
-        try:
-            blob.write_text(json.dumps(altered, sort_keys=True, separators=(",", ":")))
-            with pytest.raises(ValueError, match="Blob sha256 mismatch"):
-                owner.resolve_grounding_proof_world_input(root, copied)
-        finally:
-            blob.write_bytes(original_bytes)
+    owner, cas_root, _repo_root, store, declaration = _produced_proof_world_declaration(tmp_path)
+    original = owner.resolve_grounding_proof_world_input(cas_root, declaration)
+    blob, _manifest = store._paths(declaration.source_ref.artifact_id)
+    original_bytes = blob.read_bytes()
+    altered = json.loads(original_bytes)
+    # WMR's logical hash excludes this field; full Core byte identity does not.
+    altered["producer_ref"] = "unverified_changed_producer"
+    try:
+        blob.write_text(json.dumps(altered, sort_keys=True, separators=(",", ":")))
+        integrity = store.verify(declaration.source_ref.artifact_id)
+        assert not integrity.ok
+        assert integrity.error == "sha256 mismatch"
+        with pytest.raises(ValueError, match="world_model_record_integrity_or_lineage_invalid"):
+            owner.resolve_grounding_proof_world_input(cas_root, declaration)
+    finally:
+        blob.write_bytes(original_bytes)
+    assert owner.resolve_grounding_proof_world_input(cas_root, declaration) == original

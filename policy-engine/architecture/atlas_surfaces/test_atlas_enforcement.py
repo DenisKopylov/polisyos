@@ -809,13 +809,19 @@ class AtlasEnforcementTests(unittest.TestCase):
                 (screenshot_directory / "screen.png").write_bytes(b"png")
                 after_python, after_render = checker._capability_discovery_live_sources(None)
 
-                assert before_python == after_python == {
-                    "src/polisyos/nested/owner.py": "owner = True\n"
-                }
-                assert before_render == after_render == {
-                    "apps/runtime-dashboard/src/nested/owner.tsx": "export const owner = true;\n",
-                    "apps/runtime-dashboard/src/owner.ts": "export const visible = true;\n",
-                }
+                assert (
+                    before_python
+                    == after_python
+                    == {"src/polisyos/nested/owner.py": "owner = True\n"}
+                )
+                assert (
+                    before_render
+                    == after_render
+                    == {
+                        "apps/runtime-dashboard/src/nested/owner.tsx": "export const owner = true;\n",
+                        "apps/runtime-dashboard/src/owner.ts": "export const visible = true;\n",
+                    }
+                )
 
                 (dashboard_root / "nested/owner.tsx").unlink()
                 with pytest.raises(RuntimeError, match="tracked source is missing or not a file"):

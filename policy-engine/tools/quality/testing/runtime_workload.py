@@ -84,9 +84,7 @@ def parse_canonical_json(
 ) -> object:
     """Parse duplicate-free JSON and require the exact workload canonical encoding."""
     try:
-        value = json.loads(
-            payload.decode("utf-8"), object_pairs_hook=_duplicate_rejecting_object
-        )
+        value = json.loads(payload.decode("utf-8"), object_pairs_hook=_duplicate_rejecting_object)
     except (UnicodeDecodeError, json.JSONDecodeError, RuntimeWorkloadError) as exc:
         raise RuntimeWorkloadError("invalid_workload_json", f"{label} JSON is invalid") from exc
     canonical = canonical_json_bytes(value)
@@ -108,9 +106,7 @@ def verify_runtime_workload_receipt(payload: bytes) -> VerifiedRuntimeWorkloadRe
     emitted by pytest's runtime workload collector.
     """
     try:
-        receipt = parse_canonical_json(
-            payload, label="receipt", trailing_newline=True
-        )
+        receipt = parse_canonical_json(payload, label="receipt", trailing_newline=True)
     except RuntimeWorkloadError as exc:
         raise RuntimeWorkloadError("invalid_receipt_json", "receipt JSON is invalid") from exc
     if not isinstance(receipt, dict):
@@ -137,7 +133,9 @@ def verify_runtime_workload_receipt(payload: bytes) -> VerifiedRuntimeWorkloadRe
         or receipt.get("errors") != []
         or receipt.get("phase_reports") != []
     ):
-        raise RuntimeWorkloadError("incomplete_receipt", "receipt is not a clean collect-only result")
+        raise RuntimeWorkloadError(
+            "incomplete_receipt", "receipt is not a clean collect-only result"
+        )
 
     identity = receipt.get("identity")
     if (
@@ -148,7 +146,9 @@ def verify_runtime_workload_receipt(payload: bytes) -> VerifiedRuntimeWorkloadRe
         raise RuntimeWorkloadError("invalid_receipt_identity", "receipt identity is invalid")
     workload_digest = _sha256(_canonical_json(identity).encode("utf-8"))
     if receipt.get("workload_digest") != workload_digest:
-        raise RuntimeWorkloadError("workload_digest_mismatch", "receipt workload digest does not match")
+        raise RuntimeWorkloadError(
+            "workload_digest_mismatch", "receipt workload digest does not match"
+        )
     unsigned = {key: value for key, value in receipt.items() if key != "receipt_digest"}
     receipt_digest = _sha256(_canonical_json(unsigned).encode("utf-8"))
     if receipt.get("receipt_digest") != receipt_digest:
@@ -215,9 +215,7 @@ def verify_runtime_workload_receipt(payload: bytes) -> VerifiedRuntimeWorkloadRe
             raise RuntimeWorkloadError("invalid_receipt_file", "receipt source hash is invalid")
         selected_for_path = selected_by_file[path]
         deselected_for_path = [
-            node_id
-            for node_id in raw_deselected
-            if node_id.partition("::")[0] == path
+            node_id for node_id in raw_deselected if node_id.partition("::")[0] == path
         ]
         if (
             not isinstance(file_nodes, list)
@@ -231,7 +229,9 @@ def verify_runtime_workload_receipt(payload: bytes) -> VerifiedRuntimeWorkloadRe
             or file_deselected != deselected_for_path
             or set(file_nodes) != set(file_selected) | set(file_deselected)
         ):
-            raise RuntimeWorkloadError("invalid_receipt_file", "receipt file selection does not reconcile")
+            raise RuntimeWorkloadError(
+                "invalid_receipt_file", "receipt file selection does not reconcile"
+            )
         source_hashes.append((safe_path, digest))
 
     raw_execution = receipt.get("execution_items")
@@ -240,14 +240,23 @@ def verify_runtime_workload_receipt(payload: bytes) -> VerifiedRuntimeWorkloadRe
     execution: dict[str, str] = {}
     for row in raw_execution:
         if not isinstance(row, dict) or not isinstance(row.get("node_id"), str):
-            raise RuntimeWorkloadError("invalid_receipt_execution", "receipt execution row is invalid")
+            raise RuntimeWorkloadError(
+                "invalid_receipt_execution", "receipt execution row is invalid"
+            )
         node_id = row["node_id"]
         status = row.get("status")
-        if node_id in execution or not isinstance(status, str) or status not in {
-            "not_executed_collect_only",
-            "not_selected",
-        }:
-            raise RuntimeWorkloadError("invalid_receipt_execution", "receipt execution row is duplicated or invalid")
+        if (
+            node_id in execution
+            or not isinstance(status, str)
+            or status
+            not in {
+                "not_executed_collect_only",
+                "not_selected",
+            }
+        ):
+            raise RuntimeWorkloadError(
+                "invalid_receipt_execution", "receipt execution row is duplicated or invalid"
+            )
         execution[node_id] = status
     if any(
         not isinstance(row, dict)
@@ -263,12 +272,8 @@ def verify_runtime_workload_receipt(payload: bytes) -> VerifiedRuntimeWorkloadRe
         or item_ids != set(execution)
         or raw_pre != [row["node_id"] for row in raw_items]
     ):
-        raise RuntimeWorkloadError(
-            "invalid_receipt_execution", "receipt item IDs do not reconcile"
-        )
-    selected_from_items = {
-        row["node_id"] for row in raw_items if row["disposition"] == "selected"
-    }
+        raise RuntimeWorkloadError("invalid_receipt_execution", "receipt item IDs do not reconcile")
+    selected_from_items = {row["node_id"] for row in raw_items if row["disposition"] == "selected"}
     deselected_from_items = {
         row["node_id"] for row in raw_items if row["disposition"] == "deselected"
     }
@@ -280,12 +285,14 @@ def verify_runtime_workload_receipt(payload: bytes) -> VerifiedRuntimeWorkloadRe
         raise RuntimeWorkloadError(
             "invalid_receipt_execution", "selected and deselected item sets do not reconcile"
         )
-    if any(
-        execution.get(node_id) != "not_executed_collect_only" for node_id in selected
-    ):
-        raise RuntimeWorkloadError("invalid_receipt_execution", "receipt execution observations do not reconcile")
+    if any(execution.get(node_id) != "not_executed_collect_only" for node_id in selected):
+        raise RuntimeWorkloadError(
+            "invalid_receipt_execution", "receipt execution observations do not reconcile"
+        )
     if any(execution.get(node_id) != "not_selected" for node_id in raw_deselected):
-        raise RuntimeWorkloadError("invalid_receipt_execution", "deselected items were not reconciled")
+        raise RuntimeWorkloadError(
+            "invalid_receipt_execution", "deselected items were not reconciled"
+        )
 
     return VerifiedRuntimeWorkloadReceipt(
         receipt_digest=receipt_digest,

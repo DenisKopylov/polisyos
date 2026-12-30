@@ -68,9 +68,7 @@ def canonical_vitest_cases(
         if not path.is_file():
             raise VitestIdentityError(f"Vitest row {index} source is not a regular file")
 
-        node_id = json.dumps(
-            [project, relative, name], ensure_ascii=False, separators=(",", ":")
-        )
+        node_id = json.dumps([project, relative, name], ensure_ascii=False, separators=(",", ":"))
         if node_id in identities:
             raise VitestIdentityError(f"duplicate Vitest case identity: {node_id}")
         identities.add(node_id)

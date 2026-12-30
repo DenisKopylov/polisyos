@@ -34,9 +34,10 @@ def test_manifest_recomputes_receipt_and_source_hashes(tmp_path: Path) -> None:
     )
     assert verified.workload_digest == digest
     assert verified.python_selected_node_ids == ("tests/test_policy.py::test_policy",)
-    assert dict(verified.python_source_hashes)["tests/test_policy.py"] == dict(
-        verified.selected_source_hashes
-    )["tests/test_policy.py"]
+    assert (
+        dict(verified.python_source_hashes)["tests/test_policy.py"]
+        == dict(verified.selected_source_hashes)["tests/test_policy.py"]
+    )
     assert verified.vitest_case_ids[0].startswith('["unit","src/policy.test.tsx",')
     assert verified.totals["total_selected_cases"] == 2
 
@@ -48,7 +49,9 @@ def test_wrong_digest_and_changed_source_are_rejected(tmp_path: Path) -> None:
         verify_workload_manifest(profile_root, manifest, expected_digest="sha256:" + "0" * 64)
     (source_root / "tests/test_policy.py").write_text("def test_policy(): pass  # changed\n")
     with pytest.raises(WorkloadManifestError, match="source bytes changed"):
-        verify_workload_manifest(profile_root, manifest, expected_digest=digest, source_root=source_root)
+        verify_workload_manifest(
+            profile_root, manifest, expected_digest=digest, source_root=source_root
+        )
 
 
 def test_rehashed_sidecar_with_corrupt_receipt_digest_is_rejected(tmp_path: Path) -> None:
@@ -83,12 +86,27 @@ def test_receipt_rejects_boolean_exit_status_even_with_recomputed_receipt_digest
 
 def test_manifest_rejects_bool_and_float_coercions(tmp_path: Path) -> None:
     mutations = (
-        ("python-exit-bool", lambda value: value["collection"]["python"].update(pytest_exit_status=False)),
-        ("vitest-run-bool", lambda value: value["collection"]["vitest"].update(independent_runs=True)),
-        ("vitest-match-int", lambda value: value["collection"]["vitest"].update(identities_match=1)),
-        ("vitest-exit-bool", lambda value: value["collection"]["vitest"].update(exit_statuses=[False, 0])),
+        (
+            "python-exit-bool",
+            lambda value: value["collection"]["python"].update(pytest_exit_status=False),
+        ),
+        (
+            "vitest-run-bool",
+            lambda value: value["collection"]["vitest"].update(independent_runs=True),
+        ),
+        (
+            "vitest-match-int",
+            lambda value: value["collection"]["vitest"].update(identities_match=1),
+        ),
+        (
+            "vitest-exit-bool",
+            lambda value: value["collection"]["vitest"].update(exit_statuses=[False, 0]),
+        ),
         ("manifest-total-bool", lambda value: value["totals"].update(selected_pytest_cases=False)),
-        ("identity-count-bool", lambda value: value["identity"].update(python_selected_node_count=True)),
+        (
+            "identity-count-bool",
+            lambda value: value["identity"].update(python_selected_node_count=True),
+        ),
         ("identity-count-float", lambda value: value["identity"].update(vitest_case_count=1.0)),
         ("revision-length-41", lambda value: value["identity"].update(source_revision="a" * 41)),
     )
@@ -125,9 +143,7 @@ def test_symlink_and_duplicate_key_envelope_are_rejected(tmp_path: Path) -> None
     with pytest.raises(WorkloadManifestError, match="canonical regular file"):
         verify_workload_manifest(profile_root, alias)
     manifest.write_text(
-        '{"schema_version":"invalid","schema_version":"'
-        + MANIFEST_SCHEMA
-        + '"}\n',
+        '{"schema_version":"invalid","schema_version":"' + MANIFEST_SCHEMA + '"}\n',
         encoding="utf-8",
     )
     with pytest.raises(WorkloadManifestError, match="JSON is invalid or noncanonical"):

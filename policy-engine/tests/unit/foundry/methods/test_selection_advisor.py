@@ -3458,9 +3458,7 @@ def test_selection_receipt_keeps_top_k_omissions_eligible_and_explains_no_runnab
     assert blocked["blockers"] == ("value_method_selection_no_runnable_method",)
     assert blocked.get("ranked_alternatives", ()) == ()
     assert "selection_receipt" not in blocked
-    blocked_dispositions = {
-        row["method_fqn"]: row for row in blocked["member_dispositions"]
-    }
+    blocked_dispositions = {row["method_fqn"]: row for row in blocked["member_dispositions"]}
     assert set(blocked_dispositions) == value_fqns
     assert all(
         row["disposition"] == "excluded" and "method_not_runnable" in row["reasons"]
@@ -3905,8 +3903,7 @@ def test_bound_builtin_population_filters_before_limit_and_explains_every_exclus
         assert top_k_omissions
         assert top_k_omissions <= set(removed["score_trace"])
         assert all(
-            removed_rows[fqn]["disposition"] == "eligible"
-            and removed_rows[fqn]["reasons"] == ()
+            removed_rows[fqn]["disposition"] == "eligible" and removed_rows[fqn]["reasons"] == ()
             for fqn in top_k_omissions
         )
         verified_receipt = advisor_module.verify_value_method_selection_receipt(
@@ -3916,7 +3913,9 @@ def test_bound_builtin_population_filters_before_limit_and_explains_every_exclus
             registry=registry,
             registry_report=report,
         )
-        assert tuple(row.method_fqn for row in verified_receipt.ranked_alternatives) == receipt_order
+        assert (
+            tuple(row.method_fqn for row in verified_receipt.ranked_alternatives) == receipt_order
+        )
 
 
 def test_owner_contract_gap_remains_visible_in_success_and_blocked_results(

@@ -558,9 +558,7 @@ def test_repository_literal_facade_imports_resolve() -> None:
         for row in internal_sibling_occurrences
     }
     assert expected_internal_absolute <= actual_internal
-    api_path = (
-        f"policy-engine/src/{_CAUSAL_PREFIX.replace('.', '/')}/causal_engine/api.py"
-    )
+    api_path = f"policy-engine/src/{_CAUSAL_PREFIX.replace('.', '/')}/causal_engine/api.py"
     expected_api_imports = {
         (
             api_path,

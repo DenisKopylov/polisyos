@@ -50,7 +50,12 @@ def build_stand2_workload_fixture(root: Path) -> tuple[Path, Path, str]:
         "selectors": [],
         "owners": {"src/policy.py": hashes["src/policy.py"][7:]},
         "python": {py_file: {"sha256": hashes[py_file][7:], "reasons": ["explicit"]}},
-        "dashboard": {ui_file: {"sha256": hashes[f"apps/runtime-dashboard/{ui_file}"][7:], "reasons": ["surface"]}},
+        "dashboard": {
+            ui_file: {
+                "sha256": hashes[f"apps/runtime-dashboard/{ui_file}"][7:],
+                "reasons": ["surface"],
+            }
+        },
         "universe": "exact source census",
         "excluded_count": 0,
         "candidate_count": 2,

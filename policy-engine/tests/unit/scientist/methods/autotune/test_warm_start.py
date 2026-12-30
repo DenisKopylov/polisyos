@@ -109,9 +109,7 @@ def _complete_fingerprint(run_id: str, *, embedding: list[float]) -> RunFingerpr
         origin="simulator-v1",
         tenant_id="tenant-a",
         objective_directions={"score": OptimizationDirection.MINIMIZE.value},
-        objective_rule_specs={
-            "score": configured_objective_rule_spec(_score_objective()) or ""
-        },
+        objective_rule_specs={"score": configured_objective_rule_spec(_score_objective()) or ""},
         embedding=embedding,
     )
 

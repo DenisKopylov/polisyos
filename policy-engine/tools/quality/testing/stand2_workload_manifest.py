@@ -144,10 +144,7 @@ def verify_workload_manifest(
     )
     expected_sources = {
         **python_sources,
-        **{
-            f"apps/runtime-dashboard/{path}": digest
-            for path, digest in dashboard_sources.items()
-        },
+        **{f"apps/runtime-dashboard/{path}": digest for path, digest in dashboard_sources.items()},
         **owner_sources,
     }
     if len(expected_sources) != len(python_sources) + len(dashboard_sources) + len(owner_sources):
@@ -229,8 +226,10 @@ def _profile_file(root: Path, raw: object, label: str) -> Path:
     if not isinstance(raw, str) or not raw or "\\" in raw:
         raise WorkloadManifestError(f"{label} path is invalid")
     relative = PurePosixPath(raw)
-    if relative.is_absolute() or relative.as_posix() != raw or any(
-        part in {"", ".", ".."} for part in relative.parts
+    if (
+        relative.is_absolute()
+        or relative.as_posix() != raw
+        or any(part in {"", ".", ".."} for part in relative.parts)
     ):
         raise WorkloadManifestError(f"{label} path escapes the profile root")
     path = _canonical_regular_file(root.joinpath(*relative.parts), label)
@@ -348,7 +347,9 @@ def _validate_selector_census(
         selectors["dashboard"],
     )
     profile_files = profile["files"]
-    if not all(isinstance(rows, dict) for rows in (owners, python_rows, dashboard_rows, profile_files)):
+    if not all(
+        isinstance(rows, dict) for rows in (owners, python_rows, dashboard_rows, profile_files)
+    ):
         raise WorkloadManifestError("selector census maps are invalid")
     selector_files = selectors["selectors"]
     if not isinstance(selector_files, list):
@@ -380,7 +381,9 @@ def _validate_selector_census(
             raise WorkloadManifestError("Python source selector row is incomplete")
         source_digest = _raw_sha_hex(row.get("sha256"), "Python source hash")
         profiled = profile_files[path]
-        if not isinstance(profiled, dict) or profiled != receipt.identity["files"][path].get("profile"):
+        if not isinstance(profiled, dict) or profiled != receipt.identity["files"][path].get(
+            "profile"
+        ):
             raise WorkloadManifestError("Python receipt profile does not match profile artifact")
         if dict(receipt.source_hashes)[path] != source_digest:
             raise WorkloadManifestError("Python receipt source hash disagrees with selector census")
@@ -414,7 +417,11 @@ def _validate_selector_census(
         if not isinstance(path, str) or not isinstance(row, dict):
             raise WorkloadManifestError("universe census row is invalid")
         reason = row.get("reason")
-        if not isinstance(reason, list) or not reason or any(not isinstance(item, str) for item in reason):
+        if (
+            not isinstance(reason, list)
+            or not reason
+            or any(not isinstance(item, str) for item in reason)
+        ):
             raise WorkloadManifestError("universe census row has no selection rationale")
         if row.get("selected") is True:
             observed_selected.add(path)
@@ -614,6 +621,8 @@ def _verify_source_files(source_root: Path, source_hashes: Mapping[str, str]) ->
             path = _canonical_regular_file(root.joinpath(*PurePosixPath(relative).parts), relative)
             path.relative_to(root)
         except (ValueError, WorkloadManifestError) as exc:
-            raise WorkloadManifestError(f"selected source path escapes or is unavailable: {relative}") from exc
+            raise WorkloadManifestError(
+                f"selected source path escapes or is unavailable: {relative}"
+            ) from exc
         if workload_sha256(_read(path, relative)) != expected:
             raise WorkloadManifestError(f"selected source bytes changed: {relative}")

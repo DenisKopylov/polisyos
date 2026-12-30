@@ -139,6 +139,7 @@ type _FacadeRuntimeBindingReference = tuple[
     object,
 ]
 _LRU_CACHE_WRAPPER_TYPE = type(functools.lru_cache(maxsize=1)(lambda: None))
+_CACHED_PROPERTY_TYPE = functools.cached_property
 
 
 @dataclass(frozen=True)
@@ -152,6 +153,7 @@ class _LoaderOwnedCallableSlot:
     decorators: tuple[str, ...]
     source_firstlinenos: tuple[tuple[str, int], ...]
     lru_cache_parameters: tuple[tuple[str, int, int | None, bool], ...]
+    private_attribute_names: tuple[str, ...] = ()
 
     @property
     def qualname(self) -> str:
@@ -31950,6 +31952,7 @@ def _loader_owned_callable_slots(source_path: Path) -> tuple[_LoaderOwnedCallabl
     def add_function(
         node: ast.FunctionDef | ast.AsyncFunctionDef,
         owner_path: tuple[str, ...],
+        private_attribute_names: tuple[str, ...] = (),
     ) -> None:
         key = (owner_path, node.name)
         decorators = tuple(_decorator_expression_name(item) for item in node.decorator_list)
@@ -32011,6 +32014,8 @@ def _loader_owned_callable_slots(source_path: Path) -> tuple[_LoaderOwnedCallabl
         )
         if property_accessors:
             descriptor_kind = "property"
+        elif owner_path and decorators == ("cached_property",):
+            descriptor_kind = "cached_property"
         elif owner_path and node.name == "__new__":
             descriptor_kind = "staticmethod"
         elif (owner_path and node.name in {"__class_getitem__", "__init_subclass__"}) or any(
@@ -32026,6 +32031,7 @@ def _loader_owned_callable_slots(source_path: Path) -> tuple[_LoaderOwnedCallabl
         declarations[key] = _LoaderOwnedCallableSlot(
             owner_path=owner_path,
             binding_name=node.name,
+            private_attribute_names=private_attribute_names,
             descriptor_kind=(
                 previous.descriptor_kind
                 if extends_property and previous is not None
@@ -32046,7 +32052,22 @@ def _loader_owned_callable_slots(source_path: Path) -> tuple[_LoaderOwnedCallabl
         class_path = (*owner_path, node.name)
         for child in node.body:
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                add_function(child, class_path)
+                private_names: tuple[str, ...] = ()
+                if child.name == "model_post_init":
+                    # Derive the required wrapper from declarations. The live
+                    # class can lose both its wrapper and its private registry.
+                    private_names = tuple(
+                        sorted(
+                            stmt.target.id
+                            for stmt in node.body
+                            if isinstance(stmt, ast.AnnAssign)
+                            and isinstance(stmt.target, ast.Name)
+                            and isinstance(stmt.value, ast.Call)
+                            and _decorator_expression_name(stmt.value.func).split(".")[-1]
+                            == "PrivateAttr"
+                        )
+                    )
+                add_function(child, class_path, private_names)
             elif isinstance(child, ast.ClassDef):
                 add_class(child, class_path)
 
@@ -36461,6 +36482,129 @@ def _local_decorator_wrapper_matches(
     return target_bindings == 1
 
 
+def _pydantic_model_post_init_wrapper_matches(
+    function: types.FunctionType,
+    *,
+    terminal: types.FunctionType,
+    chain: tuple[types.FunctionType, ...],
+    slot: _LoaderOwnedCallableSlot,
+    module_name: str,
+    module: object,
+) -> bool:
+    """Reconcile Pydantic's private-attribute wrapper around one source method.
+
+    Pydantic's metaclass installs this wrapper only for ``model_post_init`` on
+    models with private attributes. Admit the exact provider implementation,
+    exact source-owned terminal, and the single closure used to call it.
+    """
+    if (
+        slot.binding_name != "model_post_init"
+        or slot.decorators
+        or len(chain) != 2
+        or chain[0] is not function
+        or chain[1] is not terminal
+        or getattr(function, "__wrapped__", None) is not terminal
+        or type(function.__code__) is not types.CodeType
+        or function.__code__.co_qualname
+        != "ModelMetaclass.__new__.<locals>.wrapped_model_post_init"
+        or function.__defaults__ is not None
+        or function.__kwdefaults__ is not None
+        or function.__code__.co_freevars != ("original_model_post_init",)
+    ):
+        return False
+
+    owner = _loader_owned_slot_owner(module, module_name, slot.owner_path)
+    owner_namespace = _source_native_class_field(owner, "__dict__")
+    owner_mro = _source_native_class_field(owner, "__mro__")
+    if (
+        not isinstance(owner, type)
+        or type(owner_namespace) is not type(type.__dict__)
+        or type(owner_mro) is not tuple
+        or not any(base is BaseModel for base in owner_mro)
+        or _passive_capture_lookup(owner_namespace, "model_post_init") is not function
+        or _source_native_class_field(owner, "__module__") != module_name
+        or _source_native_class_field(owner, "__qualname__") != ".".join(slot.owner_path)
+    ):
+        return False
+
+    private_attributes = _passive_capture_lookup(owner_namespace, "__private_attributes__")
+    if (
+        type(private_attributes) is not dict
+        or not private_attributes
+        or any(type(name) is not str for name in private_attributes)
+        or tuple(sorted(private_attributes)) != slot.private_attribute_names
+    ):
+        return False
+
+    analysis = _active_integrity_analysis()
+    token = None
+    if analysis is None:
+        analysis = _IntegrityAnalysisContext()
+        token = _ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        if not _source_pydantic_model_provider_matches(BaseModel, analysis):
+            return False
+        construction = _passive_capture_lookup(
+            sys.modules, "pydantic._internal._model_construction"
+        )
+        if type(construction) is not types.ModuleType:
+            return False
+        provider_namespace = vars(construction)
+        metaclass = _passive_capture_lookup(provider_namespace, "ModelMetaclass")
+        if type(metaclass) is not type or type(owner) is not metaclass:
+            return False
+        provider_origins = _source_pydantic_python_origins(
+            construction, "pydantic._internal._model_construction", None
+        )
+        if not provider_origins:
+            return False
+        provider_path = analysis.bind_source_path(Path(provider_origins[0]))
+        _, provider_hashes = analysis.compiled_source_index(
+            provider_path, optimize=sys.flags.optimize
+        )
+        wrapper_hashes = provider_hashes.get(
+            "ModelMetaclass.__new__.<locals>.wrapped_model_post_init", ()
+        )
+        initializer_hashes = provider_hashes.get("init_private_attributes", ())
+        initializer = _passive_capture_lookup(provider_namespace, "init_private_attributes")
+        if not (
+            len(wrapper_hashes) == 1
+            and len(initializer_hashes) == 1
+            and type(initializer) is types.FunctionType
+            and initializer.__globals__ is provider_namespace
+            and initializer.__builtins__ is vars(_builtins)
+            and initializer.__module__ == "pydantic._internal._model_construction"
+            and initializer.__qualname__ == "init_private_attributes"
+            and Path(initializer.__code__.co_filename).resolve() == provider_path
+            and initializer.__closure__ is None
+            and initializer.__defaults__ is None
+            and initializer.__kwdefaults__ is None
+            and _content_hash(_normalize_code_object(initializer.__code__)) in initializer_hashes
+            and function.__globals__ is provider_namespace
+            and function.__builtins__ is vars(_builtins)
+            and function.__module__ == module_name
+            and function.__qualname__ == slot.qualname
+            and Path(function.__code__.co_filename).resolve() == provider_path
+            and _content_hash(_normalize_code_object(function.__code__)) in wrapper_hashes
+        ):
+            return False
+        closure = function.__closure__ or ()
+        if len(closure) != 1:
+            return False
+        try:
+            return closure[0].cell_contents is terminal
+        except ValueError:
+            return False
+    except (ConfidenceLedgerError, OSError, AttributeError, TypeError, ValueError, SyntaxError):
+        return False
+    finally:
+        if token is not None:
+            try:
+                analysis.assert_sources_unchanged()
+            finally:
+                _ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+
 def _loader_owned_slot_function_matches(
     function: types.FunctionType,
     *,
@@ -36497,7 +36641,10 @@ def _loader_owned_slot_function_matches(
     local_decorator_names = _source_local_decorator_names(slot, module, module_name)
     expects_stdlib_contextmanager = expects_contextmanager != expects_asynccontextmanager
     wrapper_matches = (
-        len(chain) == 1 and not expects_stdlib_contextmanager and not local_decorator_names
+        len(chain) == 1
+        and not slot.private_attribute_names
+        and not expects_stdlib_contextmanager
+        and not local_decorator_names
     )
     if len(chain) > 1 and expects_stdlib_contextmanager:
         provider = _context_manager_provider_projection()
@@ -36524,6 +36671,15 @@ def _loader_owned_slot_function_matches(
             and function.__kwdefaults__ is None
             and getattr(function, "__wrapped__", None) is terminal
         )
+    elif len(chain) > 1 and slot.binding_name == "model_post_init":
+        wrapper_matches = _pydantic_model_post_init_wrapper_matches(
+            function,
+            terminal=terminal,
+            chain=chain,
+            slot=slot,
+            module_name=module_name,
+            module=module,
+        )
     elif len(chain) > 1 and local_decorator_names:
         wrapper_matches = _local_decorator_wrapper_matches(
             function,
@@ -36549,6 +36705,56 @@ def _loader_owned_slot_function_matches(
         },
         terminal_matches and wrapper_matches,
     )
+
+
+def _cached_property_source_function(
+    raw: object,
+    module: object,
+    module_name: str,
+    source_path: Path,
+    slot: _LoaderOwnedCallableSlot,
+) -> types.FunctionType | None:
+    """Read the exact stdlib descriptor and its declared function without calling it."""
+    import abc
+
+    analysis = _active_integrity_analysis() or _IntegrityAnalysisContext()
+    descriptor = _source_passive_instance_dictionary(raw, _CACHED_PROPERTY_TYPE)
+    if (
+        descriptor is None
+        or any(type(key) is not str for key in descriptor)
+        or type(descriptor.get("attrname")) is not str
+        or descriptor["attrname"] != slot.binding_name
+        or type(descriptor.get("func")) is not types.FunctionType
+        or slot.decorators != ("cached_property",)
+        or _source_import_binding(
+            "cached_property",
+            tree=analysis.source_tree(source_path),
+            module=module,
+            module_name=module_name,
+        )
+        is not _CACHED_PROPERTY_TYPE
+        or sys.modules.get("functools") is not functools
+        or vars(functools).get("cached_property") is not _CACHED_PROPERTY_TYPE
+    ):
+        return None
+    origins = _source_loaded_module_origin_fields(functools, expected_name="functools")
+    provider = analysis.bind_source_path(Path(sysconfig.get_path("stdlib")) / "functools.py")
+    if (
+        not origins
+        or any(analysis.bind_source_path(Path(origin)) != provider for origin in origins)
+        or not _source_python_provider_class_binding_supported(
+            functools,
+            provider,
+            analysis.source_bytes(provider),
+            "cached_property",
+            metaclass=type,
+            proven_bases=(object,),
+            abstractmethod=abc.abstractmethod,
+            allow_init=True,
+        )
+    ):
+        return None
+    return descriptor["func"]
 
 
 def _loader_owned_slot_binding(
@@ -36618,7 +36824,9 @@ def _loader_owned_slot_binding(
         else:
             wrapper_shape_matches = False
 
-    if isinstance(raw, property):
+    if type(raw) is _CACHED_PROPERTY_TYPE:
+        descriptor_kind = "cached_property"
+    elif isinstance(raw, property):
         descriptor_kind = "property"
     elif isinstance(raw, classmethod):
         descriptor_kind = "classmethod"
@@ -36631,7 +36839,12 @@ def _loader_owned_slot_binding(
     else:
         descriptor_kind = f"{type(raw).__module__}.{type(raw).__qualname__}"
     descriptor_kind_matches = descriptor_kind == slot.descriptor_kind
-    if isinstance(raw, property):
+    if type(raw) is _CACHED_PROPERTY_TYPE:
+        append_function(
+            "function",
+            _cached_property_source_function(raw, module, module_name, source_path, slot),
+        )
+    elif isinstance(raw, property):
         actual_accessors = tuple(
             accessor for accessor in ("fget", "fset", "fdel") if getattr(raw, accessor) is not None
         )
@@ -36936,7 +37149,9 @@ def _execution_loaded_slot_bindings(
             def collect_labels(cls: type, label: str, labels: set[str], owner_module: str) -> None:
                 for name, raw in vars(cls).items():
                     member = label + "." + name
-                    if isinstance(raw, (types.FunctionType, classmethod, staticmethod)):
+                    if type(raw) is _CACHED_PROPERTY_TYPE or isinstance(
+                        raw, (types.FunctionType, classmethod, staticmethod)
+                    ):
                         labels.add(member)
                     elif isinstance(raw, property):
                         labels.update(
@@ -37228,6 +37443,10 @@ def _live_defined_code_manifest(
             member_label = f"{label}.{name}"
             if isinstance(value, types.FunctionType):
                 add_function(member_label, value)
+            elif type(value) is _CACHED_PROPERTY_TYPE:
+                descriptor = _source_passive_instance_dictionary(value, _CACHED_PROPERTY_TYPE)
+                if descriptor is not None and type(descriptor.get("func")) is types.FunctionType:
+                    add_function(member_label, descriptor["func"])
             elif isinstance(value, (classmethod, staticmethod)):
                 add_function(member_label, value.__func__)
             elif isinstance(value, property):

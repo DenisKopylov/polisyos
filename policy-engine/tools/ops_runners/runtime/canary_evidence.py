@@ -112,6 +112,7 @@ from polisyos.runtime.quality.nl_replay_orchestration import (
 from polisyos.runtime.quality.performance_budget import (
     build_canary_performance_budget,
     measure_cas_round_trip_samples,
+    persist_canary_performance_budget,
 )
 from polisyos.runtime.quality.policy_design_case_assembly import (
     POLICY_DESIGN_CASE_ASSEMBLY_PURPOSE,
@@ -201,7 +202,9 @@ class _RuntimeOwnedPolicyDesignCaseScope(TypedDict):
     case: dict[str, Any]
     case_id: str
     run_id: str
+    core_run_id: str
     job_id: str
+    attempt: int
     tenant_id: str
     selector: ArtifactRef
     assembly_closure_sha256: str | None
@@ -333,6 +336,7 @@ CANARY_GENERATED_RUNTIME_REF_REPORTS = {
     "provider_model_quality_ledger",
     "privacy_compliance_report",
 }
+CANARY_PERFORMANCE_BUDGET_REF_KEY = "performance_budget_ref"
 DEV_SMOKE_WARN_REPORT_KEYS = {
     "replay_manifest",
     "resilience_matrix",
@@ -2575,6 +2579,8 @@ def _payload_with_scorecard_control_progress(
 def _payload_with_canary_performance_budget(
     payload: dict[str, Any] | None,
     budget: dict[str, Any],
+    *,
+    budget_ref: ArtifactRef | None = None,
 ) -> dict[str, Any] | None:
     if payload is None:
         return None
@@ -2589,7 +2595,60 @@ def _payload_with_canary_performance_budget(
         details = {}
         progress["details"] = details
     details["canary_performance_budget"] = budget
+    if budget_ref is not None:
+        selected_refs = details.get("runtime_quality_artifact_refs")
+        if selected_refs is None:
+            selected_refs = {}
+            details["runtime_quality_artifact_refs"] = selected_refs
+        if isinstance(selected_refs, dict):
+            existing = selected_refs.get(CANARY_PERFORMANCE_BUDGET_REF_KEY)
+            if existing is None:
+                selected_refs[CANARY_PERFORMANCE_BUDGET_REF_KEY] = budget_ref.model_dump(
+                    mode="json",
+                    exclude_none=True,
+                )
+            else:
+                try:
+                    existing_ref = ArtifactRef.model_validate(existing)
+                except (TypeError, ValueError):
+                    pass
+                else:
+                    if existing_ref == budget_ref:
+                        selected_refs[CANARY_PERFORMANCE_BUDGET_REF_KEY] = existing_ref.model_dump(
+                            mode="json", exclude_none=True
+                        )
     return enriched
+
+
+def _persist_canary_performance_budget(
+    artifact_store: Any | None,
+    budget: Mapping[str, Any],
+) -> tuple[ArtifactRef | None, str]:
+    """Persist and read back one typed canary performance budget source."""
+    if artifact_store is None:
+        return None, "artifact_store_unavailable"
+    try:
+        ref = persist_canary_performance_budget(artifact_store, budget)
+    except NotImplementedError:
+        return None, "artifact_store_exact_write_unavailable"
+    return ref, "persisted"
+
+
+def _assert_canary_performance_budget_ref_available(
+    runtime_refs: RuntimeQualityAuthorityRefs,
+) -> None:
+    """Refuse to publish a new inline budget beside an unresolved prior selector."""
+    unscoped_keys = {"runtime_quality_refs", "runtime_quality_artifact_refs"}
+    if any(
+        item.key == CANARY_PERFORMANCE_BUDGET_REF_KEY or item.key in unscoped_keys
+        for item in runtime_refs.rejections
+    ):
+        raise ValueError("canary_performance_budget_runtime_ref_unresolved")
+    if (
+        CANARY_PERFORMANCE_BUDGET_REF_KEY in runtime_refs.refs
+        or runtime_refs.get_selected_ref(CANARY_PERFORMANCE_BUDGET_REF_KEY) is not None
+    ):
+        raise ValueError("canary_performance_budget_runtime_ref_conflict")
 
 
 def _payload_with_runtime_authority_diagnostics(
@@ -3344,7 +3403,9 @@ def _verified_policy_design_case_owner_scope(
         "case": loaded_case,
         "case_id": case_id,
         "run_id": control_run_id,
+        "core_run_id": expected_core_run_id,
         "job_id": job.job_id,
+        "attempt": attempt,
         "tenant_id": run.tenant_id,
         "selector": selector,
         "assembly_closure_sha256": closure_sha256,
@@ -6331,6 +6392,30 @@ def assemble_canary_evidence(
         },
         report_ref=security_assurance_report_ref,
     )
+    policy_design_case_owner_scope = (
+        _verified_policy_design_case_owner_scope(
+            job_payload=job_payload,
+            run_payload=run_payload,
+            artifact_store=resolved_artifact_store,
+        )
+        if serious_bundle
+        else None
+    )
+    runtime_binding = (
+        {
+            "job_id": policy_design_case_owner_scope["job_id"],
+            "run_id": policy_design_case_owner_scope["run_id"],
+            "core_run_id": policy_design_case_owner_scope["core_run_id"],
+            "attempt": policy_design_case_owner_scope["attempt"],
+            "binding_status": "independently_reconciled",
+            "owner_case_ref": policy_design_case_owner_scope["selector"].model_dump(
+                mode="json",
+                exclude_none=True,
+            ),
+        }
+        if policy_design_case_owner_scope is not None
+        else None
+    )
     cas_samples = (
         measure_cas_round_trip_samples(resolved_artifact_store)
         if resolved_artifact_store is not None
@@ -6352,7 +6437,22 @@ def assemble_canary_evidence(
         ),
         cas_samples=cas_samples,
         evidence_collection_duration_ms=(time.perf_counter() - evidence_started_at) * 1000.0,
+        runtime_binding=runtime_binding,
     )
+    _assert_canary_performance_budget_ref_available(runtime_quality_authority_refs)
+    if resolved_artifact_store is None:
+        canary_performance_budget_ref = None
+        canary_performance_budget_ref_status = "artifact_store_unavailable"
+    elif job_payload is None and run_payload is None:
+        canary_performance_budget_ref = None
+        canary_performance_budget_ref_status = "runtime_owner_payload_unavailable"
+    else:
+        canary_performance_budget_ref, canary_performance_budget_ref_status = (
+            _persist_canary_performance_budget(
+                resolved_artifact_store,
+                canary_performance_budget,
+            )
+        )
     production_data_quality_report_ref = "quality_evidence/production_data_quality.json"
     input_quality_evidence = dict(admitted_input_quality_evidence)
     runtime_quality_evidence = admit_quality_evidence_payload(runtime_quality_evidence)
@@ -6604,6 +6704,11 @@ def assemble_canary_evidence(
             }
         ),
     }
+    if canary_performance_budget_ref is not None:
+        scorecard_runtime_refs.setdefault(
+            CANARY_PERFORMANCE_BUDGET_REF_KEY,
+            str(canary_performance_budget_ref.artifact_id),
+        )
     base_closeout_authority_envelope = (
         _first_valid_authority_envelope(quality_evidence_payload) if serious_bundle else None
     )
@@ -6613,7 +6718,11 @@ def assemble_canary_evidence(
                 {
                     ref_key: _stable_authority_ref(ref_key, run_id, job_id, str(bundle_dir))
                     for ref_key in AGGREGATE_CLOSEOUT_REF_KEYS
-                    if ref_key not in scorecard_runtime_refs
+                    if not (
+                        ref_key == CANARY_PERFORMANCE_BUDGET_REF_KEY
+                        and canary_performance_budget_ref is None
+                    )
+                    and ref_key not in scorecard_runtime_refs
                     and not _quality_ref_key_is_rejected(
                         ref_key, rejected_quality_ref_keys, has_unscoped_ref_rejection
                     )
@@ -6860,11 +6969,13 @@ def assemble_canary_evidence(
     scorecard_job_payload = _payload_with_canary_performance_budget(
         scorecard_job_payload,
         canary_performance_budget,
+        budget_ref=canary_performance_budget_ref,
     )
     if scorecard_job_payload is None:
         scorecard_run_payload = _payload_with_canary_performance_budget(
             scorecard_run_payload,
             canary_performance_budget,
+            budget_ref=canary_performance_budget_ref,
         )
     if not serious_bundle and security_report_source_ref is not None:
         scorecard_job_payload = _payload_with_security_assurance_ref(
@@ -6879,7 +6990,6 @@ def assemble_canary_evidence(
     scorecard_job_payload = _payload_with_authoritative_progress_state(
         scorecard_job_payload,
     )
-    policy_design_case_owner_scope: _RuntimeOwnedPolicyDesignCaseScope | None = None
     if serious_bundle:
         quality_evidence_payload = _with_run_cost_proportionality_ledger(
             quality_evidence_payload=quality_evidence_payload,
@@ -6888,11 +6998,6 @@ def assemble_canary_evidence(
             canary_kind=canary_kind,
         )
         quality_evidence_payload = admit_quality_evidence_payload(quality_evidence_payload)
-        policy_design_case_owner_scope = _verified_policy_design_case_owner_scope(
-            job_payload=job_payload,
-            run_payload=run_payload,
-            artifact_store=resolved_artifact_store,
-        )
         if policy_design_case_owner_scope is not None:
             quality_evidence_payload = {
                 **quality_evidence_payload,
@@ -7148,6 +7253,24 @@ def assemble_canary_evidence(
         if job_payload is not None and scorecard_job_payload is not None
         else None
     )
+    bundle_run_payload = (
+        scorecard_run_payload
+        if job_payload is None and run_payload is not None and scorecard_run_payload is not None
+        else run_payload
+    )
+    selected_budget_ref = RuntimeQualityAuthorityRefs.from_runtime_payloads(
+        job_payload=bundle_job_payload,
+        run_payload=bundle_run_payload,
+    ).get_selected_ref(CANARY_PERFORMANCE_BUDGET_REF_KEY)
+    if selected_budget_ref == canary_performance_budget_ref:
+        canary_performance_budget_ref_status = "selected"
+    elif canary_performance_budget_ref is not None:
+        raise ValueError("canary_performance_budget_runtime_ref_selection_conflict")
+    canary_performance_budget_ref_payload = (
+        selected_budget_ref.model_dump(mode="json", exclude_none=True)
+        if selected_budget_ref == canary_performance_budget_ref
+        else None
+    )
     if serious_bundle:
         # Reuse the frozen selected caller/loaded input surfaces. Locally generated
         # reports and prior continuity records remain observation-plane data.
@@ -7268,7 +7391,7 @@ def assemble_canary_evidence(
     refs = []
     for source_name, payload in (
         ("job", bundle_job_payload if bundle_job_payload is not None else job_payload),
-        ("run", run_payload),
+        ("run", bundle_run_payload),
         ("agents", agents_payload),
         ("timeline", timeline_payload),
         ("lineage", lineage_payload),
@@ -7317,6 +7440,8 @@ def assemble_canary_evidence(
         "status": status,
         "execution_status": status,
         "quality_status": quality_scorecard["quality_status"],
+        "performance_budget_ref": canary_performance_budget_ref_payload,
+        "performance_budget_ref_status": canary_performance_budget_ref_status,
         "quality_scorecard_ref": "quality_evidence/quality_scorecard.json",
         "quality_evidence_bundle_path": str(bundle_dir),
         "metric_taxonomy": _metric_taxonomy_summary(),
@@ -7609,8 +7734,8 @@ def assemble_canary_evidence(
     )
     if bundle_job_payload is not None:
         _write_json(bundle_dir / "job.json", bundle_job_payload)
-    if run_payload is not None:
-        _write_json(bundle_dir / "run.json", run_payload)
+    if bundle_run_payload is not None:
+        _write_json(bundle_dir / "run.json", bundle_run_payload)
     if agents_payload is not None:
         _write_json(bundle_dir / "agents.json", agents_payload)
     if timeline_payload is not None:

@@ -1234,7 +1234,7 @@ def test_policy_design_case_accepts_typed_run_cost_blocker_as_exit_fence() -> No
     assert "policy_design_run_cost_proportionality_source_unavailable" in codes
 
 
-def test_policy_design_case_projects_run_cost_ledger_from_runtime_context() -> None:
+def test_policy_design_case_reports_missing_runtime_depth_without_generic_missing() -> None:
     evidence = complete_quality_evidence()
     case = evidence["policy_design_case"]
     assert isinstance(case, dict)
@@ -1243,6 +1243,7 @@ def test_policy_design_case_projects_run_cost_ledger_from_runtime_context() -> N
     scorecard = scorecard_for(quality_evidence=evidence)
     codes = blocking_codes(scorecard)
 
+    assert "policy_design_run_cost_evidence_depth_not_established" in codes
     assert "policy_design_run_cost_proportionality_ledger_missing" not in codes
     assert "policy_design_run_cost_source_run_id_missing" not in codes
 

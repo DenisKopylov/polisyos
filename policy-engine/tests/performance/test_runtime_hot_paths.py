@@ -304,7 +304,7 @@ def test_canary_performance_budget_report_covers_runtime_hot_path_layers() -> No
         "next_action",
     }
 
-    assert report["schema_version"] == "policyos.canary_performance_budget.v1"
+    assert report["schema_version"] == "policyos.canary_performance_budget.v2"
     assert report["status"] == "pass"
     assert rows["control.job_total"]["observed_duration_ms"] == 6000.0
     assert rows["cas.round_trip_p95"]["observed_duration_ms"] == 6.0

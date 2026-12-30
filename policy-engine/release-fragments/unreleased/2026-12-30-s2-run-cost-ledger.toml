@@ -1,0 +1,55 @@
+id = "2026-12-30-s2-run-cost-ledger"
+title = "Persist run-cost proportionality evidence for quality review"
+type = "added"
+component = "runtime-quality"
+owner = "team-polisyos"
+summary = "The run-cost ledger checks evidence-depth budgets and measured costs against the selected records for a completed attempt. A missing monetary charge leaves the total unverified."
+evidence = [
+  "src/polisyos/runtime/quality/run_cost_proportionality.py",
+  "src/polisyos/runtime/quality/policy_benchmarking.py",
+  "src/polisyos/runtime/quality/__init__.py",
+  "schemas/runtime_quality/policy_design_run_cost_proportionality_ledger_v2.schema.json",
+  "src/polisyos/runtime/quality/scorecard.py",
+  "src/polisyos/runtime/quality/performance_budget.py",
+  "tools/ops_runners/runtime/canary_evidence.py",
+  "tests/unit/tools/test_canary_evidence.py",
+  "tests/performance/test_runtime_hot_paths.py",
+  "docs/reference/runtime/run-cost-proportionality-ledger.md",
+  "tests/unit/runtime/quality/test_run_cost_proportionality.py",
+]
+surface_classification = "public_experimental: polisyos.runtime.quality"
+public_surface_inventory_reviewed = true
+compatibility = "Version 2 binds the recomputed costs to the completed run attempt. Version 1 remains readable as historical_unverified and cannot satisfy current benchmark checks."
+api = "The public quality facade exposes RUN_COST_PROPORTIONALITY_LEDGER_ARTIFACT_KIND and run-cost ledger producer/consumer helpers."
+limitations = "Elapsed time alone cannot establish the monetary cost of computation. Publication and causal claims require separate evidence."
+
+[[compatibility_change]]
+id = "s2-run-cost-ledger-python-api"
+change_class = "python-public-api"
+impact = "additive"
+surface = "public_experimental: polisyos.runtime.quality run-cost proportionality helpers"
+owner = "team-polisyos"
+version_owner = "team-architecture"
+deprecation_window = "2 minor releases"
+release_note = "Runtime quality exposes helpers to build, persist, load and validate run-cost proportionality ledgers."
+public_surface_inventory_reviewed = true
+
+[[compatibility_change]]
+id = "s2-run-cost-ledger-artifact-v2"
+change_class = "persisted-artifact-format"
+impact = "additive"
+surface = "persisted artifact: runtime.quality.policy_design_run_cost_proportionality_ledger, schema 2.0"
+owner = "team-polisyos"
+version_owner = "team-ir"
+deprecation_window = "not_applicable"
+release_note = "The v2 ledger requires source replay and a fresh match to the completed attempt. V1 records remain available for historical review."
+
+[[compatibility_change]]
+id = "s2-canary-performance-budget-artifact-v2"
+change_class = "persisted-artifact-format"
+impact = "additive"
+surface = "persisted artifact: runtime.canary_performance_budget, schema 2.0"
+owner = "team-polisyos"
+version_owner = "team-ops"
+deprecation_window = "not_applicable"
+release_note = "A v2 canary timing record carries the outcome of matching the job, attempt, control run, core run and selected case. A historical timing record lacks this binding and cannot prove current elapsed time."

@@ -2912,6 +2912,7 @@ def test_runtime_quality_scorecard_preserves_selected_canary_performance_precede
     )
     job_payload = complete_job_payload(
         details={
+            # Historical v1 input exercises precedence without granting v2 authority.
             "canary_performance_budget": {
                 "schema_version": "policyos.canary_performance_budget.v1",
                 "status": "pass",

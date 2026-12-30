@@ -9,10 +9,36 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    ArtifactStore,
+    ProducerInfo,
+    SchemaInfo,
+    input_ref_from_artifact_ref,
+    load_core_json_artifact,
+)
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import CanonSpec
+from polisyos.runtime.quality.report_registry import RUNTIME_QUALITY_OWNER_PRODUCER_VERSION
 
-SCHEMA_VERSION = "policyos.canary_performance_budget.v1"
+SCHEMA_VERSION = "policyos.canary_performance_budget.v2"
+_CANARY_PERFORMANCE_BUDGET_ARTIFACT_KIND = "runtime.canary_performance_budget"
+_CANARY_PERFORMANCE_BUDGET_OWNER_CASE_INPUT_ROLE = "performance_budget:owner_case"
+_CANARY_PERFORMANCE_BUDGET_ARTIFACT_SCHEMA = SchemaInfo(
+    name="polisyos.runtime.CanaryPerformanceBudget", version="2.0"
+)
+_CANARY_PERFORMANCE_BUDGET_ARTIFACT_PRODUCER = ProducerInfo(
+    component="tools.ops_runners.runtime.canary_evidence",
+    version="2.0",
+)
+_CANARY_PERFORMANCE_BUDGET_OWNER_CASE_SCHEMA = SchemaInfo(
+    name="polisyos.runtime.PolicyDesignCase",
+    version="1.0",
+)
+_CANARY_PERFORMANCE_BUDGET_OWNER_CASE_PRODUCER = ProducerInfo(
+    component="polisyos.runtime.quality.policy_design_case",
+    version=RUNTIME_QUALITY_OWNER_PRODUCER_VERSION,
+)
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -148,8 +174,29 @@ def build_canary_performance_budget(
     evidence_collection_duration_ms: float | int | None = None,
     budget_overrides_ms: Mapping[str, Any] | None = None,
     now: datetime | None = None,
+    runtime_binding: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build the stable canary performance budget evidence payload."""
+    """Build the timing-only canary performance budget evidence payload.
+
+    Args:
+        canary_kind: Runtime canary profile.
+        job_payload: Current job source used for control timing and identity.
+        run_payload: Current run source used for additional observations.
+        agents_payload: Agent timing observations.
+        timeline_payload: Timeline timing observations.
+        lineage_payload: Lineage timing observations.
+        dashboard_evidence: Route timing observations.
+        runtime_observations: Explicit runtime API timing observations.
+        cas_samples: CAS round-trip samples.
+        evidence_collection_duration_ms: Measured evidence assembly duration.
+        budget_overrides_ms: Per-phase configured timing budgets.
+        now: Artifact generation time.
+        runtime_binding: Independently reconciled job/run/attempt binding when
+            available. Missing scope stays explicitly unestablished.
+
+    Returns:
+        A v2 timing artifact with a summary recomputed from its phase rows.
+    """
 
     rows: list[dict[str, Any]] = []
     rows.extend(_control_rows(job_payload))
@@ -173,14 +220,334 @@ def build_canary_performance_budget(
     rows = [_with_budget(row, budget_overrides_ms=budget_overrides_ms) for row in rows]
 
     summary = _summary(rows)
-    return {
+    job_id, run_id = _runtime_ids(job_payload, run_payload)
+    binding = (
+        _normalize_runtime_binding(runtime_binding)
+        if runtime_binding is not None
+        else {
+            "job_id": job_id,
+            "run_id": run_id,
+            "core_run_id": None,
+            "attempt": None,
+            "binding_status": "not_established",
+            "owner_case_ref": None,
+        }
+    )
+    if binding["binding_status"] == "independently_reconciled" and (
+        (job_id is not None and binding["job_id"] != job_id)
+        or (run_id is not None and binding["run_id"] != run_id)
+    ):
+        raise ValueError("canary_performance_budget_runtime_binding_context_mismatch")
+    payload = {
         "schema_version": SCHEMA_VERSION,
         "generated_at": _utc(now).isoformat(),
         "canary_kind": canary_kind,
+        "runtime_binding": binding,
         "status": summary["status"],
         "phase_budgets": rows,
         "budget_summary": summary,
     }
+    validate_canary_performance_budget_payload(payload)
+    return payload
+
+
+def validate_canary_performance_budget_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate a timing-only v2 artifact and recompute its phase summary.
+
+    Args:
+        payload: Raw JSON-compatible budget payload.
+
+    Returns:
+        A normalized copy whose summary matches its validated phase rows.
+
+    Raises:
+        ValueError: If the payload, binding, phase row or summary is invalid.
+    """
+    expected_keys = {
+        "schema_version",
+        "generated_at",
+        "canary_kind",
+        "runtime_binding",
+        "status",
+        "phase_budgets",
+        "budget_summary",
+    }
+    if not isinstance(payload, Mapping) or set(payload) != expected_keys:
+        raise ValueError("canary_performance_budget_payload_shape_invalid")
+    if payload.get("schema_version") != SCHEMA_VERSION:
+        raise ValueError("canary_performance_budget_payload_schema_invalid")
+    canary_kind = payload.get("canary_kind")
+    if not isinstance(canary_kind, str) or not canary_kind.strip():
+        raise ValueError("canary_performance_budget_canary_kind_invalid")
+    generated_at = payload.get("generated_at")
+    if not isinstance(generated_at, str) or not generated_at.strip():
+        raise ValueError("canary_performance_budget_generated_at_invalid")
+    try:
+        parsed_generated_at = datetime.fromisoformat(
+            generated_at[:-1] + "+00:00" if generated_at.endswith("Z") else generated_at
+        )
+    except ValueError as exc:
+        raise ValueError("canary_performance_budget_generated_at_invalid") from exc
+    if parsed_generated_at.tzinfo is None or parsed_generated_at.utcoffset() is None:
+        raise ValueError("canary_performance_budget_generated_at_invalid")
+
+    binding = _normalize_runtime_binding(payload.get("runtime_binding"))
+    rows = payload.get("phase_budgets")
+    if not isinstance(rows, list):
+        raise ValueError("canary_performance_budget_phase_rows_invalid")
+    normalized_rows = [_validate_phase_row(row) for row in rows]
+    phases = [row["phase"] for row in normalized_rows]
+    if len(phases) != len(set(phases)):
+        raise ValueError("canary_performance_budget_phase_rows_ambiguous")
+    summary = _summary(normalized_rows)
+    if payload.get("status") != summary["status"] or payload.get("budget_summary") != summary:
+        raise ValueError("canary_performance_budget_summary_mismatch")
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "generated_at": generated_at,
+        "canary_kind": canary_kind.strip(),
+        "runtime_binding": binding,
+        "status": summary["status"],
+        "phase_budgets": normalized_rows,
+        "budget_summary": summary,
+    }
+
+
+def _validate_phase_row(value: object) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ValueError("canary_performance_budget_phase_row_invalid")
+    required = {
+        "phase",
+        "category",
+        "layer",
+        "source",
+        "observed_duration_ms",
+        "duration_ms",
+        "budget_ms",
+        "status",
+        "retryable",
+        "retryability",
+        "production_blocking",
+        "next_action",
+    }
+    optional = {"path", "sample_count", "over_by_ms"}
+    if not required.issubset(value) or set(value) - required - optional:
+        raise ValueError("canary_performance_budget_phase_row_invalid")
+    phase = value.get("phase")
+    if not isinstance(phase, str) or not phase:
+        raise ValueError("canary_performance_budget_phase_row_invalid")
+    base_phase = phase.split(":", 1)[0]
+    meta = _ROW_META.get(base_phase)
+    if meta is None:
+        raise ValueError("canary_performance_budget_phase_row_invalid")
+    if base_phase == "dashboard.route_render":
+        path = value.get("path")
+        if not isinstance(path, str) or not path.strip() or phase != f"{base_phase}:{path}":
+            raise ValueError("canary_performance_budget_phase_row_invalid")
+    elif "path" in value or ":" in phase:
+        raise ValueError("canary_performance_budget_phase_row_invalid")
+    if base_phase == "cas.round_trip_p95":
+        if type(value.get("sample_count")) is not int or value["sample_count"] < 1:
+            raise ValueError("canary_performance_budget_phase_row_invalid")
+    elif "sample_count" in value:
+        raise ValueError("canary_performance_budget_phase_row_invalid")
+
+    observed = _number(value.get("observed_duration_ms"))
+    duration = _number(value.get("duration_ms"))
+    budget = _number(value.get("budget_ms"))
+    if (
+        observed is None
+        or duration is None
+        or budget is None
+        or duration != observed
+        or budget <= 0
+    ):
+        raise ValueError("canary_performance_budget_phase_row_invalid")
+    expected_status = "pass" if observed <= budget else "over_budget"
+    expected_over = round(max(0.0, observed - budget), 3)
+    if (
+        value.get("category") != meta["category"]
+        or value.get("layer") != meta["layer"]
+        or value.get("source") != meta["source"]
+        or value.get("status") != expected_status
+        or value.get("retryable") is not meta["retryable"]
+        or value.get("retryability") != ("retryable" if meta["retryable"] else "not_retryable")
+        or value.get("production_blocking") is not True
+        or value.get("next_action") != meta["next_action"]
+        or (expected_over > 0 and _number(value.get("over_by_ms")) != expected_over)
+        or (expected_over == 0 and "over_by_ms" in value)
+    ):
+        raise ValueError("canary_performance_budget_phase_row_semantics_invalid")
+    normalized = dict(value)
+    normalized["observed_duration_ms"] = observed
+    normalized["duration_ms"] = duration
+    normalized["budget_ms"] = budget
+    if expected_over > 0:
+        normalized["over_by_ms"] = expected_over
+    return normalized
+
+
+def _normalize_runtime_binding(value: object) -> dict[str, Any]:
+    keys = {
+        "job_id",
+        "run_id",
+        "core_run_id",
+        "attempt",
+        "binding_status",
+        "owner_case_ref",
+    }
+    if not isinstance(value, Mapping) or set(value) != keys:
+        raise ValueError("canary_performance_budget_runtime_binding_invalid")
+    job_id, run_id, core_run_id = value.get("job_id"), value.get("run_id"), value.get("core_run_id")
+    attempt = value.get("attempt")
+    binding_status = value.get("binding_status")
+    owner_case_ref = value.get("owner_case_ref")
+    for identifier in (job_id, run_id, core_run_id):
+        if identifier is not None and (not isinstance(identifier, str) or not identifier.strip()):
+            raise ValueError("canary_performance_budget_runtime_binding_invalid")
+    if binding_status == "independently_reconciled":
+        try:
+            selected_case_ref = ArtifactRef.model_validate(owner_case_ref)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("canary_performance_budget_runtime_binding_invalid") from exc
+        if (
+            not all(
+                isinstance(item, str) and item.strip() for item in (job_id, run_id, core_run_id)
+            )
+            or type(attempt) is not int
+            or attempt < 1
+            or selected_case_ref.kind != "runtime.policy_design_case"
+            or selected_case_ref.media_type != "application/json"
+            or selected_case_ref.manifest_profile_sha256 is None
+        ):
+            raise ValueError("canary_performance_budget_runtime_binding_invalid")
+        owner_case_ref = selected_case_ref.model_dump(mode="json", exclude_none=True)
+    elif binding_status == "not_established":
+        if attempt is not None or owner_case_ref is not None:
+            raise ValueError("canary_performance_budget_runtime_binding_invalid")
+    else:
+        raise ValueError("canary_performance_budget_runtime_binding_invalid")
+    return {
+        "job_id": job_id,
+        "run_id": run_id,
+        "core_run_id": core_run_id,
+        "attempt": attempt,
+        "binding_status": binding_status,
+        "owner_case_ref": owner_case_ref,
+    }
+
+
+def _runtime_ids(
+    job_payload: Mapping[str, Any] | None,
+    run_payload: Mapping[str, Any] | None,
+) -> tuple[str | None, str | None]:
+    job_id = None
+    if isinstance(job_payload, Mapping):
+        raw_job_id = job_payload.get("job_id") or job_payload.get("id")
+        if isinstance(raw_job_id, str) and raw_job_id.strip():
+            job_id = raw_job_id.strip()
+    run_id = None
+    for payload in (job_payload, run_payload):
+        if isinstance(payload, Mapping):
+            raw_run_id = payload.get("run_id")
+            if isinstance(raw_run_id, str) and raw_run_id.strip():
+                run_id = raw_run_id.strip()
+                break
+    return job_id, run_id
+
+
+def _valid_runtime_artifact_ref(value: object) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    if value.startswith("sha256:"):
+        digest = value.removeprefix("sha256:")
+    elif value.startswith("cas://sha256/"):
+        digest = value.removeprefix("cas://sha256/")
+    else:
+        return value.startswith("artifact://")
+    return len(digest) == 64 and all(char in "0123456789abcdefABCDEF" for char in digest)
+
+
+def persist_canary_performance_budget(
+    store: ArtifactStore,
+    payload: Mapping[str, Any],
+) -> ArtifactRef:
+    """Persist and read back the selected canary performance-budget artifact.
+
+    Args:
+        store: Runtime artifact store that will own the selected source.
+        payload: Output of :func:`build_canary_performance_budget`.
+
+    Returns:
+        ArtifactRef: The exact selected manifest view written to the store.
+
+    Raises:
+        ValueError: If the payload or persisted artifact violates the owner contract.
+    """
+    normalized_payload = validate_canary_performance_budget_payload(payload)
+    owner_inputs = []
+    runtime_binding = normalized_payload["runtime_binding"]
+    if runtime_binding["binding_status"] == "independently_reconciled":
+        owner_ref = ArtifactRef.model_validate(runtime_binding["owner_case_ref"])
+        try:
+            owner_manifest = store.get_manifest(owner_ref)
+            owner_verification = store.verify(owner_ref)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise ValueError("canary_performance_budget_owner_case_unavailable") from exc
+        if (
+            owner_manifest.artifact_id != owner_ref.artifact_id
+            or owner_manifest.kind != "runtime.policy_design_case"
+            or owner_manifest.media_type != "application/json"
+            or owner_manifest.artifact_schema != _CANARY_PERFORMANCE_BUDGET_OWNER_CASE_SCHEMA
+            or owner_manifest.producer != _CANARY_PERFORMANCE_BUDGET_OWNER_CASE_PRODUCER
+            or owner_verification.ok is not True
+        ):
+            raise ValueError("canary_performance_budget_owner_case_contract_mismatch")
+        owner_inputs = [
+            input_ref_from_artifact_ref(
+                owner_ref,
+                role=_CANARY_PERFORMANCE_BUDGET_OWNER_CASE_INPUT_ROLE,
+            )
+        ]
+
+    ref = store.put_json(
+        normalized_payload,
+        ArtifactWriteOptions(
+            kind=_CANARY_PERFORMANCE_BUDGET_ARTIFACT_KIND,
+            media_type="application/json",
+            schema=_CANARY_PERFORMANCE_BUDGET_ARTIFACT_SCHEMA,
+            producer=_CANARY_PERFORMANCE_BUDGET_ARTIFACT_PRODUCER,
+            inputs=owner_inputs,
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    if (
+        type(ref) is not ArtifactRef
+        or ref.kind != _CANARY_PERFORMANCE_BUDGET_ARTIFACT_KIND
+        or ref.media_type != "application/json"
+        or ref.manifest_profile_sha256 is None
+    ):
+        raise ValueError("canary_performance_budget_selected_ref_missing")
+    try:
+        manifest = store.get_manifest(ref)
+        verification = store.verify(ref)
+        persisted = load_core_json_artifact(store, ref)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError("canary_performance_budget_readback_failed") from exc
+    if (
+        manifest.artifact_id != ref.artifact_id
+        or manifest.kind != _CANARY_PERFORMANCE_BUDGET_ARTIFACT_KIND
+        or manifest.media_type != "application/json"
+        or manifest.artifact_schema != _CANARY_PERFORMANCE_BUDGET_ARTIFACT_SCHEMA
+        or manifest.producer != _CANARY_PERFORMANCE_BUDGET_ARTIFACT_PRODUCER
+        or manifest.inputs != owner_inputs
+        or verification.ok is not True
+        or persisted != normalized_payload
+    ):
+        raise ValueError("canary_performance_budget_manifest_contract_mismatch")
+    validate_canary_performance_budget_payload(persisted)
+    return ref
 
 
 def run_cost_budget_policy_from_performance_budget(
@@ -551,5 +918,7 @@ __all__ = [
     "SCHEMA_VERSION",
     "build_canary_performance_budget",
     "measure_cas_round_trip_samples",
+    "persist_canary_performance_budget",
     "run_cost_budget_policy_from_performance_budget",
+    "validate_canary_performance_budget_payload",
 ]

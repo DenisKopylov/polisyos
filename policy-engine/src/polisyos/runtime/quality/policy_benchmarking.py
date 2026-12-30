@@ -7,6 +7,13 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from polisyos.core import artifacts
+from polisyos.runtime.quality.run_cost_proportionality import (
+    RUN_COST_PROPORTIONALITY_LEDGER_ARTIFACT_KIND,
+    RunCostProportionalityError,
+    load_run_cost_proportionality_ledger,
+)
+
 POLICY_BENCHMARKING_RECORD_SCHEMA_VERSION = (
     "policyos.runtime.policy_design_case.best_in_class_benchmarking.v1"
 )
@@ -125,8 +132,16 @@ def validate_policy_benchmarking_record(
     record: Mapping[str, Any],
     *,
     required_claim_ids: Iterable[str] = (),
+    artifact_store: artifacts.ArtifactStore | None = None,
+    require_resolved_cost: bool = False,
+    verified_owner_source: object | None = None,
 ) -> dict[str, Any]:
-    """Validate one Wave 31 best-in-class benchmarking record."""
+    """Validate one Wave 31 record and, when requested, reopen its cost evidence.
+
+    Without a store this validates the record's declared shape. A caller that
+    uses the record to satisfy a best-in-class claim must request resolved cost
+    evidence so the selected ledger and its source lineage are checked live.
+    """
 
     if not isinstance(record, Mapping):
         raise PolicyBenchmarkingError(
@@ -213,6 +228,69 @@ def validate_policy_benchmarking_record(
         missing_code="policy_design_best_in_class_run_cost_ref_missing",
         invalid_code="policy_design_best_in_class_run_cost_ref_invalid",
     )
+    selected_cost_refs = _selected_run_cost_refs(record.get("run_cost_ledger_artifact_refs"))
+    if selected_cost_refs:
+        selected_ids = tuple(str(ref.artifact_id) for ref in selected_cost_refs)
+        declared_ids = tuple(
+            _content_addressed_ref_id(ref) for ref in normalized["run_cost_ledger_refs"]
+        )
+        if len(set(selected_ids)) != len(selected_ids) or set(selected_ids) != set(declared_ids):
+            raise PolicyBenchmarkingError(
+                "policy_design_best_in_class_run_cost_selected_refs_mismatch",
+                "Selected run-cost refs must exactly match the declared run-cost artifact IDs.",
+                "run_cost_ledger_artifact_refs",
+            )
+        normalized["run_cost_ledger_artifact_refs"] = [
+            ref.model_dump(mode="json") for ref in selected_cost_refs
+        ]
+    elif record.get("run_cost_ledger_artifact_refs") not in (None, [], ()):
+        raise PolicyBenchmarkingError(
+            "policy_design_best_in_class_run_cost_selected_ref_invalid",
+            "Run-cost selected refs must be exact typed JSON artifact refs.",
+            "run_cost_ledger_artifact_refs",
+        )
+    if require_resolved_cost and artifact_store is None:
+        raise PolicyBenchmarkingError(
+            "policy_design_best_in_class_run_cost_artifact_store_missing",
+            "A best-in-class claim requires reopening its selected run-cost evidence.",
+            "run_cost_ledger_artifact_refs",
+        )
+    if artifact_store is not None:
+        if not selected_cost_refs:
+            raise PolicyBenchmarkingError(
+                "policy_design_best_in_class_run_cost_selected_ref_missing",
+                "Persisted cost evidence must be pinned by exact selected artifact refs.",
+                "run_cost_ledger_artifact_refs",
+            )
+        for ref in selected_cost_refs:
+            try:
+                ledger = load_run_cost_proportionality_ledger(
+                    artifact_store,
+                    ref,
+                    expected_run_id=normalized["run_id"],
+                    expected_job_id=normalized["job_id"],
+                    verified_owner_source=verified_owner_source,
+                    require_verified=True,
+                )
+                if (
+                    ledger.get("cost_measurement_status") != "complete"
+                    or ledger.get("total_actual_cost_status") != "recomputed"
+                    or ledger.get("total_budget_status") != "recomputed"
+                ):
+                    raise RunCostProportionalityError(
+                        "policy_design_run_cost_total_not_established",
+                        (
+                            "Best-in-class cost claims require a complete recomputed monetary "
+                            "total and budget; selected ledger retains only partial measurements."
+                        ),
+                        "cost_measurement_status",
+                    )
+            except RunCostProportionalityError as exc:
+                raise PolicyBenchmarkingError(
+                    exc.code,
+                    str(exc),
+                    exc.field or "run_cost_ledger_artifact_refs",
+                ) from exc
     normalized["proportionality_evidence_refs"] = _required_runtime_refs(
         _first_present(
             record,
@@ -269,8 +347,11 @@ def validate_policy_benchmarking_record(
 
 def validate_policy_design_best_in_class_benchmarking_records(
     case: Mapping[str, Any],
+    *,
+    artifact_store: artifacts.ArtifactStore | None = None,
+    verified_owner_source: object | None = None,
 ) -> PolicyBenchmarkingValidationResult:
-    """Validate that best-in-class claims have falsifiable benchmark evidence."""
+    """Validate claims against benchmark records and reopened run-cost evidence."""
 
     if not isinstance(case, Mapping):
         issue = PolicyBenchmarkingIssue(
@@ -306,7 +387,12 @@ def validate_policy_design_best_in_class_benchmarking_records(
     covered_claim_ids: set[str] = set()
     for record in records:
         try:
-            validated = validate_policy_benchmarking_record(record)
+            validated = validate_policy_benchmarking_record(
+                record,
+                artifact_store=artifact_store,
+                require_resolved_cost=True,
+                verified_owner_source=verified_owner_source,
+            )
         except PolicyBenchmarkingError as exc:
             issues.append(
                 PolicyBenchmarkingIssue(
@@ -510,6 +596,59 @@ def _benchmarking_rows(case: Mapping[str, Any]) -> tuple[Mapping[str, Any], ...]
             ):
                 rows.append(node)
     return tuple(rows)
+
+
+def _selected_run_cost_refs(value: object) -> tuple[artifacts.ArtifactRef, ...]:
+    if value in (None, [], ()):
+        return ()
+    if not isinstance(value, (list, tuple)):
+        raise PolicyBenchmarkingError(
+            "policy_design_best_in_class_run_cost_selected_ref_invalid",
+            "Selected run-cost refs must be a list of typed artifact refs.",
+            "run_cost_ledger_artifact_refs",
+        )
+    refs: list[artifacts.ArtifactRef] = []
+    for item in value:
+        try:
+            ref = (
+                item
+                if type(item) is artifacts.ArtifactRef
+                else artifacts.ArtifactRef.model_validate(item)
+            )
+        except (TypeError, ValueError) as exc:
+            raise PolicyBenchmarkingError(
+                "policy_design_best_in_class_run_cost_selected_ref_invalid",
+                "Selected run-cost refs must be exact typed artifact refs.",
+                "run_cost_ledger_artifact_refs",
+            ) from exc
+        if (
+            ref.kind != RUN_COST_PROPORTIONALITY_LEDGER_ARTIFACT_KIND
+            or ref.media_type != "application/json"
+            or ref.manifest_profile_sha256 is None
+        ):
+            raise PolicyBenchmarkingError(
+                "policy_design_best_in_class_run_cost_selected_ref_invalid",
+                "Selected run-cost refs must identify exact run-cost JSON artifact views.",
+                "run_cost_ledger_artifact_refs",
+            )
+        refs.append(ref)
+    return tuple(refs)
+
+
+def _content_addressed_ref_id(value: str) -> str:
+    if value.startswith("sha256:"):
+        digest = value.removeprefix("sha256:")
+    elif value.startswith("cas://sha256/"):
+        digest = value.removeprefix("cas://sha256/")
+    else:
+        digest = ""
+    if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+        raise PolicyBenchmarkingError(
+            "policy_design_best_in_class_run_cost_selected_ref_invalid",
+            "Persisted run-cost refs must be content-addressed CAS artifacts.",
+            "run_cost_ledger_refs",
+        )
+    return f"sha256:{digest}"
 
 
 def _required_runtime_refs(

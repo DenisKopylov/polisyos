@@ -1,0 +1,212 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "polisyos://schemas/runtime_quality/policy_design_run_cost_proportionality_ledger_v2.schema.json",
+  "title": "Policy Design Run-Cost Proportionality Ledger v2",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema_version",
+    "ledger_id",
+    "run_id",
+    "job_id",
+    "authority_level",
+    "public_impact",
+    "runtime_performance_budget",
+    "foundry_cost_model",
+    "scientist_budget",
+    "doe_search_budget",
+    "provider_cost",
+    "elapsed_time_budget",
+    "human_review_burden",
+    "evidence_depth_budget",
+    "runtime_attempt_binding",
+    "total_actual_cost_usd",
+    "total_budget_usd",
+    "total_actual_cost_status",
+    "total_budget_status",
+    "cost_measurement_status",
+    "evidence_ref",
+    "runtime_event_ref"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "policyos.runtime.policy_design_case.run_cost_proportionality_ledger.v2"
+    },
+    "contract_id": {
+      "const": "policy_design_case.run_cost_proportionality_ledger.v2"
+    },
+    "ledger_id": {"type": "string", "minLength": 1},
+    "run_id": {"type": "string", "minLength": 1},
+    "job_id": {"type": "string", "minLength": 1},
+    "authority_level": {"type": "string", "minLength": 1},
+    "public_impact": {"type": "string", "minLength": 1},
+    "runtime_performance_budget": {"$ref": "#/$defs/cost_component"},
+    "foundry_cost_model": {"$ref": "#/$defs/cost_component"},
+    "scientist_budget": {"$ref": "#/$defs/cost_component"},
+    "doe_search_budget": {"$ref": "#/$defs/cost_component"},
+    "provider_cost": {"$ref": "#/$defs/cost_component"},
+    "elapsed_time_budget": {"$ref": "#/$defs/elapsed_time_budget"},
+    "human_review_burden": {"$ref": "#/$defs/human_review_burden"},
+    "evidence_depth_budget": {"$ref": "#/$defs/evidence_depth_budget"},
+    "proportionality_evidence": {"$ref": "#/$defs/proportionality_evidence"},
+    "runtime_attempt_binding": {"$ref": "#/$defs/runtime_attempt_binding"},
+    "blockers": {"type": "array", "items": {"$ref": "#/$defs/typed_blocker"}},
+    "budget_change_records": {"type": "array", "items": {"type": "object"}},
+    "total_actual_cost_usd": {"type": ["number", "null"], "minimum": 0},
+    "total_budget_usd": {"type": ["number", "null"], "minimum": 0},
+    "total_actual_cost_status": {"enum": ["recomputed", "not_established"]},
+    "total_budget_status": {"enum": ["recomputed", "not_established"]},
+    "cost_measurement_status": {"enum": ["complete", "partial", "not_established"]},
+    "evidence_ref": {"$ref": "#/$defs/runtime_artifact_ref"},
+    "runtime_event_ref": {"type": "string", "minLength": 1}
+  },
+  "$defs": {
+    "runtime_artifact_ref": {
+      "type": "string",
+      "minLength": 1,
+      "anyOf": [
+        {"pattern": "^sha256:[A-Fa-f0-9]{64}$"},
+        {"pattern": "^cas://sha256/[A-Fa-f0-9]{64}$"},
+        {"pattern": "^artifact://"}
+      ]
+    },
+    "cost_component": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "actual_cost_usd",
+        "actual_cost_status",
+        "budget_usd",
+        "budget_status",
+        "evidence_ref"
+      ],
+      "properties": {
+        "actual_cost_usd": {"type": ["number", "null"], "minimum": 0},
+        "actual_cost_status": {"enum": ["recomputed", "not_established"]},
+        "budget_usd": {"type": ["number", "null"], "minimum": 0},
+        "budget_status": {"enum": ["recomputed", "not_established"]},
+        "evidence_ref": {"$ref": "#/$defs/runtime_artifact_ref"}
+      }
+    },
+    "elapsed_time_budget": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "actual_seconds",
+        "actual_seconds_status",
+        "budget_seconds",
+        "budget_seconds_status",
+        "evidence_ref"
+      ],
+      "properties": {
+        "actual_seconds": {"type": ["number", "null"], "minimum": 0},
+        "actual_seconds_status": {
+          "enum": ["independently_reconciled", "not_established"]
+        },
+        "budget_seconds": {"type": ["number", "null"], "minimum": 0},
+        "budget_seconds_status": {"enum": ["recomputed", "not_established"]},
+        "evidence_ref": {"$ref": "#/$defs/runtime_artifact_ref"}
+      }
+    },
+    "human_review_burden": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "actual_reviewer_hours",
+        "actual_reviewer_hours_status",
+        "budget_reviewer_hours",
+        "budget_reviewer_hours_status",
+        "evidence_ref"
+      ],
+      "properties": {
+        "actual_reviewer_hours": {"type": ["number", "null"], "minimum": 0},
+        "actual_reviewer_hours_status": {"enum": ["recomputed", "not_established"]},
+        "budget_reviewer_hours": {"type": ["number", "null"], "minimum": 0},
+        "budget_reviewer_hours_status": {"enum": ["recomputed", "not_established"]},
+        "review_count": {"type": "number", "minimum": 0},
+        "evidence_ref": {"$ref": "#/$defs/runtime_artifact_ref"}
+      }
+    },
+    "evidence_depth_budget": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "authority_level",
+        "public_impact",
+        "observed_heterogeneity",
+        "effective_independent_evidence_count",
+        "minimum_effective_independent_evidence_count",
+        "stopping_rule",
+        "stopping_decision"
+      ],
+      "properties": {
+        "authority_level": {"type": "string", "minLength": 1},
+        "public_impact": {"type": "string", "minLength": 1},
+        "observed_heterogeneity": {},
+        "effective_independent_evidence_count": {"type": "integer", "minimum": 0},
+        "minimum_effective_independent_evidence_count": {"type": "integer", "minimum": 0},
+        "stopping_rule": {"type": "string", "minLength": 1},
+        "stopping_decision": {"type": "string", "minLength": 1},
+        "stopping_rule_result_ref": {"$ref": "#/$defs/runtime_artifact_ref"}
+      }
+    },
+    "proportionality_evidence": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["status", "rationale", "evidence_ref"],
+      "properties": {
+        "status": {"type": "string", "minLength": 1},
+        "rationale": {"type": "string", "minLength": 1},
+        "evidence_ref": {"$ref": "#/$defs/runtime_artifact_ref"}
+      }
+    },
+    "runtime_attempt_binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "job_id",
+        "run_id",
+        "tenant_id",
+        "cell_id",
+        "requested_execution_profile",
+        "attempt",
+        "terminal_state",
+        "effective_execution_profile",
+        "lease_owner",
+        "completion_event_id",
+        "completion_event_payload_sha256",
+        "completion_outbox_event_id",
+        "core_run_id"
+      ],
+      "properties": {
+        "schema_version": {"const": "policyos.runtime.control_job_completed_attempt_binding.v1"},
+        "job_id": {"type": "string", "minLength": 1},
+        "run_id": {"type": "string", "minLength": 1},
+        "tenant_id": {"type": "string", "minLength": 1},
+        "cell_id": {"type": "string", "minLength": 1},
+        "requested_execution_profile": {"type": ["string", "null"]},
+        "effective_execution_profile": {"type": "string", "minLength": 1},
+        "attempt": {"type": "integer", "minimum": 0},
+        "terminal_state": {"const": "completed"},
+        "lease_owner": {"type": "string", "minLength": 1},
+        "completion_event_id": {"type": "integer", "minimum": 0},
+        "completion_event_payload_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "completion_outbox_event_id": {"type": "string", "minLength": 1},
+        "core_run_id": {"type": "string", "minLength": 1}
+      }
+    },
+    "typed_blocker": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["status", "code", "message", "evidence_ref", "runtime_event_ref"],
+      "properties": {
+        "status": {"const": "blocked"},
+        "code": {"type": "string", "minLength": 1},
+        "message": {"type": "string", "minLength": 1},
+        "evidence_ref": {"$ref": "#/$defs/runtime_artifact_ref"},
+        "runtime_event_ref": {"type": "string", "minLength": 1}
+      }
+    }
+  }
+}

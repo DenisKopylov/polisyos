@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from polisyos.core.artifacts import (
+    ArtifactRef,
     load_core_json_artifact,
     resolve_authority_envelope_ref,
 )
@@ -28,7 +29,7 @@ from polisyos.lex.normpack.applicability_report import (
 from polisyos.lex.normpack.conflict_check import normalize_policy_conflict_check_report
 
 if TYPE_CHECKING:
-    from polisyos.core.artifacts import ArtifactRef, ArtifactStore
+    from polisyos.core.artifacts import ArtifactStore
 
 from polisyos.runtime.quality.acquisition_planner import (
     acquisition_planner_reports_from_quality_evidence,
@@ -211,6 +212,8 @@ from polisyos.runtime.quality.report_registry import (
 from polisyos.runtime.quality.run_cost_proportionality import (
     RunCostProportionalityError,
     build_run_cost_proportionality_ledger_from_quality_context,
+    load_run_cost_proportionality_ledger,
+    persist_run_cost_proportionality_ledger_from_quality_context,
     validate_run_cost_proportionality_blocker,
     validate_run_cost_proportionality_ledger,
 )
@@ -495,6 +498,7 @@ SCORECARD_CONTROL_PROGRESS_KEYS = (
     "deficit_crosswalk",
     "approval_eligibility",
     "evidence_refs",
+    "run_cost_proportionality_ledger_artifact_ref",
     "source_truth_conflicts",
 )
 PHASE_3_1_FAILURE_CODES = frozenset(
@@ -3655,12 +3659,30 @@ def _policy_design_wave29_gate(
     )
 
 
+def _runtime_run_event_ref(
+    *,
+    job_payload: Mapping[str, Any] | None,
+    run_payload: Mapping[str, Any] | None,
+) -> str | None:
+    """Return an explicitly persisted run event ref from a runtime record."""
+    for payload in (run_payload, job_payload):
+        if not isinstance(payload, Mapping):
+            continue
+        value = _clean_text(payload.get("runtime_event_ref"))
+        if value is not None:
+            return value
+    return None
+
+
 def _policy_design_wave30_run_cost_proportionality_gates(
     quality_evidence: dict[str, Any],
     *,
     canary_kind: str,
     job_payload: Mapping[str, Any] | None = None,
     run_payload: Mapping[str, Any] | None = None,
+    authority_refs: RuntimeQualityAuthorityRefs | None = None,
+    artifact_store: ArtifactStore | None = None,
+    verified_owner_source: object | None = None,
 ) -> list[dict[str, Any]]:
     if not _serious_canary(canary_kind):
         return []
@@ -3685,18 +3707,175 @@ def _policy_design_wave30_run_cost_proportionality_gates(
             )
 
     ledgers = _policy_design_run_cost_ledger_rows(case)
-    if not ledgers:
+    projection_error = False
+    if not ledgers and not valid_blockers:
         try:
-            ledgers = (
-                build_run_cost_proportionality_ledger_from_quality_context(
-                    quality_evidence=quality_evidence,
-                    case=case,
-                    job_payload=job_payload,
-                    run_payload=run_payload,
-                    canary_kind=canary_kind,
-                ),
+            # Projection is useful to identify the precise missing measurement,
+            # but it remains a candidate until the selected source closure below
+            # is persisted and reopened from CAS.
+            candidate_ledger = build_run_cost_proportionality_ledger_from_quality_context(
+                quality_evidence=quality_evidence,
+                case=case,
+                job_payload=job_payload,
+                run_payload=run_payload,
+                canary_kind=canary_kind,
             )
+            validate_run_cost_proportionality_ledger(candidate_ledger)
+            if artifact_store is None:
+                raise RunCostProportionalityError(
+                    "policy_design_run_cost_artifact_store_missing",
+                    (
+                        "A selected CAS store is required to persist and reopen the runtime "
+                        "run-cost ledger."
+                    ),
+                    "artifact_store",
+                )
+            if authority_refs is None:
+                raise RunCostProportionalityError(
+                    "policy_design_run_cost_selected_refs_missing",
+                    "Run-cost projection requires typed runtime-selected source refs.",
+                    "runtime_quality_artifact_refs",
+                )
+            runtime_event_ref = _runtime_run_event_ref(
+                job_payload=job_payload,
+                run_payload=run_payload,
+            )
+            ledger_ref = persist_run_cost_proportionality_ledger_from_quality_context(
+                artifact_store,
+                quality_evidence=quality_evidence,
+                selected_refs=authority_refs.selected_refs,
+                runtime_event_ref=runtime_event_ref or "",
+                job_payload=job_payload,
+                run_payload=run_payload,
+                canary_kind=canary_kind,
+                verified_owner_source=verified_owner_source,
+            )
+            current_run_id = _clean_text(
+                _nested_get(job_payload, "run_id")
+                or _nested_get(run_payload, "run_id")
+                or case.get("run_id")
+                or case.get("case_run_id")
+            )
+            current_job_id = _clean_text(
+                _nested_get(job_payload, "job_id")
+                or _nested_get(run_payload, "job_id")
+                or case.get("job_id")
+            )
+            loaded_ledger = load_run_cost_proportionality_ledger(
+                artifact_store,
+                ledger_ref,
+                expected_run_id=current_run_id,
+                expected_job_id=current_job_id,
+                verified_owner_source=verified_owner_source,
+                require_verified=True,
+            )
+            ledgers = (loaded_ledger,)
+            monetary_total_established = (
+                loaded_ledger.get("cost_measurement_status") == "complete"
+                and loaded_ledger.get("total_actual_cost_status") == "recomputed"
+                and loaded_ledger.get("total_budget_status") == "recomputed"
+            )
+            persisted_gate = _policy_design_wave30_run_cost_gate(
+                code="policy_design_run_cost_ledger_persisted",
+                message=(
+                    "Runtime run-cost ledger was persisted and reopened from selected CAS sources."
+                    if monetary_total_established
+                    else (
+                        "Runtime run-cost ledger was persisted and reopened, but its monetary "
+                        "total remains not established; cost-based claims are withheld."
+                    )
+                ),
+                evidence_ref=str(ledger_ref.artifact_id),
+                status="pass" if monetary_total_established else "warn",
+                blocking=False,
+            )
+            if not monetary_total_established:
+                persisted_gate["missing_input"] = "runtime_performance_budget.actual_cost_usd"
+            persisted_gate["selected_artifact_ref"] = ledger_ref.model_dump(
+                mode="json", exclude_none=True
+            )
+            gates.append(persisted_gate)
         except RunCostProportionalityError as exc:
+            projection_error = True
+            gates.append(
+                _policy_design_wave30_run_cost_gate(
+                    code=exc.code,
+                    message=str(exc),
+                    missing_input=exc.field or "run_cost_proportionality_ledgers",
+                )
+            )
+    elif ledgers:
+        try:
+            if len(ledgers) != 1:
+                raise RunCostProportionalityError(
+                    "policy_design_run_cost_artifact_ref_ambiguous",
+                    (
+                        "One current runtime run must resolve to one selected run-cost "
+                        "ledger artifact."
+                    ),
+                    "run_cost_proportionality_ledgers",
+                )
+            validate_run_cost_proportionality_ledger(ledgers[0])
+            if artifact_store is None:
+                raise RunCostProportionalityError(
+                    "policy_design_run_cost_artifact_store_missing",
+                    "A selected CAS store is required to reopen supplied runtime run-cost ledgers.",
+                    "artifact_store",
+                )
+            if authority_refs is None:
+                raise RunCostProportionalityError(
+                    "policy_design_run_cost_selected_refs_missing",
+                    "Supplied run-cost ledgers require typed runtime-selected artifact refs.",
+                    "runtime_quality_artifact_refs",
+                )
+            ledger_ref = authority_refs.selected_refs.get("run_cost_proportionality_ledger_ref")
+            if type(ledger_ref) is not ArtifactRef:
+                raise RunCostProportionalityError(
+                    "policy_design_run_cost_artifact_ref_missing",
+                    "Supplied run-cost ledgers require one exact selected ledger artifact ref.",
+                    "runtime_quality_artifact_refs.run_cost_proportionality_ledger_ref",
+                )
+            loaded_ledger = load_run_cost_proportionality_ledger(
+                artifact_store,
+                ledger_ref,
+                expected_run_id=_clean_text(
+                    _nested_get(job_payload, "run_id")
+                    or _nested_get(run_payload, "run_id")
+                    or case.get("run_id")
+                    or case.get("case_run_id")
+                ),
+                expected_job_id=_clean_text(
+                    _nested_get(job_payload, "job_id")
+                    or _nested_get(run_payload, "job_id")
+                    or case.get("job_id")
+                ),
+                verified_owner_source=verified_owner_source,
+                require_verified=True,
+            )
+            supplied_ledger = validate_run_cost_proportionality_ledger(ledgers[0])
+            loaded_payload = {
+                key: value for key, value in loaded_ledger.items() if key != "verification_status"
+            }
+            if supplied_ledger != loaded_payload:
+                raise RunCostProportionalityError(
+                    "policy_design_run_cost_artifact_context_mismatch",
+                    "The inline run-cost record differs from its selected persisted artifact.",
+                    "run_cost_proportionality_ledgers",
+                )
+            ledgers = (loaded_ledger,)
+            persisted_gate = _policy_design_wave30_run_cost_gate(
+                code="policy_design_run_cost_ledger_reopened",
+                message="Selected runtime run-cost ledger was reopened and verified from CAS.",
+                evidence_ref=str(ledger_ref.artifact_id),
+                status="pass",
+                blocking=False,
+            )
+            persisted_gate["selected_artifact_ref"] = ledger_ref.model_dump(
+                mode="json", exclude_none=True
+            )
+            gates.append(persisted_gate)
+        except RunCostProportionalityError as exc:
+            projection_error = True
             gates.append(
                 _policy_design_wave30_run_cost_gate(
                     code=exc.code,
@@ -3718,6 +3897,8 @@ def _policy_design_wave30_run_cost_proportionality_gates(
                     for blocker in valid_blockers
                 ),
             ]
+        if projection_error:
+            return gates
         gates.append(
             _policy_design_wave30_run_cost_gate(
                 code="policy_design_run_cost_proportionality_ledger_missing",
@@ -3809,12 +3990,14 @@ def _policy_design_wave30_run_cost_gate(
     message: str,
     evidence_ref: str | None = None,
     missing_input: str | None = None,
+    status: str = "fail",
+    blocking: bool = True,
 ) -> dict[str, Any]:
     return _gate(
         name="policy_design_wave30_run_cost_proportionality",
         stage="ops",
         code=code,
-        status="fail",
+        status=status,
         layer="assurance_case",
         phase="policy_design_run_cost_proportionality",
         message=message,
@@ -3824,7 +4007,10 @@ def _policy_design_wave30_run_cost_gate(
             "performance budgets, Foundry and Scientist cost models, DOE/search "
             "budgets, provider spend, elapsed time, human-review burden, and "
             "evidence-depth budget rules; otherwise emit a typed runtime blocker."
-        ),
+        )
+        if status == "fail"
+        else None,
+        blocking=blocking,
         missing_input=missing_input or "run_cost_proportionality_ledgers",
     )
 
@@ -3833,6 +4019,8 @@ def _policy_design_wave31_best_in_class_benchmarking_gates(
     quality_evidence: dict[str, Any],
     *,
     canary_kind: str,
+    artifact_store: ArtifactStore | None = None,
+    verified_owner_source: object | None = None,
 ) -> list[dict[str, Any]]:
     if not _serious_canary(canary_kind):
         return []
@@ -3840,7 +4028,11 @@ def _policy_design_wave31_best_in_class_benchmarking_gates(
     if not isinstance(case, Mapping):
         return []
 
-    result = validate_policy_design_best_in_class_benchmarking_records(case)
+    result = validate_policy_design_best_in_class_benchmarking_records(
+        case,
+        artifact_store=artifact_store,
+        verified_owner_source=verified_owner_source,
+    )
     return [
         _policy_design_wave31_best_in_class_benchmarking_gate(
             code=str(gate_fields["code"]),
@@ -10958,6 +11150,9 @@ def _build_quality_scorecard_impl(
             canary_kind=canary_kind,
             job_payload=job_payload,
             run_payload=run_payload,
+            authority_refs=resolved_authority_refs,
+            artifact_store=artifact_store,
+            verified_owner_source=_verified_owner_source,
         ),
         *cost_degradation_scorecard_gates(
             quality_evidence=quality_evidence,
@@ -10979,6 +11174,8 @@ def _build_quality_scorecard_impl(
         *_policy_design_wave31_best_in_class_benchmarking_gates(
             quality_evidence,
             canary_kind=canary_kind,
+            artifact_store=artifact_store,
+            verified_owner_source=_verified_owner_source,
         ),
         *(
             policy_design_pass1b_hardening_scorecard_gates(quality_evidence["policy_design_case"])
@@ -11103,6 +11300,23 @@ def _build_quality_scorecard_impl(
     )
     if quality_scorecard_ref:
         refs["quality_scorecard"] = quality_scorecard_ref
+    run_cost_artifact_ref = next(
+        (
+            gate.get("selected_artifact_ref")
+            for gate in gates
+            if gate.get("code")
+            in {
+                "policy_design_run_cost_ledger_persisted",
+                "policy_design_run_cost_ledger_reopened",
+            }
+            and isinstance(gate.get("selected_artifact_ref"), Mapping)
+        ),
+        None,
+    )
+    if isinstance(run_cost_artifact_ref, Mapping):
+        refs["run_cost_proportionality_ledger"] = str(
+            run_cost_artifact_ref.get("artifact_id") or ""
+        )
     if source_truth_conflicts:
         refs["source_truth_conflicts"] = "quality_evidence/source_truth_conflicts.json"
     payload: dict[str, Any] = {
@@ -11127,6 +11341,8 @@ def _build_quality_scorecard_impl(
         "approval_eligibility": approval_eligibility,
         "evidence_refs": refs,
     }
+    if isinstance(run_cost_artifact_ref, Mapping):
+        payload["run_cost_proportionality_ledger_artifact_ref"] = dict(run_cost_artifact_ref)
     if policy_design_claim_argument_validation is not None:
         payload["policy_design_claim_argument_validation_diagnostic"] = (
             policy_design_claim_argument_validation.as_dict()

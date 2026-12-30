@@ -10,8 +10,10 @@ import pytest
 
 import polisyos.runtime.quality as runtime_quality
 from polisyos.runtime.quality.run_cost_proportionality import (
+    RUN_COST_PROPORTIONALITY_LEDGER_LEGACY_SCHEMA_VERSION,
     RUN_COST_PROPORTIONALITY_LEDGER_SCHEMA_VERSION,
     RunCostProportionalityError,
+    _require_recomputed_total,
     build_run_cost_proportionality_ledger_from_quality_context,
     run_cost_ledger_record_id,
     validate_run_cost_proportionality_ledger,
@@ -29,7 +31,7 @@ def _component(cost: float, *, ref_char: str) -> dict[str, object]:
 
 def _ledger() -> dict[str, object]:
     return {
-        "schema_version": RUN_COST_PROPORTIONALITY_LEDGER_SCHEMA_VERSION,
+        "schema_version": RUN_COST_PROPORTIONALITY_LEDGER_LEGACY_SCHEMA_VERSION,
         "ledger_id": "run-cost-ledger-R_wave30",
         "run_id": "R_wave30",
         "job_id": "job-wave30",
@@ -77,7 +79,8 @@ def _ledger() -> dict[str, object]:
 def test_run_cost_ledger_consolidates_cost_and_evidence_depth_budgets() -> None:
     validated = validate_run_cost_proportionality_ledger(_ledger())
 
-    assert validated["schema_version"] == RUN_COST_PROPORTIONALITY_LEDGER_SCHEMA_VERSION
+    assert validated["schema_version"] == RUN_COST_PROPORTIONALITY_LEDGER_LEGACY_SCHEMA_VERSION
+    assert validated["verification_status"] == "historical_unverified"
     assert run_cost_ledger_record_id(validated) == "run-cost-ledger-R_wave30"
     assert validated["total_actual_cost_usd"] == pytest.approx(16.0)
     assert validated["elapsed_seconds"] == pytest.approx(1800.0)
@@ -103,6 +106,24 @@ def test_high_cost_low_impact_run_requires_proportionality_evidence() -> None:
         match="policy_design_run_cost_high_cost_low_impact_without_proportionality",
     ):
         validate_run_cost_proportionality_ledger(ledger)
+
+
+@pytest.mark.parametrize("raw_total", [False, True, 0, "0", float("nan"), float("inf")])
+def test_unestablished_total_requires_literal_null(raw_total: object) -> None:
+    with pytest.raises(
+        RunCostProportionalityError,
+        match="policy_design_run_cost_source_recomputation_mismatch",
+    ):
+        _require_recomputed_total({"total": raw_total}, "total", None)
+
+
+@pytest.mark.parametrize("raw_total", [True, "1.25", float("nan"), float("inf")])
+def test_established_total_requires_finite_json_number(raw_total: object) -> None:
+    with pytest.raises(
+        RunCostProportionalityError,
+        match="policy_design_run_cost_source_recomputation_mismatch",
+    ):
+        _require_recomputed_total({"total": raw_total}, "total", 1.25)
 
 
 def test_evidence_depth_budget_blocks_shallow_stop_under_required_depth() -> None:
@@ -178,7 +199,7 @@ def test_run_cost_ledger_is_projected_from_runtime_quality_context() -> None:
             "selected_methods": [
                 {
                     "method_id": "causal.difference_in_differences",
-                    "estimated_cost_usd": 2.25,
+                    "actual_cost_usd": 2.25,
                 }
             ],
         },
@@ -248,6 +269,36 @@ def test_run_cost_ledger_is_projected_from_runtime_quality_context() -> None:
     assert validated["human_review_burden"]["actual_reviewer_hours"] == pytest.approx(1.25)
     assert validated["evidence_depth_budget"]["required_effective_independent_evidence_count"] == 3
     assert validated["proportionality_evidence"]["evidence_ref"] == sha("5")
+
+
+def test_run_cost_projection_does_not_promote_rationale_without_status() -> None:
+    quality_evidence, job_payload, run_payload = _run_performance_projection_inputs(
+        summary={"actual_cost_usd": 1, "budget_usd": 2, "observed_duration_ms": 10, "budget_ms": 20}
+    )
+    case = quality_evidence["policy_design_case"]
+    assert isinstance(case, dict)
+    case["synthesis_reports"] = [
+        {
+            "stopping_rule": "stop after saturation",
+            "stopping_decision": "continue",
+            "information_saturation": {"observed_heterogeneity": "moderate"},
+            "run_cost_proportionality": {
+                "rationale": "Reason is present but no authority decision is supplied."
+            },
+        }
+    ]
+    case["evidence_lines"] = [{"line_id": f"line-{index}"} for index in range(4)]
+
+    with pytest.raises(
+        RunCostProportionalityError,
+        match="policy_design_run_cost_proportionality_status_missing",
+    ):
+        build_run_cost_proportionality_ledger_from_quality_context(
+            quality_evidence=quality_evidence,
+            job_payload=job_payload,
+            run_payload=run_payload,
+            canary_kind="research",
+        )
 
 
 def _run_performance_projection_inputs(
@@ -358,6 +409,89 @@ def test_run_cost_projection_uses_selected_wall_timestamps_not_phase_subtotal() 
     assert validated["runtime_performance_budget"]["actual_duration_ms"] == pytest.approx(12000.0)
     assert validated["elapsed_time_budget"]["actual_seconds"] == pytest.approx(12.0)
     assert validated["elapsed_seconds"] == pytest.approx(12.0)
+
+
+def test_run_cost_projection_prefers_effective_over_requested_authority() -> None:
+    quality_evidence, job_payload, run_payload = _run_performance_projection_inputs(
+        summary={"actual_cost_usd": 1, "budget_usd": 2, "observed_duration_ms": 10, "budget_ms": 20}
+    )
+    case = quality_evidence["policy_design_case"]
+    assert isinstance(case, dict)
+    case["authority_level"] = "research"
+    case["effective_execution_profile"] = {
+        "requested_authority_level": "research",
+        "effective_execution_profile": "production",
+    }
+
+    ledger = build_run_cost_proportionality_ledger_from_quality_context(
+        quality_evidence=quality_evidence,
+        job_payload=job_payload,
+        run_payload=run_payload,
+        canary_kind="production",
+    )
+
+    assert ledger["authority_level"] == "production"
+    assert ledger["evidence_depth_budget"]["authority_level"] == "production"
+
+
+def test_run_cost_projection_counts_measured_sources_once_and_ignores_estimates() -> None:
+    quality_evidence, job_payload, run_payload = _run_performance_projection_inputs(
+        summary={"actual_cost_usd": 1, "budget_usd": 2, "observed_duration_ms": 10, "budget_ms": 20}
+    )
+    quality_evidence["foundry_method_report"] = {
+        "budget_usd": 10,
+        "cost_model": {"actual_cost_usd": 9},
+        "selected_methods": [{"actual_cost_usd": 0, "estimated_cost_usd": 80}],
+    }
+    quality_evidence["provider_model_quality_ledger"] = {
+        "budget_usd": 0,
+        "entries": [{"metrics": {"cost_usd_total": 0}, "cost_usd": 88, "budget_usd": 50}],
+        "summary": {"cost_usd_total": 99},
+    }
+    case = quality_evidence["policy_design_case"]
+    assert isinstance(case, dict)
+    case["search_budget_records"] = [
+        {
+            "actual_cost_usd": 2,
+            "budget_usd": 4,
+            "cost_details": {"actual_cost_usd": 200, "estimated_cost_usd": 300},
+        }
+    ]
+
+    ledger = build_run_cost_proportionality_ledger_from_quality_context(
+        quality_evidence=quality_evidence,
+        job_payload=job_payload,
+        run_payload=run_payload,
+        canary_kind="research",
+    )
+
+    assert ledger["foundry_cost_model"]["actual_cost_usd"] == 0
+    assert ledger["foundry_cost_model"]["budget_usd"] == 10
+    assert ledger["doe_search_budget"]["actual_cost_usd"] == 2
+    assert ledger["doe_search_budget"]["budget_usd"] == 4
+    assert ledger["provider_cost"]["actual_cost_usd"] == 0
+    assert ledger["provider_cost"]["budget_usd"] == 0
+
+
+def test_updated_at_does_not_establish_terminal_wall_duration() -> None:
+    quality_evidence, job_payload, run_payload = _run_performance_projection_inputs(
+        summary={"phase_budgets": [{"phase": "planner", "duration_ms": 11, "budget_ms": 100}]},
+        job_times={
+            "started_at": "2026-12-02T10:00:00Z",
+            "updated_at": "2026-12-02T10:00:12Z",
+        },
+    )
+
+    with pytest.raises(
+        RunCostProportionalityError,
+        match="policy_design_run_cost_elapsed_time_not_established",
+    ):
+        build_run_cost_proportionality_ledger_from_quality_context(
+            quality_evidence=quality_evidence,
+            job_payload=job_payload,
+            run_payload=run_payload,
+            canary_kind="research",
+        )
 
 
 @pytest.mark.parametrize(
@@ -496,14 +630,14 @@ def test_run_cost_ledger_contract_has_schema_and_reference_docs() -> None:
     repo_root = Path(__file__).resolve().parents[4]
     schema_path = (
         repo_root
-        / "schemas/runtime_quality/policy_design_run_cost_proportionality_ledger_v1.schema.json"
+        / "schemas/runtime_quality/policy_design_run_cost_proportionality_ledger_v2.schema.json"
     )
     docs_path = repo_root / "docs/reference/runtime/run-cost-proportionality-ledger.md"
 
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     assert schema["$id"] == (
         "polisyos://schemas/runtime_quality/"
-        "policy_design_run_cost_proportionality_ledger_v1.schema.json"
+        "policy_design_run_cost_proportionality_ledger_v2.schema.json"
     )
     assert schema["properties"]["schema_version"]["const"] == (
         RUN_COST_PROPORTIONALITY_LEDGER_SCHEMA_VERSION
@@ -518,10 +652,12 @@ def test_run_cost_ledger_contract_has_schema_and_reference_docs() -> None:
         "elapsed_time_budget",
         "human_review_burden",
         "evidence_depth_budget",
+        "runtime_attempt_binding",
     ):
         assert field in required
 
     docs = docs_path.read_text(encoding="utf-8")
     assert RUN_COST_PROPORTIONALITY_LEDGER_SCHEMA_VERSION in docs
     assert "policy_design_wave30_run_cost_proportionality" in docs
-    assert "typed run-cost blocker" in docs
+    assert "not_established" in docs
+    assert "full monetary positive" in docs

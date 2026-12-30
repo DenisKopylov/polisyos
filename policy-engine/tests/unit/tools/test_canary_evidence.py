@@ -3435,6 +3435,7 @@ def test_assemble_canary_evidence_writes_agents_performance_summary(tmp_path) ->
 def test_assemble_canary_evidence_writes_canary_performance_budget_and_blocks_approval(
     tmp_path,
 ) -> None:
+    artifact_store = FileSystemCAS(tmp_path / "cas")
     job_payload = _completed_quality_job_payload(include_runtime_quality_refs=False)
     job_payload.update(
         {
@@ -3447,6 +3448,7 @@ def test_assemble_canary_evidence_writes_canary_performance_budget_and_blocks_ap
     output = assemble_canary_evidence(
         output_root=tmp_path,
         canary_kind="production",
+        artifact_store=artifact_store,
         command_metadata={"argv": ["policyos-canary", "--real"]},
         request_payload={"request": "Evaluate Ukraine MSME support."},
         job_payload=job_payload,
@@ -3474,6 +3476,39 @@ def test_assemble_canary_evidence_writes_canary_performance_budget_and_blocks_ap
     rows = {row["phase"]: row for row in budget["phase_budgets"]}
 
     assert bundle["files"]["canary_performance_budget"] == "canary_performance_budget.json"
+    performance_ref = ArtifactRef.model_validate(
+        job["progress"]["details"]["runtime_quality_artifact_refs"]["performance_budget_ref"]
+    )
+    manifest = artifact_store.get_manifest(performance_ref)
+    assert manifest.kind == "runtime.canary_performance_budget"
+    assert manifest.artifact_schema == SchemaInfo(
+        name="polisyos.runtime.CanaryPerformanceBudget",
+        version="2.0",
+    )
+    assert manifest.producer == ProducerInfo(
+        component="tools.ops_runners.runtime.canary_evidence",
+        version="2.0",
+    )
+    assert budget["schema_version"] == "policyos.canary_performance_budget.v2"
+    assert budget["runtime_binding"] == {
+        "job_id": job["job_id"],
+        "run_id": job["run_id"],
+        "core_run_id": None,
+        "attempt": None,
+        "binding_status": "not_established",
+        "owner_case_ref": None,
+    }
+    assert performance_ref.manifest_profile_sha256 is not None
+    assert artifact_store.verify(performance_ref).ok is True
+    assert load_core_json_artifact(artifact_store, performance_ref) == budget
+    selected = RuntimeQualityAuthorityRefs.from_runtime_payloads(job_payload=job).get_selected_ref(
+        "performance_budget_ref"
+    )
+    assert selected == performance_ref
+    assert bundle["performance_budget_ref_status"] == "selected"
+    assert bundle["performance_budget_ref"] == performance_ref.model_dump(
+        mode="json", exclude_none=True
+    )
     assert bundle["execution_status"] == "completed"
     assert bundle["quality_status"] == "fail"
     assert budget["status"] == "fail"
@@ -3497,12 +3532,52 @@ def test_assemble_canary_evidence_writes_canary_performance_budget_and_blocks_ap
         "path": "/runs/R_runtime_quality_refs/overview",
     }
     assert job["progress"]["canary_performance_budget"]["status"] == "fail"
+    missing_ref_job = deepcopy(job)
+    missing_ref_job["progress"]["details"]["runtime_quality_artifact_refs"].pop(
+        "performance_budget_ref"
+    )
+    assert (
+        RuntimeQualityAuthorityRefs.from_runtime_payloads(
+            job_payload=missing_ref_job
+        ).get_selected_ref("performance_budget_ref")
+        is None
+    )
+    replaced_budget = dict(budget, generated_at="2026-05-13T10:00:00+00:00")
+    replaced_ref = artifact_store.put_json(
+        replaced_budget,
+        ArtifactWriteOptions(
+            kind="runtime.canary_performance_budget",
+            media_type="application/json",
+            schema=manifest.artifact_schema,
+            producer=manifest.producer,
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    inconsistent_replacement_job = deepcopy(job)
+    inconsistent_replacement_job["progress"]["details"]["runtime_quality_artifact_refs"][
+        "performance_budget_ref"
+    ] = replaced_ref.model_dump(mode="json", exclude_none=True)
+    assert (
+        RuntimeQualityAuthorityRefs.from_runtime_payloads(
+            job_payload=inconsistent_replacement_job
+        ).get_selected_ref("performance_budget_ref")
+        is None
+    )
+    replaced_job = deepcopy(inconsistent_replacement_job)
+    replacement_details = replaced_job["progress"]["details"]
+    replacement_refs = replacement_details.setdefault("runtime_quality_refs", {})
+    replacement_refs["performance_budget_ref"] = str(replaced_ref.artifact_id)
+    selected_replacement = RuntimeQualityAuthorityRefs.from_runtime_payloads(
+        job_payload=replaced_job
+    ).get_selected_ref("performance_budget_ref")
+    assert selected_replacement == replaced_ref
+    assert load_core_json_artifact(artifact_store, selected_replacement) != budget
     assert scorecard["execution_status"] == "completed"
     assert scorecard["quality_status"] == "fail"
     assert scorecard["performance_status"] == "fail"
     assert scorecard["approval_state"] == "quality_failed"
     _assert_serious_phase_barrier_owner_scope_denies_approval(scorecard)
-
     packet = build_production_approval_packet(
         scorecard=scorecard,
         now=datetime(2026, 5, 13, 10, 0, tzinfo=UTC),
@@ -3513,6 +3588,36 @@ def test_assemble_canary_evidence_writes_canary_performance_budget_and_blocks_ap
     assert packet.eligibility.quality_passed is False
     assert packet.eligibility.performance_blocking is True
     assert "performance_budget_blocking" in packet.eligibility.reasons
+
+
+def test_canary_performance_budget_without_cas_or_with_conflicting_ref_stays_unselected() -> None:
+    budget = canary_evidence_module.build_canary_performance_budget(canary_kind="production")
+    ref, status = canary_evidence_module._persist_canary_performance_budget(None, budget)
+    assert ref is None
+    assert status == "artifact_store_unavailable"
+
+    job = {"progress": {"details": {}}}
+    enriched = canary_evidence_module._payload_with_canary_performance_budget(job, budget)
+    assert enriched is not None
+    details = enriched["progress"]["details"]
+    assert details["canary_performance_budget"] == budget
+    assert "runtime_quality_artifact_refs" not in details
+
+    conflict = RuntimeQualityAuthorityRefs.from_runtime_payloads(
+        job_payload={
+            "runtime_quality_refs": {
+                "performance_budget_ref": "sha256:" + "a" * 64,
+            }
+        }
+    )
+    with pytest.raises(ValueError, match="canary_performance_budget_runtime_ref_conflict"):
+        canary_evidence_module._assert_canary_performance_budget_ref_available(conflict)
+
+    unresolved = RuntimeQualityAuthorityRefs.from_runtime_payloads(
+        job_payload={"progress": {"details": {"runtime_quality_artifact_refs": "malformed"}}}
+    )
+    with pytest.raises(ValueError, match="canary_performance_budget_runtime_ref_unresolved"):
+        canary_evidence_module._assert_canary_performance_budget_ref_available(unresolved)
 
 
 def test_assemble_canary_evidence_writes_security_assurance_report_and_blocks_abuse(
@@ -4602,6 +4707,41 @@ def test_assemble_canary_evidence_writes_wave4_i4_pdc_graph_and_closeout(
     )
     assert bundle["run_id"] == pdc_selected_scope.run_id
     assert i4_graph["run_id"] == persisted_case["run_id"] == pdc_selected_scope.run_id
+    performance_budget = json.loads(
+        (output / "canary_performance_budget.json").read_text(encoding="utf-8")
+    )
+    persisted_job = json.loads((output / "job.json").read_text(encoding="utf-8"))
+    performance_ref = ArtifactRef.model_validate(
+        persisted_job["progress"]["details"]["runtime_quality_artifact_refs"][
+            "performance_budget_ref"
+        ]
+    )
+    performance_manifest = store.get_manifest(performance_ref)
+    expected_core_run_id = derive_control_job_core_run_id(
+        job_id=pdc_selected_scope.job_id,
+        control_run_id=pdc_selected_scope.run_id,
+        attempt=pdc_selected_scope.attempt,
+    )
+    assert performance_manifest.artifact_schema == SchemaInfo(
+        name="polisyos.runtime.CanaryPerformanceBudget", version="2.0"
+    )
+    assert performance_manifest.producer == ProducerInfo(
+        component="tools.ops_runners.runtime.canary_evidence", version="2.0"
+    )
+    assert store.verify(performance_ref).ok is True
+    assert load_core_json_artifact(store, performance_ref) == performance_budget
+    assert performance_budget["runtime_binding"] == {
+        "job_id": pdc_selected_scope.job_id,
+        "run_id": pdc_selected_scope.run_id,
+        "core_run_id": expected_core_run_id,
+        "attempt": pdc_selected_scope.attempt,
+        "binding_status": "independently_reconciled",
+        "owner_case_ref": selected_case_ref.model_dump(mode="json", exclude_none=True),
+    }
+    assert bundle["performance_budget_ref_status"] == "selected"
+    assert bundle["performance_budget_ref"] == performance_ref.model_dump(
+        mode="json", exclude_none=True
+    )
     assert closeout["schema_version"] == "policyos.runtime.can_i_closeout.integration.v1"
     assert closeout["integration_slice"] == "I4"
     assert closeout["status"] == "blocked"

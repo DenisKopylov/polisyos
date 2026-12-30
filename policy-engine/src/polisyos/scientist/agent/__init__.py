@@ -11,37 +11,6 @@ import importlib as _importlib
 from types import MappingProxyType as _MappingProxyType
 from typing import TYPE_CHECKING
 
-# =============================================================================
-# PROTOCOLS (Type Interfaces)
-# =============================================================================
-from polisyos.scientist.agent.protocols import (
-    AGENT_PROTOCOLS,
-    AgentRole,
-    AgentRouter,
-    CriticAgent,
-    CritiqueCategory,
-    CritiqueIssue,
-    CritiqueReport,
-    CritiqueSeverity,
-    DataNeedExtractionResult,
-    DataNeedExtractorAgent,
-    DataNeedExtractorWithCoverageAgent,
-    DataNeedRegistryCoverage,
-    DataNeedSpec,
-    DelegationResult,
-    DrafterAgent,
-    DraftResult,
-    FormalizerAgent,
-    PIAgent,
-    ProblemFrame,
-    RoutingState,
-    SubTask,
-    TaskPriority,
-    TaskStatus,
-    get_protocol_for_role,
-    is_valid_agent,
-)
-
 if TYPE_CHECKING:
     # Optional exports (loaded lazily at runtime to avoid circular imports).
     from polisyos.scientist.agent._drafter_orchestrator import (
@@ -95,6 +64,33 @@ if TYPE_CHECKING:
         StaticNormPackLoader,
     )
     from polisyos.scientist.agent.pi import LLMPIAgent, MockPIAgent, PIDomainResolutionError
+    from polisyos.scientist.agent.protocols import (
+        AGENT_PROTOCOLS,
+        AgentRole,
+        AgentRouter,
+        CriticAgent,
+        CritiqueCategory,
+        CritiqueIssue,
+        CritiqueReport,
+        CritiqueSeverity,
+        DataNeedExtractionResult,
+        DataNeedExtractorAgent,
+        DataNeedExtractorWithCoverageAgent,
+        DataNeedRegistryCoverage,
+        DataNeedSpec,
+        DelegationResult,
+        DrafterAgent,
+        DraftResult,
+        FormalizerAgent,
+        PIAgent,
+        ProblemFrame,
+        RoutingState,
+        SubTask,
+        TaskPriority,
+        TaskStatus,
+        get_protocol_for_role,
+        is_valid_agent,
+    )
     from polisyos.scientist.agent.rag import CASRAGIndex, RAGConfig
     from polisyos.scientist.agent.reasoning import (
         LATSAgentSearch,
@@ -258,6 +254,41 @@ __version__ = "2.0.0"
 
 _LAZY_IMPORTS = _MappingProxyType(
     {
+        # Avoid loading the planning graph in a fresh code-verification worker.
+        "AGENT_PROTOCOLS": ("polisyos.scientist.agent.protocols", "AGENT_PROTOCOLS"),
+        "AgentRole": ("polisyos.scientist.agent.protocols", "AgentRole"),
+        "AgentRouter": ("polisyos.scientist.agent.protocols", "AgentRouter"),
+        "CriticAgent": ("polisyos.scientist.agent.protocols", "CriticAgent"),
+        "CritiqueCategory": ("polisyos.scientist.agent.protocols", "CritiqueCategory"),
+        "CritiqueIssue": ("polisyos.scientist.agent.protocols", "CritiqueIssue"),
+        "CritiqueReport": ("polisyos.scientist.agent.protocols", "CritiqueReport"),
+        "CritiqueSeverity": ("polisyos.scientist.agent.protocols", "CritiqueSeverity"),
+        "DataNeedExtractionResult": (
+            "polisyos.scientist.agent.protocols",
+            "DataNeedExtractionResult",
+        ),
+        "DataNeedExtractorAgent": ("polisyos.scientist.agent.protocols", "DataNeedExtractorAgent"),
+        "DataNeedExtractorWithCoverageAgent": (
+            "polisyos.scientist.agent.protocols",
+            "DataNeedExtractorWithCoverageAgent",
+        ),
+        "DataNeedRegistryCoverage": (
+            "polisyos.scientist.agent.protocols",
+            "DataNeedRegistryCoverage",
+        ),
+        "DataNeedSpec": ("polisyos.scientist.agent.protocols", "DataNeedSpec"),
+        "DelegationResult": ("polisyos.scientist.agent.protocols", "DelegationResult"),
+        "DrafterAgent": ("polisyos.scientist.agent.protocols", "DrafterAgent"),
+        "DraftResult": ("polisyos.scientist.agent.protocols", "DraftResult"),
+        "FormalizerAgent": ("polisyos.scientist.agent.protocols", "FormalizerAgent"),
+        "PIAgent": ("polisyos.scientist.agent.protocols", "PIAgent"),
+        "ProblemFrame": ("polisyos.scientist.agent.protocols", "ProblemFrame"),
+        "RoutingState": ("polisyos.scientist.agent.protocols", "RoutingState"),
+        "SubTask": ("polisyos.scientist.agent.protocols", "SubTask"),
+        "TaskPriority": ("polisyos.scientist.agent.protocols", "TaskPriority"),
+        "TaskStatus": ("polisyos.scientist.agent.protocols", "TaskStatus"),
+        "get_protocol_for_role": ("polisyos.scientist.agent.protocols", "get_protocol_for_role"),
+        "is_valid_agent": ("polisyos.scientist.agent.protocols", "is_valid_agent"),
         # critic
         "LLMCriticAgent": ("polisyos.scientist.agent.critic", "LLMCriticAgent"),
         "MockCriticAgent": ("polisyos.scientist.agent.critic", "MockCriticAgent"),

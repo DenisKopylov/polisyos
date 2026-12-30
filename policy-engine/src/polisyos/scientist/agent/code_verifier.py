@@ -18,14 +18,13 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from polisyos.common.logger import get_logger
+import polisyos.scientist.agent as agent
 from polisyos.common.serialization import extract_llm_json_object
-from polisyos.scientist.agent.protocols import DraftResult, ProblemFrame
-
-logger = get_logger(__name__)
 
 _CODE_VERIFIER_IMPORT_ERRORS = (ImportError, ModuleNotFoundError)
 _CODE_VERIFIER_RESOURCE_LIMIT_ERRORS = (
+    AttributeError,
+    OverflowError,
     OSError,
     RuntimeError,
     TypeError,
@@ -71,7 +70,9 @@ class VerificationResult:
         for error in self.errors:
             category = "parameter_error"
             lowered = error.lower()
-            if "budget" in lowered:
+            if self.status == VerificationStatus.ERROR:
+                category = "other"
+            elif "budget" in lowered:
                 category = "budget_violation"
             elif "overlap" in lowered or "target" in lowered:
                 category = "target_overlap"
@@ -82,7 +83,11 @@ class VerificationResult:
                     "category": category,
                     "severity": "critical",
                     "description": error,
-                    "suggested_fix": f"Fix violated assertion: {error}",
+                    "suggested_fix": (
+                        "Resolve the verification error and rerun the complete check."
+                        if self.status == VerificationStatus.ERROR
+                        else f"Fix violated assertion: {error}"
+                    ),
                     "affected_intervention": "",
                     "anchor": "verification:code",
                 }
@@ -99,6 +104,7 @@ class SandboxConfig(BaseModel):
     max_output_chars: int = Field(default=4096, ge=256, le=65536)
     max_code_chars: int = Field(default=8192, ge=256, le=65536)
     max_memory_mb: int = Field(default=512, ge=64, le=4096)
+    max_input_bytes: int | None = Field(default=None, ge=0, strict=True)
     cpu_seconds_limit: int = Field(default=2, ge=1, le=30)
     use_restrictedpython_if_available: bool = False
 
@@ -168,21 +174,52 @@ class SandboxConfig(BaseModel):
         return cls(**kwargs)
 
 
-def _sanitize_value(value: Any) -> Any:
-    if isinstance(value, (str, int, float, bool)) or value is None:
-        return value
-    if isinstance(value, list):
-        return [_sanitize_value(item) for item in value[:200]]
-    if isinstance(value, tuple):
-        return [_sanitize_value(item) for item in value[:200]]
-    if isinstance(value, dict):
-        out: dict[str, Any] = {}
-        for idx, (key, item) in enumerate(value.items()):
-            if idx >= 200:
-                break
-            out[str(key)] = _sanitize_value(item)
-        return out
-    return str(value)
+def _admit_verification_input(values: dict[str, Any], config: SandboxConfig) -> None:
+    """Measure compact UTF-8 JSON before copying data into any worker projection."""
+    from polisyos.core.contracts import resolve_limit
+
+    # A JSON byte is not a byte of resident state. Leave room for the interpreter,
+    # references, decoded values and multiprocessing's serialization buffer.
+    memory = config.max_memory_mb * 1024 * 1024
+    limit = resolve_limit(
+        operation="draft_code_verification",
+        unit="bytes",
+        constraints={"worker_memory": memory // 16},
+        requested=config.max_input_bytes,
+    )
+    remaining = limit.effective
+    encoder = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+    def consume(size: int) -> None:
+        nonlocal remaining
+        if remaining is None or size > remaining:
+            raise ValueError(f"verification_input_budget_exceeded (limit={limit.effective})")
+        remaining -= size
+
+    def measure(value: Any) -> None:
+        if isinstance(value, str):
+            # Charge a lower bound before allocating even the first escaped fragment.
+            consume(2 + len(value))
+            for pos in range(0, len(value), 4096):
+                piece = value[pos : pos + 4096]
+                consume(len(encoder.encode(piece).encode()) - 2 - len(piece))
+        elif isinstance(value, (list, tuple)):
+            consume(2 + max(0, len(value) - 1))
+            for item in value:
+                measure(item)
+        elif isinstance(value, dict):
+            consume(2 + len(value) + max(0, len(value) - 1))
+            for key, item in value.items():
+                if not isinstance(key, str):
+                    raise ValueError("verification_input_key_not_string")
+                measure(key)
+                measure(item)
+        elif value is None or isinstance(value, (bool, int, float)):
+            consume(len(encoder.encode(value)))
+        else:
+            raise ValueError("verification_input_not_primitive")
+
+    measure(values)
 
 
 class _LimitedOutputBuffer:
@@ -245,7 +282,17 @@ class DraftVariableExtractor:
     """Extracts primitive variables for code verification sandbox."""
 
     @staticmethod
-    def extract(draft: DraftResult, problem_frame: ProblemFrame) -> dict[str, Any]:
+    def extract(
+        draft: agent.DraftResult,
+        problem_frame: agent.ProblemFrame,
+        *,
+        config: SandboxConfig | None = None,
+    ) -> dict[str, Any]:
+        """Project a complete draft only after checking its raw inputs."""
+        _admit_verification_input(
+            {"interventions": draft.interventions, "constraints": problem_frame.constraints},
+            config or SandboxConfig(),
+        )
         interventions: list[dict[str, Any]] = []
         rates: list[float] = []
         costs: list[float] = []
@@ -254,10 +301,7 @@ class DraftVariableExtractor:
         for raw in draft.interventions:
             if not isinstance(raw, dict):
                 continue
-            clean: dict[str, Any] = {}
-            for key, value in raw.items():
-                clean[str(key)] = _sanitize_value(value)
-            interventions.append(clean)
+            interventions.append(raw)
 
             params = raw.get("params")
             if params is None:
@@ -281,9 +325,9 @@ class DraftVariableExtractor:
             if target is None:
                 target = raw.get("target_population")
             if target is not None:
-                targets.append(_sanitize_value(target))
+                targets.append(target)
 
-        constraints = [str(item) for item in problem_frame.constraints[:50]]
+        constraints = [str(item) for item in problem_frame.constraints]
         budget = 0.0
         for item in constraints:
             if "budget" not in item.lower():
@@ -347,7 +391,19 @@ class CodeVerificationSandbox:
                 code=code,
             )
 
-        safe_vars = _sanitize_value(variables or {})
+        try:
+            values = variables if variables is not None else {}
+            _admit_verification_input(values, self._config)
+            safe_vars = json.dumps(
+                values, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+            ).encode("utf-8")
+        except (ValueError, RecursionError) as exc:
+            return VerificationResult(
+                status=VerificationStatus.ERROR,
+                passed=False,
+                errors=[f"Verification input refused: {exc}"],
+                code=code,
+            )
         started = time.perf_counter()
         ctx = _verification_context()
         queue: mp.Queue[dict[str, Any]] = ctx.Queue(maxsize=1)
@@ -441,10 +497,9 @@ def _verification_worker(
     result_queue: mp.Queue[dict[str, Any]],
 ) -> None:
     config = SandboxConfig(**config_payload)
-    try:
-        _apply_resource_limits(config)
-    except _CODE_VERIFIER_RESOURCE_LIMIT_ERRORS as exc:
-        logger.debug("Verification resource limits degraded: %s", exc)
+    warnings = _apply_resource_limits(config)
+    if isinstance(variables, bytes):
+        variables = json.loads(variables)
 
     allowed_modules = _load_allowed_modules(config.allowed_modules)
     output = _LimitedOutputBuffer(config.max_output_chars)
@@ -471,7 +526,7 @@ def _verification_worker(
                 "status": VerificationStatus.PASSED.value,
                 "passed": True,
                 "errors": [],
-                "warnings": [],
+                "warnings": warnings,
                 "sandbox_output": output.getvalue(),
             }
         )
@@ -483,7 +538,7 @@ def _verification_worker(
                 "status": VerificationStatus.FAILED.value,
                 "passed": False,
                 "errors": [msg],
-                "warnings": [],
+                "warnings": warnings,
                 "sandbox_output": output.getvalue(),
             }
         )
@@ -494,7 +549,7 @@ def _verification_worker(
                 "status": VerificationStatus.ERROR.value,
                 "passed": False,
                 "errors": [f"{type(exc).__name__}: {exc}"],
-                "warnings": [],
+                "warnings": warnings,
                 "sandbox_output": output.getvalue(),
             }
         )
@@ -595,14 +650,27 @@ def _build_globals(
     return globals_dict
 
 
-def _apply_resource_limits(config: SandboxConfig) -> None:
+def _apply_resource_limits(config: SandboxConfig) -> list[str]:
+    """Apply independent worker ceilings without relaxing tighter inherited limits."""
     try:
         import resource
-
     except _CODE_VERIFIER_IMPORT_ERRORS:
-        return
-    soft_mem = int(config.max_memory_mb) * 1024 * 1024
-    hard_mem = soft_mem
-    resource.setrlimit(resource.RLIMIT_AS, (soft_mem, hard_mem))
-    cpu = int(config.cpu_seconds_limit)
-    resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
+        return ["resource_limits_unavailable"]
+
+    warnings: list[str] = []
+    for name, requested in (
+        ("RLIMIT_AS", config.max_memory_mb * 1024 * 1024),
+        ("RLIMIT_CPU", config.cpu_seconds_limit),
+    ):
+        try:
+            kind = getattr(resource, name)
+            inherited = resource.getrlimit(kind)
+            ceiling = min(v for v in (*inherited, requested) if v != resource.RLIM_INFINITY)
+            resource.setrlimit(kind, (ceiling, ceiling))
+            actual = resource.getrlimit(kind)
+            if all(0 <= value <= ceiling and value != resource.RLIM_INFINITY for value in actual):
+                continue
+        except _CODE_VERIFIER_RESOURCE_LIMIT_ERRORS:
+            pass
+        warnings.append(f"resource_limit_unavailable:{name}")
+    return warnings

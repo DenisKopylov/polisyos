@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from polisyos.scientist.agent._drafter_passes import _DrafterPassesMixin
+from polisyos.scientist.agent.code_verifier import SandboxConfig
 from polisyos.scientist.agent.drafter_models import (
     FindingCategory,
     FindingSeverity,
@@ -253,6 +254,7 @@ class TestAugmentPass3:
 
     def test_no_verification_code_passthrough(self):
         verifier = MagicMock()
+        verifier.config = SandboxConfig()
         h = _PassesHarness(code_verifier=verifier)
         pass3 = PassExecution(
             pass_name="p3",
@@ -272,16 +274,35 @@ class TestAugmentPass3:
             )
         assert result is pass3
 
+    def test_excess_draft_input_refuses_before_projection_or_launch(self):
+        verifier = MagicMock()
+        verifier.config = SandboxConfig(max_input_bytes=64)
+        harness = _PassesHarness(code_verifier=verifier)
+        draft = _make_draft(interventions=[{"target": "x" * 1000}])
+        result = harness._augment_pass3_with_code_verification(
+            PassExecution(pass_name="p3", pass_number=3, executed=True, verification_code="pass"),
+            draft=draft,
+            problem_frame=_make_frame(),
+        )
+        verifier.execute.assert_not_called()
+        assert len(result.findings) == 1
+        assert "verification_input_budget_exceeded" in result.findings[0].description
+        assert result.findings[0].category == FindingCategory.OTHER
+        assert "rerun" in result.findings[0].suggested_fix
+
     def test_passed_verification_passthrough(self):
         from polisyos.scientist.agent.code_verifier import VerificationStatus
 
         verifier = MagicMock()
+        verifier.config = SandboxConfig()
         verification_result = MagicMock()
         verification_result.status = VerificationStatus.PASSED
         verification_result.passed = True
+        verification_result.warnings = ["resource_limit_unavailable:RLIMIT_AS"]
         verifier.execute.return_value = verification_result
 
         h = _PassesHarness(code_verifier=verifier)
+        h._tracer = MagicMock()
         pass3 = PassExecution(
             pass_name="p3",
             pass_number=3,
@@ -293,12 +314,20 @@ class TestAugmentPass3:
             draft=_make_draft(),
             problem_frame=_make_frame(),
         )
-        assert result is pass3
+        assert result.verification_warnings == ("resource_limit_unavailable:RLIMIT_AS",)
+        assert result.findings == pass3.findings
+        assert result.confidence_adjustment == pass3.confidence_adjustment
+        span = h._tracer.start_as_current_span.return_value.__enter__.return_value
+        span.set_attribute.assert_any_call(
+            "polisyos.drafter.code_verification_warnings",
+            ("resource_limit_unavailable:RLIMIT_AS",),
+        )
 
     def test_failed_verification_adds_findings(self):
         from polisyos.scientist.agent.code_verifier import VerificationStatus
 
         verifier = MagicMock()
+        verifier.config = SandboxConfig()
         verification_result = MagicMock()
         verification_result.status = VerificationStatus.FAILED
         verification_result.passed = False

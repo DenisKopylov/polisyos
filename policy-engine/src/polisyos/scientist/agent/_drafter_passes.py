@@ -16,6 +16,7 @@ from polisyos.core.observability import get_tracer
 from polisyos.scientist.agent.code_verifier import (
     DraftVariableExtractor,
     VerificationCodeExtractor,
+    VerificationResult,
     VerificationStatus,
 )
 from polisyos.scientist.agent.protocols import DraftResult, ProblemFrame
@@ -182,15 +183,29 @@ class _DrafterPassesMixin:
                 "polisyos.drafter.pass_number": 3,
             },
         ) as span:
-            variables = DraftVariableExtractor.extract(draft, problem_frame)
-            verification = self._code_verifier.execute(
-                verification_code,
-                variables=variables,
-            )
+            try:
+                variables = DraftVariableExtractor.extract(
+                    draft, problem_frame, config=self._code_verifier.config
+                )
+            except (ValueError, RecursionError) as exc:
+                verification = VerificationResult(
+                    status=VerificationStatus.ERROR,
+                    passed=False,
+                    errors=[f"Verification input refused: {exc}"],
+                    code=verification_code,
+                )
+            else:
+                verification = self._code_verifier.execute(
+                    verification_code,
+                    variables=variables,
+                )
             span.set_attribute(
                 "polisyos.drafter.code_verification_status", verification.status.value
             )
             span.set_attribute("polisyos.drafter.code_verification_passed", verification.passed)
+            if warnings := tuple(verification.warnings):
+                pass3 = replace(pass3, verification_warnings=warnings)
+                span.set_attribute("polisyos.drafter.code_verification_warnings", warnings)
             span.set_attribute(
                 "polisyos.drafter.code_verification_duration_ms",
                 verification.execution_time_ms,

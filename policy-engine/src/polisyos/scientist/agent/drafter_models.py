@@ -99,6 +99,7 @@ class PassExecution:
     confidence_observation: ConvergenceObservation | None = None
     # Includes retries and failed attempts even when no usable pass was produced.
     request_attempts: int = 0
+    verification_warnings: tuple[str, ...] = ()
 
 
 class MultiPassConfig(BaseModel):

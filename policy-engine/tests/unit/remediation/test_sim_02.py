@@ -56,6 +56,7 @@ from polisyos.ir.analytics.interventions import (
     VariableAssignment,
     identification_plan_for_intervention,
 )
+from polisyos.ir.governance.schedule import ScheduleSpec
 from polisyos.runtime.quality import joint_simulation_horizon as joint_simulation_horizon_module
 from polisyos.runtime.quality.intervention_atom_binding import (
     InterventionAtomBinding,
@@ -1440,6 +1441,7 @@ def _native_stockflow_write_request(
     reverse: bool = False,
     array_state: bool = False,
     extra_state: dict[str, Any] | None = None,
+    schedule: ScheduleSpec | None = None,
 ) -> JointSimulationRequest:
     """Use the numerical stock-flow owner through each actual state adapter."""
     request = _system_dynamics_request()
@@ -1470,6 +1472,7 @@ def _native_stockflow_write_request(
             engine_variable=left_target,
             value=left_value,
             world_model_record_ref=world_ref,
+            schedule=schedule,
         ),
         _atom(
             intervention_id="balance_grant",
@@ -1477,6 +1480,7 @@ def _native_stockflow_write_request(
             engine_variable=right_target,
             value=right_value,
             world_model_record_ref=world_ref,
+            schedule=schedule,
         ),
     )
     return request.model_copy(
@@ -2654,25 +2658,37 @@ def test_native_temporal_rows_preserve_roles_coordinates_and_prefix_provenance(
 ) -> None:
     """A declared prefix projects actual stock rows without final-value padding."""
     original = StockFlowSystemDynamicsEstimator.pure_step
+    producer_row_counts: list[int] = []
 
     def bounded_output(state: Any, params: Any) -> dict[str, Any]:
         numerical_params = {**params, "n_steps": max(2, retained_source_rows - 1)}
         output = original(state, numerical_params)
         output["result"]["trajectory"] = output["result"]["trajectory"][:retained_source_rows]
+        producer_row_counts.append(len(output["result"]["trajectory"]))
         return output
 
-    monkeypatch.setattr(StockFlowSystemDynamicsEstimator, "pure_step", staticmethod(bounded_output))
     request = _native_stockflow_write_request(
         contour,
         left_target="exogenous_inflows.0",
         right_target="exogenous_inflows.1",
         right_value=1.0,
+        schedule=ScheduleSpec(start_step=7, end_step=9),
     ).model_copy(update={"horizon": HorizonSpec(start=7, end=11, step=2)})
     plan = request.engine_plan[0].model_copy(update={"system_dynamics_params": {"dt": 2.0}})
     request = request.model_copy(update={"engine_plan": (plan,)})
 
-    result = JointSimulationHorizonController().run(request)
+    controller = JointSimulationHorizonController()
+    selected = controller._select_engine(request)
+    assert selected.decision.decision == "selected"
+    assert selected.decision.method_fqn is not None
+    selected_method = controller._registry.get(selected.decision.method_fqn)
+    monkeypatch.setattr(selected_method, "pure_step", staticmethod(bounded_output))
+
+    result = controller.run(request)
     restored = _persist_and_read_result(result, tmp_path)
+    assert producer_row_counts and all(
+        count == retained_source_rows for count in producer_row_counts
+    )
     joint = restored.trajectory_for("joint", ("income_subsidy", "balance_grant"))
     count = min(retained_source_rows, 3)
 
@@ -2938,6 +2954,41 @@ def test_native_program_population_refuses_ambiguous_or_invalid_aggregation(
         expected_code=expected_code,
         expected_context={"outcome": "mean_income"},
     )
+
+
+@pytest.mark.parametrize(
+    ("aggregation", "expected_reason"),
+    [
+        pytest.param(
+            {"method": "weighted_mean", "unit": "usd", "weights": (1.0, -1.0)},
+            "outcome_aggregation_weights_invalid",
+            id="negative-weight",
+        ),
+        pytest.param(
+            {
+                "method": "weighted_mean",
+                "unit": "usd",
+                "weights": (1.0, 3.0),
+                "unconfirmed_weight_source": "ambient-default",
+            },
+            "Extra inputs are not permitted",
+            id="unconfirmed-weight-source",
+        ),
+    ],
+)
+def test_program_population_request_rejects_negative_or_unconfirmed_weights(
+    aggregation: dict[str, Any],
+    expected_reason: str,
+) -> None:
+    """The typed request rejects unsupported weight semantics before any producer runs."""
+    with pytest.raises(ValueError, match=expected_reason):
+        EnginePlan.model_validate(
+            {
+                "engine_kind": "program_graph",
+                "objective_ref": "objective://sim02-weight-contract",
+                "outcome_aggregations": {"mean_income": aggregation},
+            }
+        )
 
 
 @pytest.mark.parametrize(

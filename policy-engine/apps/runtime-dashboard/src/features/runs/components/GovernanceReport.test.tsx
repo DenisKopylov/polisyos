@@ -269,6 +269,14 @@ describe("GovernanceReport", () => {
       ).toBeInTheDocument();
       expect(within(group).getByText("US-CA")).toBeInTheDocument();
       expect(within(group).getByText("2026-01-01")).toBeInTheDocument();
+      const timeSemantics = within(group).getByTestId("time-semantics");
+      expect(timeSemantics).toHaveAttribute(
+        "data-epoch-status",
+        "not_established",
+      );
+      expect(
+        within(timeSemantics).getByTestId("time-semantics-payload-as-of"),
+      ).toHaveAttribute("data-raw-value", "");
       expect(
         within(group).getByText(
           "This report is evidence for review. It does not grant legal authority or publication permission.",
@@ -276,6 +284,38 @@ describe("GovernanceReport", () => {
       ).toBeInTheDocument();
     },
   );
+
+  it("keeps an explicit normative instant at its supplied precision and zone", () => {
+    const preview = normativePreview("limited");
+    preview.target_context.as_of = "2026-01-01T09:30:00-08:00";
+    mockNormativeContent(preview);
+    renderWithProviders(
+      <GovernanceReport
+        data={
+          {
+            links: { normative_applicability_report_ref: reportRef },
+          } as unknown as GovernanceDebugPayload["debug"]
+        }
+      />,
+    );
+
+    const group = screen.getByRole("group", {
+      name: "Normative applicability report",
+    });
+    const timeSemantics = within(group).getByTestId("time-semantics");
+    const payloadAsOf = within(timeSemantics).getByTestId(
+      "time-semantics-payload-as-of",
+    );
+    expect(payloadAsOf).toHaveTextContent("2026-01-01T09:30:00-08:00");
+    expect(payloadAsOf).toHaveAttribute(
+      "data-raw-value",
+      "2026-01-01T09:30:00-08:00",
+    );
+    expect(timeSemantics).toHaveAttribute(
+      "data-epoch-status",
+      "not_established",
+    );
+  });
 
   it.each([
     [

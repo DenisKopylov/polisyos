@@ -394,6 +394,14 @@ describe("RunReportPage", () => {
       "data-run-paper-projection-hash",
       packet.projection_hash,
     );
+    const timeSemantics = within(projection).getByTestId("time-semantics");
+    expect(timeSemantics).toHaveAttribute(
+      "data-epoch-status",
+      "not_established",
+    );
+    expect(
+      within(timeSemantics).getByTestId("time-semantics-payload-as-of"),
+    ).toHaveAttribute("data-raw-value", "");
     const facts = queryHelpers
       .queryAllByAttribute("data-run-paper-status-fact", projection, /.*/)
       .map((element) =>
@@ -408,6 +416,10 @@ describe("RunReportPage", () => {
     expect(facts).toContainEqual({
       path: "/basis_binding/claim_currentness",
       value: "not_established",
+    });
+    expect(facts).toContainEqual({
+      path: "/basis_binding/decision_validity_evaluated_at",
+      value: "2026-08-21T10:00:45Z",
     });
     expect(facts).toContainEqual({
       path: "/basis_binding/may_authorize",

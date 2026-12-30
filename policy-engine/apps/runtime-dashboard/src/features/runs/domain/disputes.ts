@@ -1,4 +1,5 @@
 import type { GovernanceIssueView } from "@/shared/lib/domain/governance";
+import { readExplicitInstant } from "@/shared/lib/domain/temporal";
 import {
   createAuthorityLocalStateEnvelopeFamily,
   type AuthorityLocalScope,
@@ -13,7 +14,8 @@ export type DisputeRecord = {
   authorityPurpose: "governance_projection" | "case_management_note";
   basis: string;
   id: string;
-  openedAt: string;
+  openedAt: string | null;
+  reportedAt?: string | null;
   status: InteractionState;
   target: string;
   title: string;
@@ -42,18 +44,20 @@ const DISPUTE_TTL_MS = 24 * 60 * 60 * 1_000;
 
 export function issueToDispute(issue: GovernanceIssueView): DisputeRecord {
   const raw = issue.raw ?? {};
-  const openedAt =
+  const reportTimeValue =
     typeof raw.timestamp === "string"
       ? raw.timestamp
       : typeof raw.created_at === "string"
         ? raw.created_at
-        : "1970-01-01T00:00:00.000Z";
+        : null;
+  const reportedAt = readExplicitInstant(reportTimeValue);
   return {
     actor: "governance",
     authorityPurpose: "governance_projection",
     basis: issue.passId ?? issue.code,
     id: `issue:${issue.code}`,
-    openedAt,
+    openedAt: null,
+    reportedAt,
     status: createDisputeStatus("under_review"),
     target: issue.path ?? issue.passId ?? "decision",
     title: issue.message,

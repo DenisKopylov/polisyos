@@ -29,7 +29,7 @@ function DisputeRegistryPanel({
   runId: string;
   scope: AuthorityLocalScope | null;
 }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [draftTitle, setDraftTitle] = useState("");
   const [draftBasis, setDraftBasis] = useState("policy");
   const [feedback, setFeedback] = useState<"saved" | "failed" | null>(null);
@@ -38,8 +38,13 @@ function DisputeRegistryPanel({
     readStoredDisputes(scope, runId),
   );
   const disputes = buildDisputeRecords(issues, localDisputes);
-  const openCount = disputes.filter(
-    (dispute) => dispute.status.label === "open",
+  const openNotes = disputes.filter(
+    (dispute) =>
+      dispute.authorityPurpose === "case_management_note" &&
+      dispute.status.label === "open",
+  ).length;
+  const reportedIssues = disputes.filter(
+    (dispute) => dispute.authorityPurpose === "governance_projection",
   ).length;
 
   return (
@@ -50,11 +55,18 @@ function DisputeRegistryPanel({
           <h3>{t("phase32.disputes.title")}</h3>
           <p className="topbar-subtitle mt-2">{t("phase32.disputes.body")}</p>
         </div>
-        <Badge kind={openCount > 0 ? "fail" : "ok"}>
-          {t("phase32.disputes.openCount", {
-            value: formatNumber(openCount),
-          })}
-        </Badge>
+        <div className="flex flex-wrap gap-2">
+          <Badge kind={reportedIssues > 0 ? "warn" : "neutral"}>
+            {t("phase32.disputes.reportedCount", {
+              value: formatNumber(reportedIssues),
+            })}
+          </Badge>
+          <Badge kind="neutral">
+            {t("phase32.disputes.openCount", {
+              value: formatNumber(openNotes),
+            })}
+          </Badge>
+        </div>
       </div>
 
       <div className="border-line bg-surface/80 grid gap-3 rounded-2xl border p-3 md:grid-cols-[minmax(0,1fr)_10rem_auto]">
@@ -147,27 +159,63 @@ function DisputeRegistryPanel({
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <p className="font-semibold">{dispute.title}</p>
-                <p className="text-muted mt-1 text-xs">
-                  {t("phase32.disputes.meta", {
-                    actor:
-                      dispute.actor === "governance"
-                        ? t("phase32.disputes.actorGovernance")
-                        : t("phase32.disputes.actorReviewer"),
-                    basis:
-                      dispute.basis === "policy"
-                        ? t("phase32.disputes.basisPolicy")
-                        : dispute.basis === "data"
-                          ? t("phase32.disputes.basisData")
-                          : dispute.basis === "legal"
-                            ? t("phase32.disputes.basisLegal")
-                            : dispute.basis,
-                    date: formatDate(dispute.openedAt),
-                    target:
-                      dispute.target === "decision"
-                        ? t("phase32.disputes.targetDecision")
-                        : dispute.target,
-                  })}
-                </p>
+                {(() => {
+                  const isGovernance = dispute.actor === "governance";
+                  const dateValue = isGovernance
+                    ? dispute.reportedAt
+                    : dispute.openedAt;
+                  const dateRole = isGovernance ? "reportedAt" : "openedAt";
+                  const dateLabel = t(`phase32.disputes.${dateRole}`, {
+                    date: dateValue
+                      ? formatDate(dateValue, locale, {
+                          timeZone: "UTC",
+                          dateStyle: "medium",
+                          timeStyle: "long",
+                        })
+                      : t("common.unknown"),
+                  });
+                  return (
+                    <p className="text-muted mt-1 text-xs">
+                      {t("phase32.disputes.meta", {
+                        actor: isGovernance
+                          ? t("phase32.disputes.actorGovernance")
+                          : t("phase32.disputes.actorReviewer"),
+                        basis:
+                          dispute.basis === "policy"
+                            ? t("phase32.disputes.basisPolicy")
+                            : dispute.basis === "data"
+                              ? t("phase32.disputes.basisData")
+                              : dispute.basis === "legal"
+                                ? t("phase32.disputes.basisLegal")
+                                : dispute.basis,
+                        target:
+                          dispute.target === "decision"
+                            ? t("phase32.disputes.targetDecision")
+                            : dispute.target,
+                      })}
+                      {" · "}
+                      {dateValue ? (
+                        <time
+                          data-time-role={
+                            isGovernance ? "reported_at" : "opened_at"
+                          }
+                          dateTime={dateValue}
+                        >
+                          {dateLabel}
+                        </time>
+                      ) : (
+                        <span
+                          data-time-role={
+                            isGovernance ? "reported_at" : "opened_at"
+                          }
+                          data-time-status="not-established"
+                        >
+                          {dateLabel}
+                        </span>
+                      )}
+                    </p>
+                  );
+                })()}
               </div>
               <Badge kind={statusKind(dispute.status)}>
                 {dispute.status.label === "open"

@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 import type {
   TemporalCapabilitiesView as RuntimeTemporalCapabilities,
   TemporalEventPoint as RuntimeTemporalEventPoint,
@@ -68,6 +70,79 @@ export type TemporalCapabilities = {
   surfaces: TemporalSurfaceCapability[];
   eventPoints: TemporalEventPoint[];
 };
+
+const explicitInstant = z.iso.datetime({ offset: true });
+
+/** Keep the recorded precision and zone. A local clock reading cannot identify an instant. */
+export function readExplicitInstant(
+  value: string | null | undefined,
+): string | null {
+  return explicitInstant.safeParse(value).data ?? null;
+}
+
+function explicitInstantParts(value: string) {
+  if (readExplicitInstant(value) === null) return null;
+  const match =
+    /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?)(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/.exec(
+      value,
+    );
+  if (!match) return null;
+  const wholeSecond = Date.parse(`${match[1]}${match[3]}`);
+  if (!Number.isFinite(wholeSecond)) return null;
+  return { wholeSecond, fraction: match[2] ?? "" };
+}
+
+/** Compare zoned timestamps without discarding fractional digits. */
+export function compareExplicitInstants(left: string, right: string) {
+  const leftParts = explicitInstantParts(left);
+  const rightParts = explicitInstantParts(right);
+  if (!leftParts || !rightParts) return null;
+  if (leftParts.wholeSecond !== rightParts.wholeSecond) {
+    return leftParts.wholeSecond < rightParts.wholeSecond ? -1 : 1;
+  }
+  const width = Math.max(leftParts.fraction.length, rightParts.fraction.length);
+  const leftFraction = leftParts.fraction.padEnd(width, "0");
+  const rightFraction = rightParts.fraction.padEnd(width, "0");
+  return leftFraction === rightFraction
+    ? 0
+    : leftFraction < rightFraction
+      ? -1
+      : 1;
+}
+
+/** Keep only complete millisecond clock ticks inside a half-open grant. */
+export function containedClockBoundary(
+  value: string,
+  role: "start" | "end",
+): number | null {
+  const parts = explicitInstantParts(value);
+  if (!parts) return null;
+  const milliseconds = Number(parts.fraction.slice(0, 3).padEnd(3, "0"));
+  const hasRemainder = /[1-9]/.test(parts.fraction.slice(3));
+  return (
+    parts.wholeSecond +
+    milliseconds +
+    (role === "start" && hasRemainder ? 1 : 0)
+  );
+}
+
+/** Recheck a long deadline on each safe timer tick and cancel on scope change. */
+export function scheduleClockBoundary(
+  boundary: number,
+  notify: () => void,
+): () => void {
+  const maxDelay = 2_147_483_647;
+  const delay = () => Math.min(maxDelay, Math.max(0, boundary - Date.now()));
+  const check = () => {
+    if (Date.now() >= boundary) {
+      notify();
+    } else {
+      timeout = globalThis.setTimeout(check, delay());
+    }
+  };
+  let timeout = globalThis.setTimeout(check, delay());
+  return () => globalThis.clearTimeout(timeout);
+}
 
 export function normalizeTemporalInstant(value: string | null | undefined) {
   if (!value) {

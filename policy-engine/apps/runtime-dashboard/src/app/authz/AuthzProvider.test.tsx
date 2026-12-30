@@ -1,4 +1,5 @@
-import { render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { useState } from "react";
 import { RuntimeApiRequestError } from "@/api/http";
 import { readAuthSessionGeneration } from "@/app/auth/authSession";
 
@@ -21,7 +22,7 @@ import {
 
 const authenticatedPrincipal = {
   meta: {
-    generated_at: "2026-08-09T00:00:00Z",
+    generated_at: new Date().toISOString(),
     request_id: "authz-provider-test",
     source_kinds: [],
   },
@@ -57,6 +58,7 @@ type OrganizationAuthzFixtureOptions = {
   resourceKind?: string | null;
   resourceId?: string | null;
   groupIds?: string[];
+  effectiveAt?: string;
   expiresAt?: string;
 };
 
@@ -94,9 +96,12 @@ function organizationPrincipal(options: OrganizationAuthzFixtureOptions = {}) {
           cell_id: options.appointmentCellId ?? cellId,
           document_sha256: "a".repeat(64),
           source_id: "appointment-document",
-          effective_at: "2026-01-01T00:00:00Z",
-          expires_at: options.expiresAt ?? "2099-01-01T00:00:00Z",
-          recorded_at: "2026-01-01T00:00:00Z",
+          effective_at:
+            options.effectiveAt ?? new Date(Date.now() - 60_000).toISOString(),
+          expires_at:
+            options.expiresAt ??
+            new Date(Date.now() + 24 * 60 * 60_000).toISOString(),
+          recorded_at: new Date(Date.now() - 60_000).toISOString(),
           reason: "Current role appointment",
           verifier: "independent-reviewer",
           status: options.appointmentStatus ?? "verified",
@@ -126,28 +131,51 @@ function AuthorityProbe() {
   const authz = useAuthz();
   const decision = useAuthzDecision();
   const collaborationEnabled = useReviewCollaborationEnabled();
+  const [liveProbe, setLiveProbe] = useState<{
+    canLaunch: boolean;
+    canDashboard: boolean;
+    workspaceAllowed: boolean;
+  } | null>(null);
 
   return (
-    <output>
-      {JSON.stringify({
-        canLaunch: authz.can("runs.launch"),
-        canReview: authz.can("runs.review"),
-        canDashboard: authz.can("dashboard.view"),
-        permissions: [...authz.permissions].sort(),
-        organizationGroups: authz.user?.organization_authority?.group_ids ?? [],
-        workspaceAllowed: authz.isWorkspaceAllowed("scenarioComposer"),
-        mfaVerified: authz.user?.mfa_verified === true,
-        collaborationEnabled,
-        decisionCanLaunch:
-          decision.kind === "verified" && decision.can("runs.launch"),
-        decisionFrozen: Object.isFrozen(decision),
-        decisionKind: decision.kind,
-        decisionSymbols: Object.getOwnPropertySymbols(decision).length,
-        status: authz.status,
-        errorKind: authz.errorKind,
-        userId: authz.user?.user_id ?? null,
-      })}
-    </output>
+    <>
+      <output>
+        {JSON.stringify({
+          canLaunch: authz.can("runs.launch"),
+          canReview: authz.can("runs.review"),
+          canDashboard: authz.can("dashboard.view"),
+          permissions: [...authz.permissions].sort(),
+          organizationGroups:
+            authz.user?.organization_authority?.group_ids ?? [],
+          workspaceAllowed: authz.isWorkspaceAllowed("scenarioComposer"),
+          mfaVerified: authz.user?.mfa_verified === true,
+          collaborationEnabled,
+          decisionCanLaunch:
+            decision.kind === "verified" && decision.can("runs.launch"),
+          decisionFrozen: Object.isFrozen(decision),
+          decisionKind: decision.kind,
+          decisionSymbols: Object.getOwnPropertySymbols(decision).length,
+          status: authz.status,
+          errorKind: authz.errorKind,
+          userId: authz.user?.user_id ?? null,
+        })}
+      </output>
+      <button
+        type="button"
+        onClick={() =>
+          setLiveProbe({
+            canLaunch: authz.can("runs.launch"),
+            canDashboard: authz.can("dashboard.view"),
+            workspaceAllowed: authz.isWorkspaceAllowed("scenarioComposer"),
+          })
+        }
+      >
+        Recheck current authorization
+      </button>
+      <span data-testid="live-probe">
+        {liveProbe ? JSON.stringify(liveProbe) : ""}
+      </span>
+    </>
   );
 }
 
@@ -160,6 +188,8 @@ function renderAuthz() {
   return {
     readAuthority: () =>
       JSON.parse(screen.getByRole("status").textContent ?? "{}"),
+    readLiveProbe: () =>
+      JSON.parse(screen.getByTestId("live-probe").textContent ?? "null"),
     rerender: () =>
       view.rerender(
         <AuthzProvider>
@@ -173,6 +203,7 @@ function renderAuthz() {
 describe("AuthzProvider", () => {
   afterEach(() => {
     useAuthMeMock.mockReset();
+    vi.useRealTimers();
   });
 
   it("test_authz_provider_denies_loading_error_malformed_401_prior_user_and_tenant_switch_identity", () => {
@@ -385,6 +416,184 @@ describe("AuthzProvider", () => {
     view.unmount();
   });
 
+  it("starts a verified appointment at its effective instant", () => {
+    vi.useFakeTimers();
+    const now = new Date("2026-06-01T12:00:00.000Z");
+    vi.setSystemTime(now);
+    useAuthMeMock.mockReturnValue({
+      data: organizationPrincipal({
+        effectiveAt: new Date(now.getTime() + 5_000).toISOString(),
+        expiresAt: new Date(now.getTime() + 60_000).toISOString(),
+      }),
+      isError: false,
+      isLoading: false,
+      isFetching: false,
+      isSuccess: true,
+    });
+
+    const view = renderAuthz();
+    expect(view.readAuthority()).toMatchObject({
+      canLaunch: false,
+      decisionCanLaunch: false,
+    });
+
+    act(() => vi.advanceTimersByTime(4_999));
+    expect(view.readAuthority()).toMatchObject({ canLaunch: false });
+    act(() => vi.advanceTimersByTime(1));
+    expect(view.readAuthority()).toMatchObject({
+      canLaunch: true,
+      decisionCanLaunch: true,
+    });
+    view.unmount();
+  });
+
+  it("grants only complete clock ticks inside a submillisecond appointment", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-01T12:00:00.000Z"));
+    useAuthMeMock.mockReturnValue({
+      data: organizationPrincipal({
+        effectiveAt: "2026-06-01T17:30:00.000001+05:30",
+        expiresAt: "2026-06-01T12:00:00.002999Z",
+      }),
+      isError: false,
+      isLoading: false,
+      isFetching: false,
+      isSuccess: true,
+    });
+    const view = renderAuthz();
+    expect(view.readAuthority()).toMatchObject({
+      canLaunch: false,
+      decisionCanLaunch: false,
+    });
+    act(() => vi.advanceTimersByTime(1));
+    expect(view.readAuthority()).toMatchObject({
+      canLaunch: true,
+      decisionCanLaunch: true,
+    });
+    act(() => vi.advanceTimersByTime(1));
+    expect(view.readAuthority()).toMatchObject({
+      canLaunch: false,
+      decisionCanLaunch: false,
+    });
+    view.unmount();
+  });
+
+  it("withdraws an expired appointment on its boundary and after tab sleep", () => {
+    vi.useFakeTimers();
+    const now = new Date("2026-06-01T12:00:00.000Z");
+    vi.setSystemTime(now);
+    useAuthMeMock.mockReturnValue({
+      data: organizationPrincipal({
+        expiresAt: new Date(now.getTime() + 5_000).toISOString(),
+      }),
+      isError: false,
+      isLoading: false,
+      isFetching: false,
+      isSuccess: true,
+    });
+
+    const view = renderAuthz();
+    expect(view.readAuthority()).toMatchObject({ canLaunch: true });
+    act(() => vi.advanceTimersByTime(4_999));
+    expect(view.readAuthority()).toMatchObject({ canLaunch: true });
+    act(() => vi.advanceTimersByTime(1));
+    expect(view.readAuthority()).toMatchObject({
+      canLaunch: false,
+      canDashboard: true,
+      decisionCanLaunch: false,
+      permissions: ["dashboard.view"],
+    });
+
+    const resumed = organizationPrincipal({
+      expiresAt: new Date(now.getTime() + 10_000).toISOString(),
+    });
+    useAuthMeMock.mockReturnValue({
+      data: resumed,
+      isError: false,
+      isLoading: false,
+      isFetching: false,
+      isSuccess: true,
+    });
+    view.rerender();
+    expect(view.readAuthority()).toMatchObject({ canLaunch: true });
+
+    act(() => vi.setSystemTime(new Date(now.getTime() + 11_000)));
+    fireEvent.focus(window);
+    expect(view.readAuthority()).toMatchObject({
+      canLaunch: false,
+      decisionCanLaunch: false,
+      permissions: ["dashboard.view"],
+    });
+    view.unmount();
+  });
+
+  it("rechecks a governed permission at invocation when the expiry timer has not run", () => {
+    vi.useFakeTimers();
+    const now = new Date("2026-06-01T12:00:00.000Z");
+    vi.setSystemTime(now);
+    useAuthMeMock.mockReturnValue({
+      data: organizationPrincipal({
+        expiresAt: new Date(now.getTime() + 5_000).toISOString(),
+      }),
+      isError: false,
+      isLoading: false,
+      isFetching: false,
+      isSuccess: true,
+    });
+
+    const view = renderAuthz();
+    expect(view.readAuthority()).toMatchObject({
+      canLaunch: true,
+      canDashboard: true,
+      workspaceAllowed: true,
+    });
+
+    act(() => vi.setSystemTime(new Date(now.getTime() + 5_000)));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Recheck current authorization" }),
+    );
+    expect(view.readLiveProbe()).toEqual({
+      canLaunch: false,
+      canDashboard: true,
+      workspaceAllowed: false,
+    });
+    view.unmount();
+  });
+
+  it("fails closed when authMe first settles after the appointment expired", () => {
+    vi.useFakeTimers();
+    const now = new Date("2026-06-01T12:00:00.000Z");
+    vi.setSystemTime(now);
+    useAuthMeMock.mockReturnValue({
+      data: undefined,
+      isError: false,
+      isLoading: true,
+      isFetching: true,
+      isSuccess: false,
+    });
+    const view = renderAuthz();
+
+    const expiresAt = new Date(now.getTime() + 5_000);
+    act(() => vi.setSystemTime(new Date(now.getTime() + 10_000)));
+    useAuthMeMock.mockReturnValue({
+      data: organizationPrincipal({ expiresAt: expiresAt.toISOString() }),
+      isError: false,
+      isLoading: false,
+      isFetching: false,
+      isSuccess: true,
+    });
+    view.rerender();
+
+    expect(view.readAuthority()).toMatchObject({
+      canLaunch: false,
+      canDashboard: true,
+      permissions: ["dashboard.view"],
+      workspaceAllowed: false,
+      decisionCanLaunch: false,
+    });
+    view.unmount();
+  });
+
   it("fails closed on expired, conflicted, incomplete, or inexact action evidence", () => {
     const refused = [
       {
@@ -393,7 +602,13 @@ describe("AuthzProvider", () => {
           appointmentStatus: "review_required",
           permissionStatus: "organization_appointment_not_current",
           actionStatus: "review_required",
-          expiresAt: "2020-01-01T00:00:00Z",
+          expiresAt: new Date(Date.now() - 1).toISOString(),
+        }),
+      },
+      {
+        label: "invalid expiry date",
+        identity: organizationPrincipal({
+          expiresAt: "2026-02-30T00:00:00Z",
         }),
       },
       {

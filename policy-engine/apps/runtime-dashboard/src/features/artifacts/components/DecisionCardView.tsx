@@ -1,3 +1,4 @@
+import { readExplicitInstant } from "@/shared/lib/domain/temporal";
 import { startTransition, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bar,
@@ -51,7 +52,6 @@ import {
 import { useGlobalShortcut } from "@/shared/lib/hooks/useKeyboardShortcuts";
 import { asArray, asRecord, toDisplayLabel } from "@/shared/lib/parsing";
 import {
-  formatDate,
   formatDuration,
   formatNumber,
   formatPercent,
@@ -219,6 +219,10 @@ export default function DecisionCardView({
           <p>
             {t("pages.artifacts.decisionCard.causalReportEstimateUnavailable")}
           </p>
+          <TimeSemanticsLabel
+            className="mt-3"
+            epochSemantics={epochNonreceipt()}
+          />
         </section>
       );
     }
@@ -239,10 +243,6 @@ export default function DecisionCardView({
   // generatedAt is the packet producer's clock, not an admitted epoch as_of.
   // This selected artifact has no bound epoch projection, so do not inherit a
   // potentially unrelated parent run epoch into either screen or print output.
-  const timeSemantics = (
-    <TimeSemanticsLabel className="mt-3" epochSemantics={epochNonreceipt()} />
-  );
-
   const actions = canUseReadingView ? (
     <div className="reading-view-toggle sticky top-4 z-[var(--z-sticky)] ml-auto flex w-fit items-center gap-2 print:hidden">
       <Button
@@ -284,7 +284,6 @@ export default function DecisionCardView({
         data-testid="decision-packet-print-target"
       >
         {actions}
-        {timeSemantics}
         <MonographLayout document={readingDocument} />
       </div>
     );
@@ -298,7 +297,10 @@ export default function DecisionCardView({
         data-testid="decision-packet-print-target"
       >
         {actions}
-        {timeSemantics}
+        <TimeSemanticsLabel
+          className="mt-3"
+          epochSemantics={epochNonreceipt()}
+        />
         <section
           aria-label={readingDocument.title}
           className="border-line bg-panel rounded-xl border p-4"
@@ -323,7 +325,12 @@ export default function DecisionCardView({
       data-testid="decision-packet-print-target"
     >
       {actions}
-      {timeSemantics}
+      {causalReport?.pointEstimate !== null ? (
+        <TimeSemanticsLabel
+          className="mt-3"
+          epochSemantics={epochNonreceipt()}
+        />
+      ) : null}
       <DecisionCard
         title={t("pages.artifacts.decisionCard.runTitle", {
           runId: card.runId,
@@ -338,7 +345,8 @@ export default function DecisionCardView({
             <span className="text-muted mx-2">·</span>
             <span>
               {t("pages.artifacts.decisionCard.generatedAt", {
-                date: formatDate(card.generatedAt),
+                date:
+                  readExplicitInstant(card.generatedAt) ?? t("common.unknown"),
               })}
             </span>
           </>
@@ -716,6 +724,12 @@ export default function DecisionCardView({
                 <li key={limitation}>{limitation}</li>
               ))}
             </ul>
+          ) : null}
+          {causalReport.pointEstimate === null ? (
+            <TimeSemanticsLabel
+              className="mt-3"
+              epochSemantics={epochNonreceipt()}
+            />
           ) : null}
           {causalReport.diagnosticsAvailable ? null : (
             <p className="text-muted text-sm">

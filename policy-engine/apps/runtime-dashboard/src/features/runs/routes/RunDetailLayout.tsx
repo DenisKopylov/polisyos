@@ -34,6 +34,7 @@ import { useEpochStaleness } from "@/features/runs/api/useEpochStaleness";
 import { buildPublicDecisionPacket } from "@/features/runs/domain/publicationPacket";
 import { metricIdentifiability } from "@/shared/lib/domain/decision";
 import { evidenceArtifactRefKey } from "@/shared/lib/domain/evidence";
+import { readExplicitInstant } from "@/shared/lib/domain/temporal";
 import {
   getConfidenceBands,
   getReportedInterval,
@@ -553,11 +554,7 @@ function RunInspectorContent() {
 
   const run = summary.run;
   const pipelineState = summary.pipeline?.iteration_lifecycle?.state ?? null;
-  const screenDecisionTimestamp =
-    summary.decisionView?.generatedAt ??
-    run.finished_at ??
-    run.started_at ??
-    undefined;
+  const runStartedAt = readExplicitInstant(run.started_at);
   const strongestEvidenceHref = buildEvidenceHref({
     artifactId: summary.primaryDecisionArtifactRef?.artifact_id,
     artifactRefKey: summary.primaryDecisionArtifactRef
@@ -574,7 +571,6 @@ function RunInspectorContent() {
         maximumFractionDigits: 3,
       }),
     }),
-    time: { valid_at: screenDecisionTimestamp },
   });
   const blockerCountQuantity = untracedDecisionQuantity({
     point: summary.blockerCount,
@@ -584,14 +580,12 @@ function RunInspectorContent() {
       t,
     ),
     unit: { code: "{blocker}", system: "ucum", display: "blockers" },
-    time: { valid_at: screenDecisionTimestamp },
   });
   const screenDecisionBlockerQuantity = untracedDecisionQuantity({
     point: screenDecision.blockerCount,
     metricId: "decision_packet_blocker_count",
     label: t("pages.runs.blockerStateLabel"),
     unit: { code: "{blocker}", system: "ucum", display: "blockers" },
-    time: { valid_at: screenDecisionTimestamp },
   });
 
   return (
@@ -861,7 +855,28 @@ function RunInspectorContent() {
                 <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
                   <MetricCard
                     label={t("pages.runs.started")}
-                    value={formatDate(run.started_at)}
+                    value={
+                      runStartedAt ? (
+                        <time
+                          data-testid="run-started-at"
+                          dateTime={runStartedAt}
+                        >
+                          {formatDate(runStartedAt, locale, {
+                            day: "numeric",
+                            hour: "numeric",
+                            minute: "2-digit",
+                            month: "short",
+                            timeZone: "UTC",
+                            timeZoneName: "short",
+                            year: "numeric",
+                          })}
+                        </time>
+                      ) : (
+                        <span data-testid="run-started-at-unknown">
+                          {t("common.unknown")}
+                        </span>
+                      )
+                    }
                     meta={`${t("pages.runs.duration")}: ${formatDuration(run.duration_ms)}`}
                   />
                   <MetricCard
@@ -902,11 +917,13 @@ function RunInspectorContent() {
                       </span>
                     }
                     meta={
-                      <Quantity
-                        value={evaluatorScoreQuantity}
-                        precision={3}
-                        variant="dense"
-                      />
+                      <span data-testid="run-evaluator-score-quantity">
+                        <Quantity
+                          value={evaluatorScoreQuantity}
+                          precision={3}
+                          variant="dense"
+                        />
+                      </span>
                     }
                   />
                   <MetricCard
@@ -1010,7 +1027,6 @@ function RunInspectorContent() {
                           <AuthoredText
                             author="human"
                             className="text-muted text-sm"
-                            timestamp={screenDecisionTimestamp}
                           >
                             {t("pages.runs.impactDeltasEmpty")}
                           </AuthoredText>
@@ -1034,7 +1050,6 @@ function RunInspectorContent() {
                         className="mt-3 text-sm leading-6 text-[var(--ink)]"
                         sourceHref={strongestEvidenceHref}
                         sourceRef={screenDecision.strongestEvidence.provenance}
-                        timestamp={screenDecisionTimestamp}
                       >
                         {screenDecision.strongestEvidence.body}
                       </AuthoredText>
@@ -1051,7 +1066,6 @@ function RunInspectorContent() {
                       <AuthoredText
                         author="formalizer"
                         className="mt-4 text-sm leading-6 font-semibold"
-                        timestamp={screenDecisionTimestamp}
                       >
                         {screenDecision.mainUncertainty}
                       </AuthoredText>

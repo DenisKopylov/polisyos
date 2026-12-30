@@ -13,6 +13,10 @@ import {
 
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { toIntlLocale } from "@/shared/i18n/locale";
+import {
+  compareExplicitInstants,
+  readExplicitInstant,
+} from "@/shared/lib/domain/temporal";
 import { cn } from "@/shared/lib/utils";
 
 import { AuthorBadge } from "./AuthorBadge";
@@ -128,13 +132,15 @@ export function AuthorshipProvider({
     () =>
       Object.values(entries)
         .sort((left, right) => {
-          if (left.timestamp && right.timestamp) {
-            return left.timestamp.localeCompare(right.timestamp);
+          const leftTimestamp = parseTimelineTimestamp(left.timestamp);
+          const rightTimestamp = parseTimelineTimestamp(right.timestamp);
+          if (leftTimestamp && rightTimestamp) {
+            return compareExplicitInstants(leftTimestamp, rightTimestamp) ?? 0;
           }
-          if (left.timestamp) {
+          if (leftTimestamp) {
             return -1;
           }
-          if (right.timestamp) {
+          if (rightTimestamp) {
             return 1;
           }
           return left.order - right.order;
@@ -173,20 +179,16 @@ export function useAuthorship() {
   return useContext(AuthorshipContext);
 }
 
-function formatTimelineTimestamp(
-  formatter: Intl.DateTimeFormat,
-  timestamp?: string,
-) {
-  if (!timestamp) {
+function parseTimelineTimestamp(timestamp?: string) {
+  const explicitInstant = readExplicitInstant(timestamp);
+  if (
+    !explicitInstant ||
+    compareExplicitInstants(explicitInstant, explicitInstant) === null
+  ) {
     return null;
   }
 
-  const parsed = new Date(timestamp);
-  if (Number.isNaN(parsed.getTime())) {
-    return null;
-  }
-
-  return formatter.format(parsed);
+  return explicitInstant;
 }
 
 type AuthorshipTimelineProps = {
@@ -232,8 +234,12 @@ export function AuthorshipTimeline({ className }: AuthorshipTimelineProps) {
 
   const title = t("shared.ui.authorshipTimeline.title");
   const formatter = new Intl.DateTimeFormat(toIntlLocale(locale), {
-    dateStyle: "medium",
-    timeStyle: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    month: "short",
+    timeZoneName: "short",
+    year: "numeric",
   });
 
   return (
@@ -272,10 +278,7 @@ export function AuthorshipTimeline({ className }: AuthorshipTimelineProps) {
         </div>
         <ol className="space-y-3">
           {timelineEntries.map((entry) => {
-            const formattedTimestamp = formatTimelineTimestamp(
-              formatter,
-              entry.timestamp,
-            );
+            const explicitTimestamp = parseTimelineTimestamp(entry.timestamp);
 
             return (
               <li
@@ -290,14 +293,21 @@ export function AuthorshipTimeline({ className }: AuthorshipTimelineProps) {
                     sourceHref={entry.sourceHref}
                     sourceRef={entry.sourceRef}
                   />
-                  {formattedTimestamp ? (
+                  {explicitTimestamp ? (
                     <time
-                      dateTime={entry.timestamp}
+                      dateTime={explicitTimestamp}
                       className="text-muted text-[11px] font-medium tracking-[0.12em] uppercase"
                     >
-                      {formattedTimestamp}
+                      {formatter.format(new Date(explicitTimestamp))}
                     </time>
-                  ) : null}
+                  ) : (
+                    <span
+                      className="text-muted text-[11px] font-medium tracking-[0.12em] uppercase"
+                      data-authorship-time-status="unknown"
+                    >
+                      {t("common.unknown")}
+                    </span>
+                  )}
                 </div>
                 <p className="mt-3 text-sm leading-relaxed">
                   {excerptText(entry.text)}

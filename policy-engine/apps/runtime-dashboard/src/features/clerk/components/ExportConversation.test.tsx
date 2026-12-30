@@ -84,7 +84,7 @@ describe("ExportConversation", () => {
         id: string;
         role: string;
         content: string;
-        timestamp: string;
+        timestamp: string | null;
         runId?: string;
         runStatus?: string;
         framingSelection?: typeof framingSelection;
@@ -107,6 +107,93 @@ describe("ExportConversation", () => {
         framingSelection,
       },
     ]);
+  });
+
+  it("exports full message instants as UTC with millisecond precision", () => {
+    const preciseMessages: ChatMessage[] = [
+      {
+        ...messages[0]!,
+        timestamp: Date.parse("2026-12-16T10:00:00.123Z"),
+      },
+    ];
+
+    expect(toMarkdown(preciseMessages)).toContain(
+      "Message recorded at (UTC): 2026-12-16T10:00:00.123Z",
+    );
+    expect(toPlainText(preciseMessages)).toContain(
+      "[USER] Message recorded at (UTC): 2026-12-16T10:00:00.123Z",
+    );
+    expect(
+      (
+        JSON.parse(toJson(preciseMessages)) as {
+          messages: { timestamp: string }[];
+        }
+      ).messages[0]?.timestamp,
+    ).toBe("2026-12-16T10:00:00.123Z");
+  });
+
+  it("keeps export timestamps unchanged when the client time zone changes", () => {
+    const preciseMessages: ChatMessage[] = [
+      {
+        ...messages[0]!,
+        timestamp: Date.parse("2026-12-16T10:00:00.123Z"),
+      },
+    ];
+    const previousTimeZone = process.env.TZ;
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2030-01-02T03:04:05.678Z"));
+
+    try {
+      process.env.TZ = "Pacific/Auckland";
+      const ahead = [
+        toMarkdown(preciseMessages),
+        toPlainText(preciseMessages),
+        toJson(preciseMessages),
+      ];
+      process.env.TZ = "America/Los_Angeles";
+      const behind = [
+        toMarkdown(preciseMessages),
+        toPlainText(preciseMessages),
+        toJson(preciseMessages),
+      ];
+
+      expect(behind).toEqual(ahead);
+    } finally {
+      if (previousTimeZone === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = previousTimeZone;
+      }
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a missing message time unknown instead of using the export time", () => {
+    const exportInstant = new Date("2030-01-02T03:04:05.678Z");
+    vi.useFakeTimers();
+    vi.setSystemTime(exportInstant);
+    try {
+      const missingTimestamp = {
+        ...messages[0]!,
+        timestamp: undefined,
+      } as unknown as ChatMessage;
+
+      expect(toMarkdown([missingTimestamp])).toContain(
+        "Message recorded at (UTC): Time unavailable",
+      );
+      expect(toPlainText([missingTimestamp])).toContain(
+        "[USER] Message recorded at (UTC): Time unavailable",
+      );
+
+      const exported = JSON.parse(toJson([missingTimestamp])) as {
+        exportedAt: string;
+        messages: { timestamp: string | null }[];
+      };
+      expect(exported.exportedAt).toBe(exportInstant.toISOString());
+      expect(exported.messages[0]?.timestamp).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("downloads Markdown, JSON, and plain text with their matching content types", async () => {

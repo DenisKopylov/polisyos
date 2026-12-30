@@ -31,6 +31,13 @@ describe("BureaucraticTemplateBadge", () => {
       "data-raw-status",
       "approved",
     );
+    expect(screen.getByTestId("template-review-currentness")).toHaveAttribute(
+      "data-review-currentness",
+      "not_established",
+    );
+    expect(
+      screen.getByText("Review currentness: not established"),
+    ).toBeVisible();
 
     view.rerender(
       <BureaucraticTemplateBadge

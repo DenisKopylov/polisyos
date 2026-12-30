@@ -1013,6 +1013,7 @@ describe("ArtifactInspectorPage", () => {
         `/artifacts/${DECISION_QUANTITY_ARTIFACT_ID}?tab=content&manifest_profile_sha256=${encodeURIComponent(profile)}`,
       );
 
+      expect(screen.getAllByTestId("time-semantics")).toHaveLength(1);
       const binding = screen.getByTestId("artifact-quantity-epoch-nonreceipt");
       expect(binding).toHaveAttribute(
         "data-artifact-id",
@@ -1020,9 +1021,7 @@ describe("ArtifactInspectorPage", () => {
       );
       expect(binding).toHaveAttribute("data-manifest-profile-sha256", profile);
       expect(binding).toHaveTextContent("pages.artifacts.fields.created");
-      expect(binding).toHaveTextContent(
-        formatDate(DECISION_QUANTITY_CREATED_AT),
-      );
+      expect(binding).toHaveTextContent(DECISION_QUANTITY_CREATED_AT);
 
       expect(
         within(binding).getByTestId("time-semantics-epoch"),
@@ -1221,6 +1220,49 @@ describe("ArtifactInspectorPage", () => {
     },
     10000,
   );
+
+  it("keeps policy evaluation timestamps separate from admitted epoch semantics", async () => {
+    const reopened = await reopenExactPolicyEdition("allowed");
+    const timeSemantics = within(reopened).getByTestId("time-semantics");
+    expect(timeSemantics).toHaveAttribute(
+      "data-epoch-presentation",
+      "nonreceipt",
+    );
+    expect(timeSemantics).toHaveAttribute(
+      "data-epoch-status",
+      "not_established",
+    );
+    expect(reopened).toHaveTextContent(
+      "These reported statuses and evaluation times do not establish an admitted policy epoch or effective date.",
+    );
+
+    const formatOptions: Intl.DateTimeFormatOptions = {
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      month: "short",
+      timeZone: "UTC",
+      timeZoneName: "short",
+      year: "numeric",
+    };
+    const evaluationTimes = [
+      within(reopened).getByText(
+        formatDate("2026-12-01T00:00:00Z", "en", formatOptions),
+        { selector: "time" },
+      ),
+      within(reopened).getByText(
+        formatDate("2026-12-02T00:00:00Z", "en", formatOptions),
+        { selector: "time" },
+      ),
+    ];
+    expect(
+      evaluationTimes.map((time) => time.getAttribute("datetime")),
+    ).toEqual(["2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z"]);
+    expect(evaluationTimes.map((time) => time.textContent)).toEqual([
+      formatDate("2026-12-01T00:00:00Z", "en", formatOptions),
+      formatDate("2026-12-02T00:00:00Z", "en", formatOptions),
+    ]);
+  });
 
   it("withholds the quantity time label when the selected manifest profile differs from content", async () => {
     const selectedProfile = CAUSAL_EFFECT_PROFILE;
@@ -1890,6 +1932,11 @@ describe("ArtifactInspectorPage", () => {
       },
     ]);
     expect(screen.getByTestId("artifact-candidate-histogram")).toBeVisible();
+    expect(
+      within(screen.getByTestId("artifact-candidate-histogram")).getByTestId(
+        "time-semantics-epoch",
+      ),
+    ).toHaveTextContent("Epoch not established");
     expect(screen.getByTestId("distributional-histogram")).toHaveTextContent(
       "roles.baseline",
     );

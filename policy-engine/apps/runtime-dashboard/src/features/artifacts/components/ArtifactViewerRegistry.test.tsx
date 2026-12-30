@@ -76,6 +76,7 @@ import {
   renderArtifactViewer,
 } from "@/features/artifacts/components/ArtifactViewerRegistry";
 import { parseEvidenceArtifactRefKey } from "@/shared/lib/domain/evidence";
+import { EpochSemanticsProvider } from "@/shared/ui/temporal/TimeSemanticsLabel";
 
 function renderViewer(kind: string, preview: unknown) {
   return render(
@@ -183,6 +184,95 @@ describe("ArtifactViewerRegistry", () => {
         manifest_profile_sha256: `sha256:${"b".repeat(64)}`,
       },
     ]);
+  });
+
+  it.each([
+    ["lex.legal_report", { jurisdiction: "EU", status: "blocked" }],
+    ["ir.causal_effect_report", { point_estimate: 1.2 }],
+    ["scientist.evaluator_report", { score: 0.72 }],
+    ["fabric.quality_report", { quality_score: 0.77 }],
+  ])(
+    "marks %s as temporally unestablished at the shared viewer boundary",
+    (kind, preview) => {
+      renderViewer(kind, preview);
+
+      const timeSemantics = screen.getAllByTestId("time-semantics");
+      expect(timeSemantics).toHaveLength(1);
+      expect(timeSemantics[0]).toHaveAttribute(
+        "data-epoch-presentation",
+        "nonreceipt",
+      );
+      expect(timeSemantics[0]).toHaveAttribute(
+        "data-epoch-status",
+        "not_established",
+      );
+    },
+  );
+
+  it("marks the typed simulation viewer as temporally unestablished", async () => {
+    renderViewer("foundry.simulation_result", { result: "ok" });
+
+    expect(screen.getAllByTestId("time-semantics")).toHaveLength(1);
+    expect(
+      await screen.findByTestId("simulation-results-viewer"),
+    ).toHaveTextContent("foundry.simulation_result");
+  });
+
+  it("does not borrow an unrelated admitted epoch for a typed summary", () => {
+    const epochRef = `sha256:${"a".repeat(64)}`;
+    render(
+      <MemoryRouter>
+        <EpochSemanticsProvider
+          value={{
+            asOf: "2026-12-30T12:00:00Z",
+            asOfReason: null,
+            currentEpochRef: epochRef,
+            epochRefs: [epochRef],
+            kind: "admitted",
+            projectionSemanticHash: epochRef,
+            revalidationRequired: false,
+            status: "current",
+            validityStatus: "valid",
+          }}
+        >
+          {renderArtifactViewer({
+            kind: "fabric.quality_report",
+            preview: { quality_score: 0.77 },
+          })}
+        </EpochSemanticsProvider>
+      </MemoryRouter>,
+    );
+
+    const timeSemantics = screen.getByTestId("time-semantics");
+    expect(timeSemantics).toHaveAttribute(
+      "data-epoch-presentation",
+      "nonreceipt",
+    );
+    expect(timeSemantics).toHaveAttribute(
+      "data-epoch-status",
+      "not_established",
+    );
+    expect(screen.getByTestId("time-semantics-epoch")).not.toHaveTextContent(
+      epochRef,
+    );
+  });
+
+  it.each([
+    "ir.causal_effect_report",
+    "ir.discrete_distribution_summary",
+    "scientist.evaluator_report",
+  ])("leaves the epoch label to the manifest owner for %s", (kind) => {
+    render(
+      <MemoryRouter>
+        {renderArtifactViewer({
+          kind,
+          preview: {},
+          quantityTimePlacement: "manifest",
+        })}
+      </MemoryRouter>,
+    );
+
+    expect(screen.queryByTestId("time-semantics")).not.toBeInTheDocument();
   });
 
   it("refuses malformed typed metadata instead of degrading it to an ID-only link", () => {
@@ -508,6 +598,18 @@ describe("ArtifactViewerRegistry", () => {
     expect(screen.getByText("- Missing snapshot")).toBeInTheDocument();
     expect(screen.getByText("- artifact-a")).toBeInTheDocument();
     expect(screen.getByText("Retry with pinned sources")).toBeInTheDocument();
+  });
+
+  it("reports an unfamiliar legal result without interpreting it as authority", () => {
+    renderViewer("lex.legal_report", { status: "new-registry-result" });
+    expect(
+      screen.getAllByText("pages.artifacts.viewers.reportedLegalStatus"),
+    ).toHaveLength(2);
+    expect(screen.getAllByText("new-registry-result")).toHaveLength(2);
+    expect(screen.getByTestId("time-semantics")).toHaveAttribute(
+      "data-epoch-status",
+      "not_established",
+    );
   });
 
   it("renders legal, quality, and causal viewers", () => {

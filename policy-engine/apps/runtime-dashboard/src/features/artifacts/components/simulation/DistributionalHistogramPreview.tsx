@@ -15,6 +15,11 @@ import { useI18n } from "@/shared/i18n/LocaleProvider";
 import type { EvidenceArtifactRef } from "@/shared/lib/domain/evidence";
 import { chartTheme } from "@/shared/ui";
 
+import {
+  epochNonreceipt,
+  TimeSemanticsLabel,
+} from "@/shared/ui/temporal/TimeSemanticsLabel";
+
 const X_AXIS_LABEL_ANGLE_DEGREES = -20;
 
 type DistributionalHistogramPreviewProps = {
@@ -41,6 +46,7 @@ export default function DistributionalHistogramPreview({
         <h3 className="mb-1 text-lg font-semibold">
           {t(`pages.artifacts.distributionalHistogram.${statusKey}`)}
         </h3>
+        <TimeSemanticsLabel epochSemantics={epochNonreceipt()} />
         <p className="text-muted text-sm">
           {t("pages.artifacts.distributionalHistogram.reason")}:{" "}
           {t(
@@ -97,6 +103,7 @@ export default function DistributionalHistogramPreview({
         <h3 className="text-lg font-semibold">
           {t("pages.artifacts.distributionalHistogram.title")}
         </h3>
+        <TimeSemanticsLabel epochSemantics={epochNonreceipt()} />
         <p className="text-muted mt-1 text-xs">
           {t("pages.artifacts.distributionalHistogram.measuredStatus")}
         </p>

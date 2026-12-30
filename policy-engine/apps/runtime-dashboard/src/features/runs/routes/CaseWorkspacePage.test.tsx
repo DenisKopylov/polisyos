@@ -316,6 +316,17 @@ describe("CaseWorkspacePage", () => {
     await within(panel).findByText(
       "pages.runs.report.humanDecision.positions.noAuthority",
     );
+    const timeSemantics = within(panel).getByTestId("time-semantics");
+    expect(timeSemantics).toHaveAttribute(
+      "data-epoch-status",
+      "not_established",
+    );
+    expect(
+      within(timeSemantics).getByTestId("time-semantics-as-of"),
+    ).toHaveAttribute("data-raw-value", "epoch_projection_not_established");
+    expect(within(panel).getAllByRole("definition").at(1)).toHaveTextContent(
+      "1",
+    );
     expect(panel).toHaveTextContent(
       "pages.runs.report.humanDecision.positions.currentObjections",
     );

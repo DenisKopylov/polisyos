@@ -42,16 +42,26 @@ export function BureaucraticTemplateBadge({
           version: template.version,
         })}
       </span>
-      <span
-        className="text-muted"
-        data-raw-status={template.legal_review_status}
-        data-status-recognition={
-          legalReviewRecognized ? "recognized" : "unrecognized"
-        }
-      >
-        {t("pages.artifacts.bureaucratic.templateReviewStatusLabel")}:{" "}
-        {legalReviewLabel}
-      </span>
+      <div className="flex flex-col gap-1">
+        <span
+          className="text-muted"
+          data-raw-status={template.legal_review_status}
+          data-status-recognition={
+            legalReviewRecognized ? "recognized" : "unrecognized"
+          }
+        >
+          {t("pages.artifacts.bureaucratic.templateReviewStatusLabel")}:{" "}
+          {legalReviewLabel}
+        </span>
+        <span
+          className="text-muted"
+          data-review-currentness="not_established"
+          data-testid="template-review-currentness"
+        >
+          {t("pages.artifacts.bureaucratic.templateReviewCurrentness")}:{" "}
+          {t("epochChrome.status.not_established")}
+        </span>
+      </div>
     </div>
   );
 }

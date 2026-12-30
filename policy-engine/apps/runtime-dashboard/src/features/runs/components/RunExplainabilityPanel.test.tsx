@@ -85,7 +85,7 @@ describe("RunExplainabilityPanel authority bindings", () => {
     for (const label of [
       "Evidence needs identified",
       "Evidence collection planned",
-      "Analysis executed",
+      "Run analysis",
       "Governance review",
     ]) {
       expect(
@@ -93,6 +93,46 @@ describe("RunExplainabilityPanel authority bindings", () => {
       ).toHaveAttribute("data-provenance-source", "diagnostic-summary");
     }
   });
+
+  it.each([
+    [
+      "2026-07-22T08:00:00Z",
+      undefined,
+      "Started at 2026-07-22T08:00:00Z · Finished at Unknown",
+    ],
+    [
+      undefined,
+      "2026-07-23T01:01:00+04:00",
+      "Started at Unknown · Finished at 2026-07-23T01:01:00+04:00",
+    ],
+    [
+      "2026-11-01T01:30:00-04:00",
+      "2026-11-01T01:30:00-05:00",
+      "Started at 2026-11-01T01:30:00-04:00 · Finished at 2026-11-01T01:30:00-05:00",
+    ],
+    [
+      "invalid",
+      "2026-07-22T08:00:00",
+      "Started at Unknown · Finished at Unknown",
+    ],
+  ])(
+    "keeps diagnostic start %s separate from finish %s",
+    (started_at, finished_at, expected) => {
+      const summary = summaryFixture();
+      if (!summary.run) throw new Error("missing test run");
+      renderWithProviders(
+        <RunExplainabilityPanel
+          level="deep"
+          summary={{
+            ...summary,
+            run: { ...summary.run, started_at, finished_at },
+          }}
+        />,
+      );
+      expect(screen.getByText(expected)).toBeInTheDocument();
+      expect(screen.queryByText("Analysis executed")).not.toBeInTheDocument();
+    },
+  );
 
   it("shows reported failures and warnings without a made-up pass count", () => {
     const summary = summaryFixture();

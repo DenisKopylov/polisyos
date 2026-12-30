@@ -17,6 +17,10 @@ import {
 } from "@/shared/lib/domain/evidence";
 import { formatDate } from "@/shared/lib/utils";
 import { ApiErrorAlert } from "@/shared/ui";
+import {
+  epochNonreceipt,
+  TimeSemanticsLabel,
+} from "@/shared/ui/temporal/TimeSemanticsLabel";
 
 type PolicyBundle = components["schemas"]["PolicyBundleView"];
 type EditionStatus = components["schemas"]["DecisionValidityStatus"];
@@ -32,8 +36,11 @@ const messages = {
   en: {
     title: "Candidate policy edition",
     error: "Policy edition unavailable",
-    statusAtIssue: "Validity at issue",
-    currentStatus: "Current validity",
+    statusAtIssue: "Reported validity at issue",
+    currentStatus: "Reported current validity",
+    evaluationTime: "Evaluated at",
+    timeSemanticsNotice:
+      "These reported statuses and evaluation times do not establish an admitted policy epoch or effective date.",
     readiness: "Candidate readiness",
     nextAction: "Permitted next step",
     uncertainty: "Uncertainty",
@@ -68,8 +75,11 @@ const messages = {
   uk: {
     title: "Редакція проєкту політики",
     error: "Редакція політики недоступна",
-    statusAtIssue: "Чинність на момент випуску",
-    currentStatus: "Поточна чинність",
+    statusAtIssue: "Повідомлена чинність на момент випуску",
+    currentStatus: "Повідомлена поточна чинність",
+    evaluationTime: "Оцінено",
+    timeSemanticsNotice:
+      "Ці повідомлені стани й часи оцінки не встановлюють допущену епоху політики чи дату набрання чинності.",
     readiness: "Готовність проєкту",
     nextAction: "Дозволений наступний крок",
     uncertainty: "Невизначеність",
@@ -102,6 +112,16 @@ const messages = {
     },
   },
 } as const;
+
+const evaluationTimeFormat = {
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  month: "short",
+  timeZone: "UTC",
+  timeZoneName: "short",
+  year: "numeric",
+} satisfies Intl.DateTimeFormatOptions;
 
 async function readPolicyBundle(
   packet: SelectedPacket,
@@ -176,6 +196,10 @@ export function PolicyBundleView({ packet }: { packet: SelectedPacket }) {
       <h2 className="mb-2 text-lg font-semibold">{copy.title}</h2>
       <h3 className="font-semibold">{data.title}</h3>
       <p className="mb-3 text-sm">{data.executive_summary}</p>
+      <section className="mb-3 space-y-2">
+        <p className="text-sm">{copy.timeSemanticsNotice}</p>
+        <TimeSemanticsLabel epochSemantics={epochNonreceipt()} />
+      </section>
       <dl className="grid gap-3 text-sm sm:grid-cols-2">
         <div>
           <dt className="text-muted">{copy.statusAtIssue}</dt>
@@ -183,9 +207,16 @@ export function PolicyBundleView({ packet }: { packet: SelectedPacket }) {
             {issueStatus ? copy.statuses[issueStatus] : copy.notEstablished}
           </dd>
           {data.validity.issue_evaluated_at ? (
-            <time dateTime={data.validity.issue_evaluated_at}>
-              {formatDate(data.validity.issue_evaluated_at, locale)}
-            </time>
+            <p>
+              <span className="text-muted">{copy.evaluationTime}: </span>
+              <time dateTime={data.validity.issue_evaluated_at}>
+                {formatDate(
+                  data.validity.issue_evaluated_at,
+                  locale,
+                  evaluationTimeFormat,
+                )}
+              </time>
+            </p>
           ) : null}
         </div>
         <div>
@@ -201,9 +232,16 @@ export function PolicyBundleView({ packet }: { packet: SelectedPacket }) {
             </Badge>
           </dd>
           {data.validity.current_evaluated_at ? (
-            <time dateTime={data.validity.current_evaluated_at}>
-              {formatDate(data.validity.current_evaluated_at, locale)}
-            </time>
+            <p>
+              <span className="text-muted">{copy.evaluationTime}: </span>
+              <time dateTime={data.validity.current_evaluated_at}>
+                {formatDate(
+                  data.validity.current_evaluated_at,
+                  locale,
+                  evaluationTimeFormat,
+                )}
+              </time>
+            </p>
           ) : null}
         </div>
         <div>

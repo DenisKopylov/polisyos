@@ -1,5 +1,6 @@
 import { cn } from "@/shared/lib/utils";
 import { Glyph } from "@/shared/brand/Glyph";
+import { readExplicitInstant } from "@/shared/lib/domain/temporal";
 import {
   Tooltip,
   TooltipContent,
@@ -16,6 +17,15 @@ type DisputedMarkerProps = {
   className?: string;
 };
 
+function validDateOnly(value: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(parsed.getTime()) &&
+    parsed.toISOString().slice(0, 10) === value
+    ? value
+    : null;
+}
+
 function disputeSummary(disputes: DisputeSummary[]) {
   if (disputes.length === 0) {
     return "Disputed. Attribution details unavailable.";
@@ -23,9 +33,13 @@ function disputeSummary(disputes: DisputeSummary[]) {
   return disputes
     .map((dispute) => {
       const who = dispute.who.trim() || "Unknown reviewer";
-      const asOf = dispute.asOf ? ` on ${dispute.asOf}` : "";
+      const asOfValue = dispute.asOf
+        ? (validDateOnly(dispute.asOf) ?? readExplicitInstant(dispute.asOf))
+        : null;
+      const asOf = asOfValue ? ` as of ${asOfValue}` : "";
       const source = dispute.source ? ` via ${dispute.source}` : "";
-      return `${who}${asOf}${source}: ${dispute.why}`;
+      const missingDate = asOfValue ? "" : " (review date unavailable)";
+      return `${who}${asOf}${source}: ${dispute.why}${missingDate}`;
     })
     .join(" ");
 }

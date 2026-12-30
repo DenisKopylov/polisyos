@@ -541,6 +541,7 @@ export function ModelInputInitialObservationHistory({
       >
         {t("pages.runs.modelInputUse.observationsScope")}
       </p>
+      <TimeSemanticsLabel className="mt-2" epochSemantics={epochNonreceipt()} />
       <p className="text-sm" data-testid="model-input-observations-source-job">
         {t("pages.runs.modelInputUse.observationsSourceJob")}{" "}
         {inventory.source_job_id}

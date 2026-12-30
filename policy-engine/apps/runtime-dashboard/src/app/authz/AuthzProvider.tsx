@@ -2,15 +2,20 @@ import {
   createContext,
   type PropsWithChildren,
   useContext,
+  useEffect,
   useMemo,
+  useState,
 } from "react";
 import type { RuntimePermission } from "@polisyos/runtime-api-client";
 
+import { scheduleClockBoundary } from "@/shared/lib/domain/temporal";
 import { classifyRuntimeApiError, type RuntimeApiErrorKind } from "@/api/http";
 import { readAuthMeSessionGeneration, useAuthMe } from "@/api/hooks/useAuthMe";
 import {
   deriveCurrentPermissions,
   governedOrganizationPermissions,
+  hasCurrentExactGrantAtCurrentTime,
+  nextOrganizationAppointmentBoundary,
 } from "@/app/authz/organizationActions";
 import type { WorkspaceKey } from "@/app/workspaces";
 
@@ -40,6 +45,7 @@ type AuthzContextValue = {
   roles: Set<string>;
   status: "error" | "loading" | "ready" | "unverified";
   sessionGeneration: number | null;
+  currentTime: number;
   errorKind: RuntimeApiErrorKind | null;
   user: ReturnType<typeof useAuthMe>["data"];
 };
@@ -81,6 +87,7 @@ const AuthzContext = createContext<AuthzContextValue | null>(null);
 
 export function AuthzProvider({ children }: PropsWithChildren) {
   const authMeQuery = useAuthMe(true);
+  const [currentTime, setCurrentTime] = useState(() => Date.now());
   const observedGeneration = readAuthMeSessionGeneration(authMeQuery.data);
   const identityReady =
     authMeQuery.isSuccess &&
@@ -99,12 +106,53 @@ export function AuthzProvider({ children }: PropsWithChildren) {
       ? classifyRuntimeApiError(authMeQuery.error)
       : null;
   const user = identityReady ? authMeQuery.data : undefined;
-  const permissions = useMemo(() => deriveCurrentPermissions(user), [user]);
+  useEffect(() => {
+    if (
+      governedOrganizationPermissions(user).size === 0 ||
+      nextOrganizationAppointmentBoundary(user, currentTime) === null
+    ) {
+      return;
+    }
+    setCurrentTime((observed) => Math.max(observed, Date.now()));
+  }, [user]);
+  useEffect(() => {
+    const refreshClock = () =>
+      setCurrentTime((observed) => Math.max(observed, Date.now()));
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") refreshClock();
+    };
+    const boundary = nextOrganizationAppointmentBoundary(user, currentTime);
+    const cancelBoundary =
+      boundary === null
+        ? undefined
+        : scheduleClockBoundary(boundary, refreshClock);
+
+    window.addEventListener("focus", refreshClock);
+    window.addEventListener("pageshow", refreshClock);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    return () => {
+      window.removeEventListener("focus", refreshClock);
+      window.removeEventListener("pageshow", refreshClock);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+      cancelBoundary?.();
+    };
+  }, [currentTime, user]);
+  const governedPermissions = useMemo(
+    () => governedOrganizationPermissions(user),
+    [user],
+  );
+  const permissions = useMemo(
+    () => deriveCurrentPermissions(user, currentTime),
+    [currentTime, user],
+  );
   const roles = useMemo(() => new Set(user?.roles ?? []), [user?.roles]);
 
   const value = useMemo<AuthzContextValue>(() => {
-    const can: AuthzContextValue["can"] = (permission) =>
-      permissions.has(permission);
+    const can: AuthzContextValue["can"] = (permission) => {
+      if (!permissions.has(permission)) return false;
+      if (!governedPermissions.has(permission)) return true;
+      return hasCurrentExactGrantAtCurrentTime(user, permission, currentTime);
+    };
     const isWorkspaceAllowed: AuthzContextValue["isWorkspaceAllowed"] = (
       workspaceKey,
     ) => {
@@ -112,7 +160,7 @@ export function AuthzProvider({ children }: PropsWithChildren) {
         return false;
       }
       const permission = WORKSPACE_PERMISSIONS[workspaceKey];
-      return permission ? permissions.has(permission) : true;
+      return permission ? can(permission) : true;
     };
     return {
       can,
@@ -126,6 +174,7 @@ export function AuthzProvider({ children }: PropsWithChildren) {
       roles,
       status: identityStatus,
       sessionGeneration: identityReady ? observedGeneration : null,
+      currentTime,
       errorKind,
       user,
     };
@@ -133,6 +182,8 @@ export function AuthzProvider({ children }: PropsWithChildren) {
     errorKind,
     identityReady,
     identityStatus,
+    currentTime,
+    governedPermissions,
     observedGeneration,
     permissions,
     roles,

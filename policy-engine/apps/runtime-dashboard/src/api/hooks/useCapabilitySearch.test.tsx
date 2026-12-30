@@ -210,6 +210,61 @@ describe("capability discovery posture response validation", () => {
   });
 });
 
+describe("capability time semantics response validation", () => {
+  function parseTime(time: Record<string, unknown>) {
+    return capabilityDiscoveryResponseSchema.safeParse({
+      ...response,
+      time: { ...response.time, ...time },
+    });
+  }
+
+  it("requires explicit instants and accepts a nullable open end", () => {
+    expect(
+      parseTime({
+        observed_at: "2026-08-26T02:00:00+02:00",
+        valid_from: "2026-08-26T00:00:00Z",
+        valid_until: null,
+      }).success,
+    ).toBe(true);
+    expect(parseTime({ observed_at: "2026-08-26T00:00:00" }).success).toBe(
+      false,
+    );
+    expect(parseTime({ valid_from: "2026-08-26T00:00:00" }).success).toBe(
+      false,
+    );
+    expect(parseTime({ valid_until: "2026-08-27T00:00:00" }).success).toBe(
+      false,
+    );
+  });
+
+  it("requires valid_until to follow valid_from at retained precision", () => {
+    expect(
+      parseTime({
+        valid_from: "2026-08-26T02:01+02:00",
+        valid_until: "2026-08-26T00:00Z",
+      }).success,
+    ).toBe(false);
+    expect(
+      parseTime({
+        valid_from: "2026-08-26T00:00:00.000001Z",
+        valid_until: "2026-08-26T00:00:00.000002Z",
+      }).success,
+    ).toBe(true);
+    expect(
+      parseTime({
+        valid_from: "2026-08-26T00:00:00.000001Z",
+        valid_until: "2026-08-26T00:00:00.000001Z",
+      }).success,
+    ).toBe(false);
+    expect(
+      parseTime({
+        valid_from: "2026-08-26T00:00:00.000002Z",
+        valid_until: "2026-08-26T00:00:00.000001Z",
+      }).success,
+    ).toBe(false);
+  });
+});
+
 describe("capability search hook", () => {
   afterEach(() => {
     setAuthAccessToken(null);

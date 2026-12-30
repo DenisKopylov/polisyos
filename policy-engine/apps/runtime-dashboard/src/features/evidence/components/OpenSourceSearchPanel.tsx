@@ -14,6 +14,7 @@ import type { components } from "@/api/types";
 import { captureAuthSessionGuard } from "@/app/auth/authSession";
 import { useAuthz } from "@/app/authz/AuthzProvider";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { readExplicitInstant } from "@/shared/lib/domain/temporal";
 
 type SearchRequest = components["schemas"]["OpenSourceSearchRequest"];
 type SearchResponse = components["schemas"]["OpenSourceSearchResponse"];
@@ -91,89 +92,117 @@ function FamilyFields({ name }: { name: string }) {
 
 function SourceSearchReport({ result }: { result: SearchResponse }) {
   const t = useSearchLabels();
+  const { t: translate } = useI18n();
   const { report, artifact_ref: artifact } = result;
+  const unknown = translate("common.unknown");
+  const reportObservedAt = readExplicitInstant(report.observed_at);
   return (
     <div className="space-y-3">
       <p role="status" className="font-medium">
         {t(`coverage.${report.coverage}`, { count: report.attempts.length })}
       </p>
       <ul className="space-y-3">
-        {report.attempts.map((attempt, index) => (
-          <li
-            key={index}
-            className="border-line space-y-2 rounded-md border p-3"
-          >
-            <div className="flex flex-wrap gap-2">
-              <Badge kind="outline">{t(`role.${attempt.role}`)}</Badge>
-              <Badge kind="neutral">{t(`state.${attempt.state}`)}</Badge>
-            </div>
-            <p className="text-muted text-sm">
-              {[
-                attempt.route,
-                attempt.locale,
-                attempt.formulation
-                  ? t(`formulation.${attempt.formulation}`)
-                  : null,
-                attempt.jurisdiction,
-                [attempt.date_start, attempt.date_end]
+        {report.attempts.map((attempt, index) => {
+          const observedAt = readExplicitInstant(attempt.observed_at);
+          return (
+            <li
+              key={index}
+              className="border-line space-y-2 rounded-md border p-3"
+            >
+              <p className="text-muted text-xs">
+                {t("attemptObservedAt")}:{" "}
+                <time
+                  aria-label={`${t("attemptObservedAt")}: ${observedAt ?? unknown}`}
+                  dateTime={observedAt ?? undefined}
+                >
+                  {observedAt ?? unknown}
+                </time>
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Badge kind="outline">{t(`role.${attempt.role}`)}</Badge>
+                <Badge kind="neutral">{t(`state.${attempt.state}`)}</Badge>
+              </div>
+              <p className="text-muted text-sm">
+                {[
+                  attempt.route,
+                  attempt.locale,
+                  attempt.formulation
+                    ? t(`formulation.${attempt.formulation}`)
+                    : null,
+                  attempt.jurisdiction,
+                  attempt.date_start
+                    ? `${t("dateStart")}: ${attempt.date_start}`
+                    : null,
+                  attempt.date_end
+                    ? `${t("dateEnd")}: ${attempt.date_end}`
+                    : null,
+                ]
                   .filter(Boolean)
-                  .join(" – "),
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </p>
-            {attempt.released_query && (
-              <p className="text-sm break-words">{attempt.released_query}</p>
-            )}
-            <p className="text-muted text-sm">
-              {attempt.returned_count == null
-                ? t("countUnobserved")
-                : t("countObserved", {
-                    count: attempt.returned_count,
-                    limit: attempt.search_limit,
+                  .join(" · ")}
+              </p>
+              {attempt.released_query && (
+                <p className="text-sm break-words">{attempt.released_query}</p>
+              )}
+              <p className="text-muted text-sm">
+                {attempt.returned_count == null
+                  ? t("countUnobserved")
+                  : t("countObserved", {
+                      count: attempt.returned_count,
+                      limit: attempt.search_limit,
+                    })}
+                {" · "}
+                {attempt.reason}
+              </p>
+              {!!attempt.candidates?.length && (
+                <ul className="space-y-2">
+                  {attempt.candidates.map((candidate) => {
+                    const href = safeSourceUrl(candidate.url);
+                    return (
+                      <li key={candidate.source_id} className="break-words">
+                        {href ? (
+                          <a
+                            href={href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-accent underline"
+                          >
+                            {candidate.title}
+                          </a>
+                        ) : (
+                          <span>{candidate.title}</span>
+                        )}
+                        <p className="text-muted text-xs">
+                          {[
+                            candidate.edition_id,
+                            candidate.citation,
+                            candidate.observed_date
+                              ? `${t("sourceDate")}: ${candidate.observed_date}`
+                              : null,
+                            candidate.reason,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </p>
+                      </li>
+                    );
                   })}
-              {" · "}
-              {attempt.reason}
-            </p>
-            {!!attempt.candidates?.length && (
-              <ul className="space-y-2">
-                {attempt.candidates.map((candidate) => {
-                  const href = safeSourceUrl(candidate.url);
-                  return (
-                    <li key={candidate.source_id} className="break-words">
-                      {href ? (
-                        <a
-                          href={href}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-accent underline"
-                        >
-                          {candidate.title}
-                        </a>
-                      ) : (
-                        <span>{candidate.title}</span>
-                      )}
-                      <p className="text-muted text-xs">
-                        {[
-                          candidate.edition_id,
-                          candidate.citation,
-                          candidate.observed_date,
-                          candidate.reason,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </p>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </li>
-        ))}
+                </ul>
+              )}
+            </li>
+          );
+        })}
       </ul>
       <details className="text-muted text-xs break-all">
         <summary>{t("report")}</summary>
-        <time dateTime={report.observed_at}>{report.observed_at}</time>
+        <p>
+          {t("reportObservedAt")}:{" "}
+          <time
+            aria-label={`${t("reportObservedAt")}: ${reportObservedAt ?? unknown}`}
+            dateTime={reportObservedAt ?? undefined}
+          >
+            {reportObservedAt ?? unknown}
+          </time>
+        </p>
         <p>{report.schema_version}</p>
         <p>{artifact.artifact_id}</p>
         {artifact.manifest_profile_sha256 && (

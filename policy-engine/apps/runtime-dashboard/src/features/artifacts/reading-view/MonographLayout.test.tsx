@@ -165,6 +165,26 @@ const packetPreview = {
 };
 
 describe("MonographLayout", () => {
+  it("labels packet generation time and leaves the policy epoch unestablished", () => {
+    const generatedAt = "2026-12-29T12:34:56Z";
+    const document = buildDecisionPacketDocument({
+      ...packetPreview,
+      generated_at: generatedAt,
+    });
+    expect(document).not.toBeNull();
+
+    renderWithProviders(<MonographLayout document={document!} />);
+
+    expect(screen.getByText(/Generated:.*2026/)).toHaveTextContent(generatedAt);
+    expect(screen.getByTestId("time-semantics")).toHaveAttribute(
+      "data-epoch-status",
+      "not_established",
+    );
+    expect(screen.getByTestId("time-semantics-as-of")).toHaveTextContent(
+      "Time not established",
+    );
+  });
+
   it("retains a standalone deterministic interval in its evidence section", () => {
     const artifactId = `sha256:${"a".repeat(64)}`;
     const profile = `sha256:${"b".repeat(64)}`;

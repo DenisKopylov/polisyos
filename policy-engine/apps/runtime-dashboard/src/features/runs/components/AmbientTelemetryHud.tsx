@@ -13,6 +13,7 @@ import {
 } from "@/features/runs/domain/operatorCraft";
 import type { PublicDecisionPacket } from "@/features/runs/domain/publicationPacket";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { readExplicitInstant } from "@/shared/lib/domain/temporal";
 import { formatDate, formatNumber, formatPercent } from "@/shared/lib/utils";
 import { Badge, Slider } from "@polisyos/atlas-ui";
 
@@ -27,7 +28,7 @@ export function AmbientTelemetryHud({
   runId: string;
   summary: RunInspectorSummary;
 }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const authz = useMaybeAuthz();
   const scope = useMemo(
     () =>
@@ -47,6 +48,7 @@ export function AmbientTelemetryHud({
   );
   const enabledFlagCount = Object.values(flags).filter(Boolean).length;
   const effectiveScope = temporalCursor?.effectiveScope ?? null;
+  const validAt = readExplicitInstant(effectiveScope?.validAt);
   const thresholdProfile = useMemo(
     () => readReviewerThresholdProfile(scope),
     [operatorCraftVersion, scope],
@@ -119,10 +121,26 @@ export function AmbientTelemetryHud({
             <TimerReset className="size-3" />
             {t("phase32.telemetry.scope")}
           </span>
-          <strong>
-            {effectiveScope?.validAt
-              ? formatDate(effectiveScope.validAt)
-              : t("phase32.telemetry.now")}
+          <strong data-testid="ambient-telemetry-valid-at">
+            {validAt ? (
+              <time
+                data-testid="ambient-telemetry-valid-at-time"
+                dateTime={validAt}
+              >
+                {formatDate(validAt, locale, {
+                  day: "numeric",
+                  hour: "numeric",
+                  minute: "2-digit",
+                  month: "short",
+                  second: "2-digit",
+                  timeZone: "UTC",
+                  timeZoneName: "short",
+                  year: "numeric",
+                })}
+              </time>
+            ) : (
+              t("epochChrome.status.not_established")
+            )}
           </strong>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">

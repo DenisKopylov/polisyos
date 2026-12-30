@@ -49,7 +49,10 @@ import {
   type RunEvidencePromotion,
 } from "@/shared/lib/domain/evidence";
 import { jsonValueEquals } from "@/shared/lib/domain/jsonValueEquals";
-import { normalizeTemporalInstant } from "@/shared/lib/domain/temporal";
+import {
+  normalizeTemporalInstant,
+  readExplicitInstant,
+} from "@/shared/lib/domain/temporal";
 import {
   operationalRequestControl,
   type OperationalRequestControl,
@@ -58,12 +61,7 @@ import {
   isBoundedNumericValue,
   useBoundedNumericDraft,
 } from "@/shared/lib/hooks/useBoundedNumericDraft";
-import {
-  formatBytes,
-  formatDate,
-  formatNumber,
-  formatPercent,
-} from "@/shared/lib/utils";
+import { formatBytes, formatNumber, formatPercent } from "@/shared/lib/utils";
 import { useAlertDialog } from "@/app/providers/AlertDialogProvider";
 import { useToast } from "@/app/providers/ToastProvider";
 import {
@@ -150,14 +148,17 @@ function promotionReasonDraftKey(
 }
 
 function promotionCreatedAtUtc(createdAt: string | null): string | null {
+  const explicitInstant = readExplicitInstant(createdAt);
   const sourceTimestamp =
     /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i.exec(
-      createdAt ?? "",
+      explicitInstant ?? "",
     );
-  const instant = sourceTimestamp ? normalizeTemporalInstant(createdAt) : null;
+  const instant = sourceTimestamp
+    ? normalizeTemporalInstant(explicitInstant)
+    : null;
   const fraction = sourceTimestamp?.[1];
   // Date retains milliseconds. Keep any finer precision from the source.
-  return instant && fraction && fraction.length > 4
+  return instant && fraction && fraction.length > 3
     ? instant.replace(/\.\d{3}Z$/, `${fraction}Z`)
     : instant;
 }
@@ -1623,7 +1624,9 @@ export default function DataIntelligencePanel({
                   {t("panels.dataIntelligence.promotionCandidateMeta", {
                     status: candidate.status,
                     confidence: formatPercent(candidate.confidence),
-                    createdAt: formatDate(candidate.createdAt),
+                    createdAt:
+                      promotionCreatedAtUtc(candidate.createdAt) ??
+                      t("common.unknown"),
                   })}
                 </p>
                 <div className="mt-2">

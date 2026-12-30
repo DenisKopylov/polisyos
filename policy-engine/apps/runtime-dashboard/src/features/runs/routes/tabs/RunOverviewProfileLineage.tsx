@@ -2,6 +2,8 @@ import { useMemo } from "react";
 
 import { useRunFabricDecisionData } from "@/api/hooks/useRunFabricDecisionData";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { readExplicitInstant } from "@/shared/lib/domain/temporal";
+import { TemporalScopeChip } from "@/shared/ui/trust-view/TemporalScopeChip";
 import { Card } from "@polisyos/atlas-ui";
 import { Quantity } from "@/shared/ui/quantity/Quantity";
 import {
@@ -96,6 +98,21 @@ export function RunOverviewProfileLineage({ runId }: { runId: string }) {
           <h4>{t("pages.runs.profileLineage.title")}</h4>
         </div>
       </div>
+      {responseMatchesRun && temporalScope !== undefined ? (
+        <div
+          className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs"
+          data-testid="overview-decision-temporal-scope"
+        >
+          <span>{t("pages.artifacts.bureaucratic.selectedTemporalScope")}</span>
+          {temporalScope ? (
+            <TemporalScopeChip scope={temporalScope} />
+          ) : (
+            <span>
+              {t("pages.artifacts.bureaucratic.noTemporalScopeSelected")}
+            </span>
+          )}
+        </div>
+      ) : null}
       {fabricQuery.isLoading ? (
         <p role="status">{t("pages.runs.profileLineage.loading")}</p>
       ) : fabricQuery.isError ? (
@@ -201,8 +218,8 @@ function temporalRef(value: unknown): TemporalRef | null | undefined {
   if (value === undefined) return undefined;
   if (value === null) return null;
   if (!isRecord(value)) return undefined;
-  const validAt = temporalString(value.valid_at);
-  const txAt = temporalString(value.tx_at);
+  const validAt = temporalInstant(value.valid_at);
+  const txAt = temporalInstant(value.tx_at);
   const branch = temporalString(value.branch);
   const snapshotId = temporalString(value.snapshot_id);
   const scenarioId = temporalString(value.scenario_id);
@@ -213,6 +230,12 @@ function temporalRef(value: unknown): TemporalRef | null | undefined {
     ...(snapshotId !== undefined ? { snapshot_id: snapshotId } : {}),
     ...(scenarioId !== undefined ? { scenario_id: scenarioId } : {}),
   };
+}
+
+function temporalInstant(value: unknown): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  return typeof value === "string" ? readExplicitInstant(value) : null;
 }
 
 function temporalString(value: unknown): string | null | undefined {

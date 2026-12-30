@@ -1017,6 +1017,80 @@ describe("run detail surfaces", () => {
     expect(screen.getByTestId("run-tab-link-overview")).toBeInTheDocument();
   });
 
+  it("keeps packet and run lifecycle timestamps out of quantity valid time", async () => {
+    const user = userEvent.setup();
+    const summary = createSummary();
+    useRunInspectorMock.mockReturnValue(
+      createSummary({
+        decisionView: {
+          ...summary.decisionView,
+          generatedAt: "2026-03-09T10:20:00Z",
+        },
+        run: {
+          ...summary.run,
+          finished_at: "2026-03-09T10:30:00Z",
+          started_at: "2026-03-09T10:00:00Z",
+        },
+      }),
+    );
+
+    renderNestedRunDetail("/runs/run-1/overview");
+
+    const evaluatorQuantity = within(
+      screen.getByTestId("run-evaluator-score-quantity"),
+    ).getByTestId("quantity");
+    await user.click(evaluatorQuantity);
+
+    const popover = await screen.findByRole("dialog");
+    const temporalLabel = within(popover).getByText(
+      "shared.ui.quantity.popover.temporal",
+    );
+    expect(temporalLabel).toBeInTheDocument();
+    expect(within(popover).getByText("common.unknown")).toBeInTheDocument();
+  });
+
+  it("renders the run start instant in UTC and withholds missing or unzoned values", () => {
+    const startedAt = "2026-03-09T10:00:00-05:00";
+    const summary = createSummary();
+    useRunInspectorMock.mockReturnValue(
+      createSummary({
+        run: { ...summary.run, started_at: startedAt },
+      }),
+    );
+
+    let rendered = renderNestedRunDetail("/runs/run-1/overview");
+
+    const displayedInstant = screen.getByTestId("run-started-at");
+    expect(displayedInstant).toHaveAttribute("datetime", startedAt);
+    expect(displayedInstant).toHaveTextContent(
+      new Intl.DateTimeFormat("en-US", {
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        month: "short",
+        timeZone: "UTC",
+        timeZoneName: "short",
+        year: "numeric",
+      }).format(new Date(startedAt)),
+    );
+    expect(displayedInstant).toHaveTextContent("UTC");
+
+    for (const unavailable of [null, "2026-03-09T10:00:00"] as const) {
+      rendered.unmount();
+      useRunInspectorMock.mockReturnValue(
+        createSummary({
+          run: { ...summary.run, started_at: unavailable },
+        }),
+      );
+      rendered = renderNestedRunDetail("/runs/run-1/overview");
+
+      expect(screen.queryByTestId("run-started-at")).not.toBeInTheDocument();
+      expect(screen.getByTestId("run-started-at-unknown")).toHaveTextContent(
+        "common.unknown",
+      );
+    }
+  });
+
   it("keeps detail and deck surfaces pending during a current-alias retry", () => {
     const summary = createSummary({
       coreRunId: undefined,
@@ -2000,10 +2074,18 @@ describe("run detail surfaces", () => {
     expect(screen.getByTestId("run-paper-document")).toHaveTextContent(
       "artifact_missing",
     );
+    const runPaperDocument = screen.getByTestId("run-paper-document");
+    const statusProjection = within(runPaperDocument).getByTestId(
+      "run-paper-status-projection",
+    );
     expect(
-      within(screen.getByTestId("run-paper-document")).getByTestId(
-        "time-semantics-epoch-status",
-      ),
+      within(statusProjection).getByTestId("time-semantics-epoch-status"),
+    ).toHaveTextContent("epochChrome.status.not_established");
+    const admittedTimeSemantics = within(runPaperDocument).getByTestId(
+      "run-paper-time-semantics",
+    );
+    expect(
+      within(admittedTimeSemantics).getByTestId("time-semantics-epoch-status"),
     ).toHaveTextContent("epochChrome.status.current");
 
     renderRoute("/deck", "/deck", <RunDeckPage />);
@@ -2047,11 +2129,13 @@ describe("run detail surfaces", () => {
       screen.getByRole("button", { name: "pages.runs.deck.printPdf" }),
     ).toBeInTheDocument();
     expect(screen.getByTestId("run-deck-slide-evidence")).toBeInTheDocument();
-    expect(
-      within(screen.getByTestId("run-deck-root")).getByTestId(
-        "time-semantics-epoch-status",
-      ),
-    ).toHaveTextContent("epochChrome.status.current");
+    const runDeckEpochStatuses = within(
+      screen.getByTestId("run-deck-root"),
+    ).getAllByTestId("time-semantics-epoch-status");
+    expect(runDeckEpochStatuses.length).toBeGreaterThan(0);
+    for (const epochStatus of runDeckEpochStatuses) {
+      expect(epochStatus).toHaveTextContent("epochChrome.status.current");
+    }
     expect(
       within(screen.getByTestId("run-deck-page")).queryByText(
         /\b(?:ratify|hold|recommendation)\b/iu,

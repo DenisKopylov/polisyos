@@ -18,7 +18,12 @@ import {
 } from "@/test/fixtures/predictiveCalibrationResponse";
 import { c41JointParentObservation } from "@/test/fixtures/c41JointParent";
 import * as performanceTelemetry from "@/shared/telemetry/performance";
+import {
+  AuthorshipProvider,
+  AuthorshipTimeline,
+} from "@/shared/ui/authored-text";
 import { EpochSemanticsProvider } from "@/shared/ui/temporal/TimeSemanticsLabel";
+import { untracedDecisionQuantity } from "@/shared/ui/quantity";
 import { server } from "@/test/msw/server";
 import { renderWithProviders } from "@/test/render";
 import {
@@ -49,6 +54,8 @@ const overviewState = vi.hoisted(() => ({
   },
   canCreatePredictiveCalibration: false,
   decisionArtifact: null as Record<string, unknown> | null,
+  decisionScore: null as Record<string, unknown> | null,
+  decisionView: null as Record<string, unknown> | null,
   primaryDecisionArtifactRef: null as Record<string, unknown> | null,
   routeRunId: "run-1",
   run: { run_id: "run-1" } as Record<string, unknown>,
@@ -112,6 +119,8 @@ vi.mock("@/features/runs/context/RunInspectorContext", () => ({
   useRunInspector: () => ({
     blockerCount: 2,
     decisionHeadline: "Decision",
+    decisionScore: overviewState.decisionScore,
+    decisionView: overviewState.decisionView,
     evidenceContext: { dataNeeds: [], fetchPlans: [], promotionCandidates: [] },
     primaryDecisionArtifactId: null,
     primaryDecisionArtifactRef: overviewState.primaryDecisionArtifactRef,
@@ -1252,6 +1261,11 @@ describe("OverviewTab", () => {
       data: { artifact: overviewState.decisionArtifact },
     }));
     overviewState.decisionArtifact = null;
+    overviewState.decisionScore = untracedDecisionQuantity({
+      metricId: "overview.decision_score",
+      point: 0.82,
+    });
+    overviewState.decisionView = null;
     overviewState.predictiveCalibrationQuery = {
       isPending: true,
       error: undefined,
@@ -1321,6 +1335,46 @@ describe("OverviewTab", () => {
     const sourceJob = await screen.findByTestId("model-input-use-source-job");
     expect(sourceJob).toHaveTextContent("run-1");
     expect(sourceJob).toHaveTextContent("source-job-owner-id");
+  });
+
+  it("does not present packet or run lifecycle times as authorship time", async () => {
+    const selectedRef = {
+      artifact_id: "decision-artifact",
+      kind: "scientist.decision_packet",
+      media_type: "application/json",
+    };
+    const policySummary = "The policy packet summary has no author event time.";
+    overviewState.primaryDecisionArtifactRef = selectedRef;
+    overviewState.decisionArtifact = { ...selectedRef, mode: "preview" };
+    overviewState.decisionView = {
+      generatedAt: "2026-03-09T10:20:00Z",
+      policySummary,
+    };
+    overviewState.run = {
+      ...parsedRun(),
+      finished_at: "2026-03-09T10:30:00Z",
+      started_at: "2026-03-09T10:00:00Z",
+    };
+
+    renderWithProviders(
+      <AuthorshipProvider highlightMode="prominent">
+        <OverviewTab />
+        <AuthorshipTimeline />
+      </AuthorshipProvider>,
+    );
+
+    const timeline = await screen.findByTestId("authorship-timeline");
+    fireEvent.click(
+      within(timeline).getByRole("button", {
+        name: "Show authorship history",
+      }),
+    );
+    const entries = within(timeline).getByRole("list");
+    expect(within(entries).getByText(policySummary)).toBeInTheDocument();
+    expect(within(entries).getByText("Unknown")).toHaveAttribute(
+      "data-authorship-time-status",
+      "unknown",
+    );
   });
 
   it("shows captured selected C and superseded retained B results in mounted Overview", async () => {

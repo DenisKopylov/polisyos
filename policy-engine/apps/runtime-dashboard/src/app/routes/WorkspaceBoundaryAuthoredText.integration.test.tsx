@@ -126,8 +126,12 @@ describe("WorkspaceBoundary authorship", () => {
       expect(links[1]).toHaveAttribute("data-authority-posture", "candidate");
       expect(links[1]).toHaveAttribute("data-review-attribution", "recorded");
       const formatter = new Intl.DateTimeFormat(intlLocale, {
-        dateStyle: "medium",
-        timeStyle: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        month: "short",
+        timeZoneName: "short",
+        year: "numeric",
       });
       const times = within(list).getAllByRole("time");
       const instants = [operatorTime, draftTime, citationTime];

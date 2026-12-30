@@ -337,6 +337,154 @@ it("requires exact confirmation before the selected candidate reaches the provid
   );
 });
 
+it("withholds confirmation for a proposal deadline without a zone", async () => {
+  const unzoned = new Date(Date.now() + 86_400_000).toISOString().slice(0, -1);
+  server.use(
+    http.post(proposalPath, () =>
+      HttpResponse.json({ ...proposal, expires_at: unzoned }),
+    ),
+  );
+  renderAuthorizedCandidate("/?mode=clerk&candidateCase=training-case");
+  const user = userEvent.setup();
+  await user.click(
+    await screen.findByRole("button", { name: "Review provider proposal" }),
+  );
+  expect(await screen.findByText(proposal.proposal_id)).toBeVisible();
+  expect(screen.queryByText(unzoned)).not.toBeInTheDocument();
+  expect(
+    screen.getByRole("button", {
+      name: "Confirm this proposal and send one request",
+    }),
+  ).toBeDisabled();
+  expect(
+    screen.getAllByText(
+      "This proposal has expired. Request a fresh proposal before sending.",
+    ),
+  ).not.toHaveLength(0);
+});
+
+it("rechecks proposal expiry at confirmation when a tab timer is delayed", async () => {
+  const issuedAt = Date.now();
+  const expiresAt = issuedAt + 60_000;
+  const currentTime = vi.spyOn(Date, "now").mockReturnValue(issuedAt);
+  let confirmationBody: unknown;
+  server.use(
+    http.post(proposalPath, () =>
+      HttpResponse.json({
+        ...proposal,
+        expires_at: new Date(expiresAt).toISOString(),
+      }),
+    ),
+    http.post(`${requestPath}/confirm`, async ({ request }) => {
+      confirmationBody = await request.json();
+      return HttpResponse.json(ref);
+    }),
+  );
+  try {
+    renderAuthorizedCandidate("/?mode=clerk&candidateCase=training-case");
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "Review provider proposal" }),
+    );
+    expect(await screen.findByText(proposal.proposal_id)).toBeVisible();
+    await user.click(
+      screen.getByLabelText(
+        "I reviewed this case, recipient, purpose, input and grant fingerprints, source classes, tool scope, and cost limits.",
+      ),
+    );
+    const confirmButton = screen.getByRole("button", {
+      name: "Confirm this proposal and send one request",
+    });
+    expect(confirmButton).toBeEnabled();
+
+    // A background tab can leave React state fresh after the wall clock passes
+    // the deadline but before the expiry timer gets a turn.
+    currentTime.mockReturnValue(expiresAt);
+    await user.click(confirmButton);
+
+    expect(confirmationBody).toBeUndefined();
+    expect(confirmButton).toBeDisabled();
+    expect(
+      screen.getAllByText(
+        "This proposal has expired. Request a fresh proposal before sending.",
+      ),
+    ).not.toHaveLength(0);
+  } finally {
+    currentTime.mockRestore();
+  }
+});
+
+it("confirms the replacement proposal after the previous proposal expires", async () => {
+  const issuedAt = Date.now();
+  const previousExpiresAt = issuedAt + 30_000;
+  const replacementExpiresAt = issuedAt + 90_000;
+  const currentTime = vi.spyOn(Date, "now").mockReturnValue(issuedAt);
+  const previousProposal = {
+    ...proposal,
+    proposal_id: "proposal-previous",
+    digest: "sha256:" + "c".repeat(64),
+    expires_at: new Date(previousExpiresAt).toISOString(),
+  };
+  const replacementProposal = {
+    ...proposal,
+    proposal_id: "proposal-replacement",
+    digest: "sha256:" + "e".repeat(64),
+    expires_at: new Date(replacementExpiresAt).toISOString(),
+  };
+  let proposalRequests = 0;
+  let confirmationBody: unknown;
+  server.use(
+    http.post(proposalPath, () =>
+      HttpResponse.json(
+        proposalRequests++ === 0 ? previousProposal : replacementProposal,
+      ),
+    ),
+    http.post(`${requestPath}/confirm`, async ({ request }) => {
+      confirmationBody = await request.json();
+      return HttpResponse.json(ref);
+    }),
+    http.get(requestPath, () => HttpResponse.json(blocked)),
+  );
+  try {
+    renderAuthorizedCandidate("/?mode=clerk&candidateCase=training-case");
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "Review provider proposal" }),
+    );
+    expect(await screen.findByText(previousProposal.proposal_id)).toBeVisible();
+    await user.click(
+      screen.getByRole("button", { name: "Request a fresh proposal" }),
+    );
+    expect(
+      await screen.findByText(replacementProposal.proposal_id),
+    ).toBeVisible();
+
+    // The old expiry passes while its timer is delayed. The selected replacement
+    // is still current and remains valid for this exact time.
+    currentTime.mockReturnValue(previousExpiresAt);
+    const exactConfirmation = screen.getByLabelText(
+      "I reviewed this case, recipient, purpose, input and grant fingerprints, source classes, tool scope, and cost limits.",
+    );
+    expect(exactConfirmation).not.toBeChecked();
+    await user.click(exactConfirmation);
+    const confirmButton = screen.getByRole("button", {
+      name: "Confirm this proposal and send one request",
+    });
+    expect(confirmButton).toBeEnabled();
+    await user.click(confirmButton);
+
+    expect(await screen.findByText("Candidate blocked")).toBeVisible();
+    expect(confirmationBody).toEqual({
+      proposal_id: replacementProposal.proposal_id,
+      digest: replacementProposal.digest,
+      profile_id: replacementProposal.profile_id,
+    });
+    expect(proposalRequests).toBe(2);
+  } finally {
+    currentTime.mockRestore();
+  }
+});
+
 it("refuses confirmation when a proposal widens the case's empty tool scope", async () => {
   let confirmationBody: unknown;
   server.use(

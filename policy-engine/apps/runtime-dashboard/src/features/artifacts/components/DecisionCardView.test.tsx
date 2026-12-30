@@ -3,7 +3,6 @@ import { screen, within } from "@testing-library/react";
 import { renderArtifactViewer } from "@/features/artifacts/components/ArtifactViewerRegistry";
 import { resolveArtifactPreviewPayload } from "@/features/artifacts/domain/typedPreview";
 import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
-import { formatDate } from "@/shared/lib/utils";
 import {
   EpochSemanticsProvider,
   type EpochSemantics,
@@ -1126,6 +1125,143 @@ describe("DecisionCardView", () => {
       within(report).getByText("DiD requires both treated and control groups"),
     ).toBeVisible();
     expect(within(report).queryByText(/Reported point estimate/)).toBeNull();
+    expect(within(report).getByTestId("time-semantics")).toHaveAttribute(
+      "data-epoch-status",
+      "not_established",
+    );
+    expect(
+      within(report).getByTestId("time-semantics-as-of"),
+    ).toHaveTextContent("Time not established");
+  });
+
+  it("marks a causal refusal without a decision card as temporally unestablished", () => {
+    renderWithProviders(
+      <DecisionCardView
+        artifactKind="scientist.decision_packet"
+        payload={{ causal_projection_status: "not_established" }}
+      />,
+    );
+
+    const report = screen.getByRole("region", { name: "Causal report" });
+    expect(within(report).getByTestId("time-semantics")).toHaveAttribute(
+      "data-epoch-status",
+      "not_established",
+    );
+    expect(
+      within(report).getByTestId("time-semantics-as-of"),
+    ).toHaveTextContent("Time not established");
+  });
+
+  it("keeps candidate-only causal output visibly limited and temporally unestablished", () => {
+    const digest = (digit: string) => `sha256:${digit.repeat(64)}`;
+    const payload = {
+      causal_projection_status: "reconciled",
+      run_id: "run-candidate-only-time",
+      causal: {
+        report_ref: digest("1"),
+        report_manifest_profile_sha256: digest("2"),
+        method_result_ref: {
+          artifact_id: digest("3"),
+          kind: "scientist.method_result.causal.inference.did",
+          media_type: "application/json",
+          manifest_profile_sha256: digest("4"),
+        },
+        observational_source_ref: {
+          artifact_id: digest("5"),
+          kind: "ir.observation_method_input",
+          media_type: "application/json",
+          manifest_profile_sha256: digest("6"),
+        },
+        status: "success",
+        point_estimate: 3,
+        method: "difference_in_differences",
+        inference_method: "asymptotic",
+        confidence_interval: [2, 4],
+        confidence_level: 0.95,
+        n_treated: 3,
+        n_control: 3,
+        pre_periods: 2,
+        post_periods: 4,
+      },
+    };
+
+    renderWithProviders(
+      <EpochSemanticsProvider value={unrelatedCurrentEpoch}>
+        <>
+          <ParentEpochStatusProbe />
+          <DecisionCardView
+            artifactKind="scientist.decision_packet"
+            payload={payload}
+          />
+        </>
+      </EpochSemanticsProvider>,
+    );
+
+    const printTarget = screen.getByTestId("decision-packet-print-target");
+    expect(screen.getByTestId("parent-epoch-status")).toHaveTextContent(
+      "current",
+    );
+    expect(printTarget).toHaveTextContent(
+      "Descriptive candidate view only. It does not establish causal identification or publication authority.",
+    );
+    expect(within(printTarget).getAllByTestId("time-semantics")).toHaveLength(
+      1,
+    );
+    expect(
+      within(printTarget).getByTestId("time-semantics-epoch-status"),
+    ).toHaveTextContent("not established");
+    expect(
+      within(printTarget).getByTestId("time-semantics-as-of"),
+    ).toHaveTextContent("Time not established");
+    expect(
+      within(printTarget).getByTestId("time-semantics-epoch"),
+    ).toHaveTextContent("Epoch not established");
+  });
+
+  it("keeps an explicit null estimate unestablished with exactly one time label", () => {
+    renderWithProviders(
+      <EpochSemanticsProvider value={unrelatedCurrentEpoch}>
+        <>
+          <ParentEpochStatusProbe />
+          <DecisionCardView
+            artifactKind="scientist.decision_packet"
+            payload={{
+              feedback: { issues: [], verdict: "review" },
+              run_id: "run-null-causal-estimate",
+              simulation_results: {},
+              causal: {
+                status: "input_invalid",
+                status_reason: "Required groups are unavailable.",
+                point_estimate: null,
+              },
+            }}
+          />
+        </>
+      </EpochSemanticsProvider>,
+    );
+
+    const printTarget = screen.getByTestId("decision-packet-print-target");
+    expect(screen.getByTestId("parent-epoch-status")).toHaveTextContent(
+      "current",
+    );
+    expect(
+      within(printTarget).getByText("Point estimate unavailable"),
+    ).toBeVisible();
+    expect(within(printTarget).getAllByTestId("time-semantics")).toHaveLength(
+      1,
+    );
+    expect(
+      within(printTarget).getAllByTestId("time-semantics-as-of"),
+    ).toHaveLength(1);
+    expect(
+      within(printTarget).getByTestId("time-semantics-epoch-status"),
+    ).toHaveTextContent("not established");
+    expect(
+      within(printTarget).getByTestId("time-semantics-as-of"),
+    ).toHaveTextContent("Time not established");
+    expect(
+      within(printTarget).getByTestId("time-semantics-epoch"),
+    ).toHaveTextContent("Epoch not established");
   });
 
   it("renders the producer identifiability member without inferring from warnings", () => {
@@ -1324,7 +1460,7 @@ describe("DecisionCardView", () => {
       expect(
         within(printTarget).getByTestId("time-semantics-validity"),
       ).toHaveTextContent("not established");
-      expect(printTarget).toHaveTextContent(formatDate(producerTimestamp));
+      expect(printTarget).toHaveTextContent(producerTimestamp);
 
       // Removing the enclosing run clock cannot change the selected artifact's
       // nonreceipt, and the producer timestamp remains a separate packet field.
@@ -1340,9 +1476,7 @@ describe("DecisionCardView", () => {
           "time-semantics-payload-as-of",
         ),
       ).toHaveTextContent("unknown");
-      expect(printTargetWithoutParent).toHaveTextContent(
-        formatDate(producerTimestamp),
-      );
+      expect(printTargetWithoutParent).toHaveTextContent(producerTimestamp);
       expect(
         screen.queryByTestId("parent-epoch-status"),
       ).not.toBeInTheDocument();

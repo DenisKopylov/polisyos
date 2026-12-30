@@ -1,5 +1,9 @@
 import type { RunPaperStatusProjection as Projection } from "@/features/runs/domain/runPaperStatusProjection";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import {
+  epochNonreceipt,
+  TimeSemanticsLabel,
+} from "@/shared/ui/temporal/TimeSemanticsLabel";
 
 function displayFact(value: Projection["facts"][number]): string {
   if (value.shape === "object") return "object fields: " + String(value.value);
@@ -32,6 +36,10 @@ export function RunPaperStatusProjectionView({
         <p className="text-muted text-sm">
           {t("pages.runs.report.paper.statusProjectionBoundary")}
         </p>
+        <TimeSemanticsLabel
+          className="mt-2"
+          epochSemantics={epochNonreceipt()}
+        />
       </header>
       <dl className="grid gap-2 font-mono text-xs sm:grid-cols-2">
         <div data-run-paper-status-identity="run_id">

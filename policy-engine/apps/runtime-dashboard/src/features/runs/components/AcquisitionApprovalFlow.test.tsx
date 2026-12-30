@@ -349,10 +349,15 @@ function flowTree(
   route: AcquisitionRouteProjection,
   epochSemantics?: EpochSemantics,
   canMutate = true,
+  routeCurrent = true,
 ) {
   const content = (
     <MemoryRouter initialEntries={["/runs/run-1/case?paper=kept"]}>
-      <AcquisitionApprovalFlow canMutate={canMutate} route={route} />
+      <AcquisitionApprovalFlow
+        canMutate={canMutate}
+        route={route}
+        routeCurrent={routeCurrent}
+      />
     </MemoryRouter>
   );
   return (
@@ -372,12 +377,13 @@ function renderFlow(
   route: AcquisitionRouteProjection = runRoute(),
   epochSemantics?: EpochSemantics,
   canMutate = true,
+  routeCurrent = true,
 ) {
   mocks.useAcquisitionRoute.mockReturnValue({
     data: routeCapture(route),
     refetch: mocks.refetchRoute,
   });
-  return render(flowTree(route, epochSemantics, canMutate));
+  return render(flowTree(route, epochSemantics, canMutate, routeCurrent));
 }
 
 describe("AcquisitionApprovalFlow", () => {
@@ -492,6 +498,42 @@ describe("AcquisitionApprovalFlow", () => {
     );
     expect(unknown.getByTestId("time-semantics-validity")).toHaveTextContent(
       "not established",
+    );
+  });
+
+  it("shows epoch nonreceipt beside an accepted receipt after its route disappears", async () => {
+    const route = runRoute();
+    const execution = acceptedExecution();
+    mocks.execute.mockResolvedValue(execution);
+    const currentEpoch = epoch("current");
+    const { rerender } = renderFlow(route, currentEpoch);
+    const user = userEvent.setup();
+
+    await user.click(
+      screen.getByRole("button", { name: "Request accountable review" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Approve through DS9" }),
+    );
+    await waitFor(() => expect(mocks.execute).toHaveBeenCalledTimes(1));
+    await screen.findByTestId("acquisition-execution-timeline");
+
+    rerender(flowTree(route, currentEpoch, true, false));
+
+    expect(
+      screen.getByTestId("acquisition-accepted-receipt"),
+    ).toHaveTextContent("accepted · requested");
+    const semantics = within(
+      screen.getByTestId("acquisition-approval-time-semantics"),
+    );
+    expect(
+      semantics.getByTestId("time-semantics-epoch-status"),
+    ).toHaveTextContent("not established");
+    expect(semantics.getByTestId("time-semantics-epoch")).toHaveTextContent(
+      "Epoch not established",
+    );
+    expect(semantics.getByTestId("time-semantics-as-of")).toHaveTextContent(
+      "Time not established",
     );
   });
 

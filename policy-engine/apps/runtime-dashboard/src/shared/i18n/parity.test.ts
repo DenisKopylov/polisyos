@@ -755,6 +755,15 @@ const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   ...RUN_AND_DOCUMENT_SCOPE_LOCALE_ADDITIONS_SET,
   "pages.login.sessionRecoveryBody",
   "pages.login.sessionRecoveryTitle",
+  // Explicit report-time labels and the split reported/local dispute counts.
+  "pages.evidence.sourceSearch.attemptObservedAt",
+  "pages.evidence.sourceSearch.reportObservedAt",
+  "pages.evidence.sourceSearch.sourceDate",
+  "pages.artifacts.bureaucratic.templateReviewCurrentness",
+  "pages.artifacts.viewers.reportedLegalStatus",
+  "phase32.disputes.reportedCount",
+  "phase32.disputes.openedAt",
+  "phase32.disputes.reportedAt",
   // Read-only human-decision position inventory and explicit non-consent states.
   "pages.runs.report.humanDecision.positions.currentAdvice",
   "pages.runs.report.humanDecision.positions.currentObjections",
@@ -1861,9 +1870,9 @@ const RECONCILED_ACTIVE_LOCALE_KEYS = new Set([
 const V32_ACTIVE_LOCALE_LEAF_COUNT = 292;
 const V32_ACTIVE_LOCALE_KEY_SET_SHA256 =
   "2f5469466de374330622247f30f254820167c42881bb51a81ede1a1255aac056";
-const V32_RU_LOCALE_LEAF_COUNT = 39;
+const V32_RU_LOCALE_LEAF_COUNT = 44;
 const V32_RU_LEAF_VALUE_SHA256 =
-  "33f4d9d27f67d080591391f581dada0d4562e95c466d0163f2fc516b5317bf5a";
+  "2ddf42dd531277322633bef5a0d860ecbbb306f55ffafe0834583b96bb5f9005";
 
 function isV32ActiveLocalePath(path: string): boolean {
   return V32_ACTIVE_LOCALE_ROOTS.some(
@@ -1891,9 +1900,9 @@ const MODEL_INPUT_CONTINUATION_MESSAGE_PATHS = [
 ];
 // Keep the base interpolation census pinned separately; each admitted extension
 // is enumerated below so the historical digest remains stable and reviewable.
-const BASE_VARIABLE_USE_COUNT = 529;
+const BASE_VARIABLE_USE_COUNT = 528;
 const BASE_VARIABLE_USE_KEY_SET_SHA256 =
-  "6320984ee393f9737c8608adbfa936eea706543a7bb46b5c64d81481d1006858";
+  "35954c6a308071c887f8e2080b6061741ee11aa28b677f69bbb9c971272e9cd1";
 
 const MODEL_INPUT_USE_VARIABLE_NAMES = new Set([
   "actionJobId",
@@ -2135,6 +2144,9 @@ const NON_COUNT_MESSAGE_COUNT =
     "features.dashboard.widgets.moveLater",
     "features.dashboard.widgets.movedEarlier",
     "features.dashboard.widgets.movedLater",
+    "phase32.disputes.reportedCount",
+    "phase32.disputes.openedAt",
+    "phase32.disputes.reportedAt",
   ]).size +
   new Set([
     "pages.cycleBoard.acquisition.backlog.scoreCoverage",
@@ -2177,6 +2189,9 @@ const ADDITIVE_VARIABLE_USE_IDENTITIES = new Set([
   "pages.cycleBoard.acquisition.backlog.scoreCoverage#{total}",
   "pages.cycleBoard.acquisition.backlog.scoreCoverage#{unavailable}",
   "pages.cycleBoard.acquisition.backlog.tiedScoreGroups#{tiedGroupCount}",
+  "phase32.disputes.reportedCount#{value}",
+  "phase32.disputes.openedAt#{date}",
+  "phase32.disputes.reportedAt#{date}",
   "pages.artifacts.distributionalHistogram.chartLabel#{role}",
   "pages.artifacts.distributionalHistogram.chartLabel#{unit}",
   "pages.artifacts.distributionalHistogram.nominalYear#{year}",
@@ -2306,6 +2321,7 @@ panels.workflow.depthValue#{depth}
 phase32.choreography.laneMeta#{duration}
 phase32.disputes.meta#{target}
 phase32.disputes.openCount#{value}
+phase32.disputes.reportedCount#{value}
 phase32.freshness.governingLag#{lag}
 phase32.freshness.volume#{value}
 phase32.telemetry.flagCount#{value}
@@ -3033,9 +3049,9 @@ const RU_HTML_ADDITION_VALUES =
 const LEGACY_CONTINUITY_RU_KEY_COUNT = 2485;
 const LEGACY_CONTINUITY_RU_KEY_SET_SHA256 =
   "246672ca2e2a483b99142b0b00b6918ff66519b16a5963a0cdc52c9b55a88de0";
-// NL help and login recovery copy were corrected; all other legacy values are unchanged.
+// Russian run, report, and dispute wording is pinned with the legacy value cohort.
 const LEGACY_CONTINUITY_RU_LEAF_VALUE_SHA256 =
-  "05f919ca0d267d877ae998a5b92df621b33a73826255e8b42c75b0378a1985ef";
+  "1aac6726447b034f7378ec775351a828e5326b09c8b7f5e46b7881a044e097c9";
 const RU_E02_EXTENSION_ROOTS = [
   "common.admissionRecovery",
   "pages.composer.dataSource.profileSha256",
@@ -3047,6 +3063,8 @@ const RU_E02_EXTENSION_ROOTS = [
   "pages.composer.candidateExperiment",
   "pages.composer.runBudgetScope",
   "pages.runs.genericCycleSimulation",
+  "pages.runs.report.paper.fields.startedAt",
+  "pages.runs.report.paper.fields.finishedAt",
   "pages.runs.predictiveCalibration",
   "pages.runs.candidateSimulation.candidateHistoryBasis",
   "pages.runs.candidateSimulation.candidateHistoryFrontier",
@@ -3110,6 +3128,8 @@ const RU_E02_EXTENSION_ROOTS = [
   "pages.artifacts.readingView.populationSharesBasis",
   "pages.artifacts.readingView.populationSharesBasisUnknown",
   "pages.artifacts.schemaFields.canonReadStatus",
+  "pages.artifacts.bureaucratic.templateReviewCurrentness",
+  "pages.artifacts.viewers.reportedLegalStatus",
   "pages.artifacts.hteOutcome",
   "pages.artifacts.simulation.distributionalPanel.populationShareBasis",
   "pages.artifacts.simulation.distributionalPanel.populationShareBasisUnknown",
@@ -3157,12 +3177,15 @@ const RU_E02_EXTENSION_ROOTS = [
   "pages.runs.candidateSimulation.modelInputContinuationScope",
   "pages.runs.candidateSimulation.modelInputContinuationSimulation",
   "pages.runs.candidateSimulation.modelInputContinuationTitle",
+  "phase32.disputes.reportedCount",
+  "phase32.disputes.openedAt",
+  "phase32.disputes.reportedAt",
 ] as const;
-const RU_E02_EXTENSION_KEY_COUNT = 477;
+const RU_E02_EXTENSION_KEY_COUNT = 484;
 const RU_E02_EXTENSION_KEY_SET_SHA256 =
-  "4e86d7fdfcdda4e5695820e2d85a77c299fe4f50f6250cd7e13ac5a204279f26";
+  "138fa009bbef773e4fd420a4360b4e636129dcc905efcbbbfa9c261b5da33fd6";
 const RU_E02_EXTENSION_VALUE_SHA256 =
-  "7838d0ca606cf8d1a449d77f1a381d0051452bdc34b29faabd4e1d14d6b6353a";
+  "ab9c44b401ce97009c19ffffe19e9effeaeef443de3b190ec5f5c6092dd9c742";
 
 function isBaselineRuE02ExtensionPath(path: string): boolean {
   return (
@@ -4856,6 +4879,7 @@ describe("locale catalogs", () => {
       "pages.artifacts.simulation.distributionalPanel.populationShareBasis#{denominator}",
       "features.dashboard.widgets.movedEarlier#{position}",
       "features.dashboard.widgets.movedLater#{position}",
+      "phase32.disputes.reportedCount#{value}",
     ]);
     const baseNumericInvariantUseKeys = [
       ...NUMERIC_INVARIANT_USE_DECLARATIONS.keys(),
@@ -5123,6 +5147,7 @@ describe("locale catalogs", () => {
     expect(NUMERIC_INVARIANT_USE_DECLARATIONS.size).toBe(
       198 +
         5 + // Bounded dashboard paging uses and the existing range projection.
+        1 + // Reported issue count is shown beside a fixed label.
         1 + // Graph edge tally.
         MONOGRAPH_NUMERIC_VARIABLE_USE_IDENTITIES.length +
         SOURCE_CLAIMS_NUMERIC_VARIABLE_USE_IDENTITIES.length +
@@ -5131,6 +5156,7 @@ describe("locale catalogs", () => {
     expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(
       246 +
         5 + // Bounded dashboard paging uses and the existing range projection.
+        1 + // Reported issue count is shown beside a fixed label.
         1 + // Graph edge tally.
         MONOGRAPH_NUMERIC_VARIABLE_USE_IDENTITIES.length +
         SOURCE_CLAIMS_NUMERIC_VARIABLE_USE_IDENTITIES.length +
@@ -5195,6 +5221,7 @@ describe("locale catalogs", () => {
       pluralized: 12,
       invariant:
         236 +
+        1 + // Reported issue count uses a fixed label.
         PAGED_AND_RANGE_VARIABLE_USE_IDENTITIES.length +
         1 + // Graph edge tally.
         MONOGRAPH_NUMERIC_VARIABLE_USE_IDENTITIES.length +

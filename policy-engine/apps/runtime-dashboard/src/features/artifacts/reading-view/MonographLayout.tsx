@@ -1,3 +1,4 @@
+import { readExplicitInstant } from "@/shared/lib/domain/temporal";
 import { useMemo, useRef } from "react";
 
 import {
@@ -19,14 +20,13 @@ import {
   asString,
   toDisplayLabel,
 } from "@/shared/lib/parsing";
-import {
-  formatDate,
-  formatNumber,
-  formatPercent,
-  cn,
-} from "@/shared/lib/utils";
+import { formatNumber, formatPercent, cn } from "@/shared/lib/utils";
 import { JanusGlyph } from "@/shared/brand/JanusGlyph";
 import { ProvenanceStrip } from "@/shared/ui";
+import {
+  epochNonreceipt,
+  TimeSemanticsLabel,
+} from "@/shared/ui/temporal/TimeSemanticsLabel";
 import HTEOutcomeView, {
   InvalidHTEOutcomeView,
 } from "../components/HTEOutcomeView";
@@ -1308,7 +1308,15 @@ export function buildDecisionPacketDocument(
     sections: orderedSections,
     subtitle: [
       `Run ${packet.runId}`,
-      packet.generatedAt ? formatDate(packet.generatedAt) : null,
+      packet.generatedAt
+        ? (i18n?.t("pages.artifacts.decisionCard.generatedAt", {
+            date:
+              readExplicitInstant(packet.generatedAt) ??
+              i18n?.t("common.unknown") ??
+              "Unknown",
+          }) ??
+          `Generated: ${readExplicitInstant(packet.generatedAt) ?? i18n?.t("common.unknown") ?? "Unknown"}`)
+        : null,
       `${packet.confidence ?? "Unknown"} confidence`,
     ]
       .filter(Boolean)
@@ -1466,6 +1474,10 @@ export function MonographLayout({ document, className }: MonographLayoutProps) {
                 {document.subtitle}
               </p>
             ) : null}
+            <TimeSemanticsLabel
+              className="mt-3"
+              epochSemantics={epochNonreceipt()}
+            />
           </div>
           <div className="monograph-progress" aria-hidden="true">
             <span style={{ transform: `scaleX(${progress})` }} />

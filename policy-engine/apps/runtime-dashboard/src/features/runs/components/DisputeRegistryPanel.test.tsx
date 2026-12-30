@@ -10,7 +10,15 @@ vi.mock("@/app/authz/AuthzProvider", () => ({
 }));
 
 vi.mock("@/shared/i18n/LocaleProvider", () => ({
-  useI18n: () => ({ t: (key: string) => key }),
+  useI18n: () => ({
+    locale: "en",
+    t: (key: string, values?: Record<string, unknown>) =>
+      values?.date
+        ? `${key} ${String(values.date)}`
+        : values?.value !== undefined
+          ? `${key} ${String(values.value)}`
+          : key,
+  }),
 }));
 
 vi.mock("@/shared/lib/utils", () => ({
@@ -54,6 +62,62 @@ describe("DisputeRegistryPanel persistence", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("keeps reported issues separate from local notes and their dates", async () => {
+    render(
+      <DisputeRegistryPanel
+        issues={[
+          {
+            code: "missing-time",
+            durationMs: null,
+            message: "No report time",
+            passId: null,
+            path: "decision",
+            raw: {},
+            severity: "warning",
+          },
+          {
+            code: "epoch-time",
+            durationMs: null,
+            message: "Epoch report time",
+            passId: null,
+            path: "decision",
+            raw: { timestamp: "1970-01-01T00:00:00Z" },
+            severity: "warning",
+          },
+        ]}
+        runId="run-a"
+      />,
+    );
+
+    expect(screen.getByTestId("dispute-registry-panel")).toHaveTextContent(
+      "phase32.disputes.reportedAt common.unknown",
+    );
+    expect(screen.getByTestId("dispute-registry-panel")).toHaveTextContent(
+      "phase32.disputes.reportedAt 1970-01-01T00:00:00Z",
+    );
+    expect(screen.getByTestId("dispute-registry-panel")).not.toHaveTextContent(
+      "phase32.disputes.openedAt",
+    );
+    const reportedTimes = screen.getAllByRole("time");
+    expect(reportedTimes).toHaveLength(1);
+    expect(reportedTimes[0]).toHaveAttribute("data-time-role", "reported_at");
+    expect(reportedTimes[0]).toHaveAttribute(
+      "datetime",
+      "1970-01-01T00:00:00Z",
+    );
+    expect(
+      screen.getByText("phase32.disputes.reportedAt common.unknown"),
+    ).toHaveAttribute("data-time-status", "not-established");
+    expect(screen.getByText("phase32.disputes.reportedCount 2")).toBeVisible();
+    expect(screen.getByText("phase32.disputes.openCount 0")).toBeVisible();
+    await addDispute("A private review note");
+    expect(screen.getByText("phase32.disputes.reportedCount 2")).toBeVisible();
+    expect(screen.getByText("phase32.disputes.openCount 1")).toBeVisible();
+    expect(
+      screen.getByText("phase32.disputes.reportedAt common.unknown"),
+    ).toHaveAttribute("data-time-status", "not-established");
   });
 
   it("persists a reviewer objection only under the ready identity scope", async () => {

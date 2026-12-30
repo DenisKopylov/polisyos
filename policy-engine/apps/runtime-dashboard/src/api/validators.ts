@@ -23,6 +23,7 @@ import {
   decisionGradeSchema,
   simulationGradeRequiresCalibration,
 } from "@/shared/lib/domain/decisionGrade";
+import { compareExplicitInstants } from "@/shared/lib/domain/temporal";
 import { parseRunExecutionHteProjection } from "@/shared/lib/domain/runExecutionHte";
 import {
   isGeneratedProjectionAuthority,
@@ -8199,11 +8200,24 @@ export const capabilityManifestSchema = z.object({
 const capabilityTimeSchema = z
   .object({
     freshness: z.enum(["current", "stale", "unknown"]),
-    observed_at: z.string(),
-    valid_from: z.string(),
-    valid_until: z.string().nullable(),
+    observed_at: z.iso.datetime({ offset: true }),
+    valid_from: z.iso.datetime({ offset: true }),
+    valid_until: z.iso.datetime({ offset: true }).nullable(),
   })
-  .strict();
+  .strict()
+  .superRefine((time, context) => {
+    const comparison =
+      time.valid_until === null
+        ? null
+        : compareExplicitInstants(time.valid_until, time.valid_from);
+    if (time.valid_until !== null && (comparison === null || comparison <= 0)) {
+      context.addIssue({
+        code: "custom",
+        path: ["valid_until"],
+        message: "valid_until must be after valid_from",
+      });
+    }
+  });
 
 const capabilityDiscoveryPostureSchema = z
   .object({

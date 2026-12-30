@@ -364,6 +364,11 @@ describe("DataIntelligencePanel", () => {
           promotionId: "promotion-3",
           createdAt: "2026-03-10T11:00:00",
         },
+        {
+          ...baseCandidate,
+          promotionId: "promotion-4",
+          createdAt: "2026-03-10T12:00:00.1234+02:00",
+        },
       ];
       const runContext: RunEvidenceContext = {
         runId: "run-queue",
@@ -418,6 +423,19 @@ describe("DataIntelligencePanel", () => {
         />,
       );
 
+      expect(screen.getByTestId("promotion-row-promotion-1")).toHaveTextContent(
+        '"createdAt":"2026-03-10T10:00:00.123456Z"',
+      );
+      expect(screen.getByTestId("promotion-row-promotion-2")).toHaveTextContent(
+        '"createdAt":"2026-03-10T10:30:00.000Z"',
+      );
+      expect(screen.getByTestId("promotion-row-promotion-3")).toHaveTextContent(
+        '"createdAt":"common.unknown"',
+      );
+      expect(screen.getByTestId("promotion-row-promotion-4")).toHaveTextContent(
+        '"createdAt":"2026-03-10T10:00:00.1234Z"',
+      );
+
       await user.click(
         screen.getByRole("button", { name: "common.exportCsv" }),
       );
@@ -435,6 +453,7 @@ describe("DataIntelligencePanel", () => {
         `inflation,world-bank,inflation,pending,0.82,promotion-1,2026-03-10T10:00:00.123456Z,${queueScope},${queueRunId ?? ""}`,
         `inflation,world-bank,inflation,pending,0.82,promotion-2,2026-03-10T10:30:00.000Z,${queueScope},${queueRunId ?? ""}`,
         `inflation,world-bank,inflation,pending,0.82,promotion-3,,${queueScope},${queueRunId ?? ""}`,
+        `inflation,world-bank,inflation,pending,0.82,promotion-4,2026-03-10T10:00:00.1234Z,${queueScope},${queueRunId ?? ""}`,
       ]);
       const json = await readExport(createObjectURL.mock.calls[1][0] as Blob);
       expect(JSON.parse(json)).toMatchObject({

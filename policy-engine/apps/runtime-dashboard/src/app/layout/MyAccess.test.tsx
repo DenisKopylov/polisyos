@@ -24,6 +24,7 @@ function appointment(
   status: "verified" | "review_required" | "revoked" = "verified",
   reason = "appointment_verified",
 ) {
+  const now = Date.now();
   return {
     appointment_id: appointmentId,
     revision: 4,
@@ -34,9 +35,9 @@ function appointment(
     document_sha256: "a".repeat(64),
     selected_fragment: "private source text",
     source_id: null,
-    effective_at: "2026-01-01T00:00:00Z",
-    expires_at: "2026-12-31T23:59:59Z",
-    recorded_at: "2026-01-01T00:00:00Z",
+    effective_at: new Date(now - 60_000).toISOString(),
+    expires_at: new Date(now + 24 * 60 * 60_000).toISOString(),
+    recorded_at: new Date(now - 60_000).toISOString(),
     reason,
     verifier: null,
     status,
@@ -63,6 +64,9 @@ function authzFor(
 ) {
   return {
     decision: { kind: "verified" },
+    can: (requestedPermission: string) => requestedPermission === permission,
+    currentTime: Date.now(),
+    permissions: new Set([permission]),
     roles: new Set<string>(),
     sessionGeneration: 9,
     status: "ready",
@@ -128,6 +132,10 @@ function openDisclosure() {
 }
 
 describe("MyAccess", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   beforeEach(() => {
     useMaybeAuthzMock.mockReset();
   });
@@ -243,6 +251,24 @@ describe("MyAccess", () => {
     },
   );
 
+  it("does not project a raw grant that the effective permission set excludes", () => {
+    const identity = authzFor(
+      "alice",
+      "organization.sources.read",
+      "bob",
+      "organization.documents.publish",
+    );
+    useMaybeAuthzMock.mockReturnValue({
+      ...identity,
+      permissions: new Set<string>(),
+      can: () => false,
+    });
+    render(<MyAccess />);
+    expect(
+      within(openDisclosure()).getByTestId("my-access-action-status"),
+    ).toHaveTextContent("shell.header.myAccess.actionStatus.not_established");
+  });
+
   it("keeps an allowed row neutral without the current permission", () => {
     const identity = authzFor(
       "alice",
@@ -351,5 +377,58 @@ describe("MyAccess", () => {
         "shell.header.myAccess.actionStatus.review_required",
       ),
     ).toBeVisible();
+  });
+
+  it("withholds a locally expired action while preserving server status and date roles", () => {
+    vi.useFakeTimers();
+    const now = new Date("2026-06-01T12:00:00.000Z");
+    vi.setSystemTime(now);
+    const identity = authzFor(
+      "alice",
+      "organization.sources.read",
+      "bob",
+      "organization.documents.publish",
+    );
+    const ownAppointment =
+      identity.user.organization_authority.appointments[0]!;
+    ownAppointment.effective_at = new Date(
+      now.getTime() - 10_000,
+    ).toISOString();
+    ownAppointment.expires_at = now.toISOString();
+    useMaybeAuthzMock.mockReturnValue({
+      ...identity,
+      currentTime: now.getTime(),
+    });
+
+    render(<MyAccess />);
+    const dialog = openDisclosure();
+    const disclosure = within(dialog);
+    expect(
+      disclosure.getByText("shell.header.myAccess.appointmentStatus.verified"),
+    ).toBeVisible();
+    expect(
+      disclosure.getByText(
+        "shell.header.myAccess.actionStatus.not_established",
+      ),
+    ).toBeVisible();
+    expect(
+      disclosure.queryByText("shell.header.myAccess.actionStatus.available"),
+    ).not.toBeInTheDocument();
+    expect(
+      disclosure.getByText("shell.header.myAccess.validFrom"),
+    ).toBeVisible();
+    expect(
+      disclosure.getByText("shell.header.myAccess.validUntil"),
+    ).toBeVisible();
+    expect(
+      disclosure.getByText("shell.header.myAccess.recordedAt"),
+    ).toBeVisible();
+    const dates = disclosure.getAllByText(
+      (_, element) => element?.tagName === "TIME",
+    );
+    expect(dates).toHaveLength(3);
+    expect(dates[0]).toHaveAttribute("datetime", ownAppointment.effective_at);
+    expect(dates[1]).toHaveAttribute("datetime", now.toISOString());
+    expect(dates[2]).toHaveAttribute("datetime", ownAppointment.recorded_at);
   });
 });

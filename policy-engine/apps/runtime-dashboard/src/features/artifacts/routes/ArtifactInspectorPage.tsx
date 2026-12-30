@@ -47,7 +47,8 @@ import {
   evidenceArtifactRefKey,
   sameResolvedArtifactView,
 } from "@/shared/lib/domain/evidence";
-import { formatBytes, formatDate } from "@/shared/lib/utils";
+import { readExplicitInstant } from "@/shared/lib/domain/temporal";
+import { formatBytes } from "@/shared/lib/utils";
 import {
   epochNonreceipt,
   TimeSemanticsLabel,
@@ -391,7 +392,7 @@ function StandardArtifactInspector() {
 
   const manifestSummary = useMemo(
     () => ({
-      created: formatDate(manifest?.created_at),
+      created: readExplicitInstant(manifest?.created_at) ?? t("common.unknown"),
       producer: manifest?.producer_component ?? "-",
       size: manifest ? formatBytes(manifest.byte_size) : "-",
       schema:
@@ -399,7 +400,7 @@ function StandardArtifactInspector() {
           ? `${manifest.schema_name}@${manifest.schema_version}`
           : "-",
     }),
-    [manifest],
+    [manifest, t],
   );
 
   function updateSearch(
@@ -1037,6 +1038,9 @@ function StandardArtifactInspector() {
                 ) : null}
                 {renderArtifactViewer({
                   kind: content.kind,
+                  ...(manifest && contentHasDecisionQuantity
+                    ? { quantityTimePlacement: "manifest" as const }
+                    : {}),
                   preview: resolvedPreview,
                   view: activeView,
                   onViewChange: selectView,

@@ -71,6 +71,40 @@ describe("ProvenanceDeepDiveDialog", () => {
     );
   });
 
+  it.each([
+    ["2026-04-15T12:00:00.123456+05:30", "2026-04-15T12:00:00.123456+05:30"],
+    ["2026-04-15T12:00:00", "Unknown"],
+    ["2026-02-30T12:00:00Z", "Unknown"],
+    [undefined, "Unknown"],
+  ] as const)(
+    "keeps the reported node time separate from validity for %s",
+    (timestamp, display) => {
+      renderWithProviders(
+        <ProvenanceDeepDiveDialog
+          open
+          onOpenChange={() => undefined}
+          quantity={quantity}
+          lineage={{
+            ...lineage,
+            nodes: [
+              {
+                id: "measurement",
+                kind: "report",
+                label: "Model estimate",
+                timestamp,
+              },
+            ],
+          }}
+          temporalScope={{ valid_at: "2026-04-16T00:00:00Z" }}
+        />,
+      );
+      expect(screen.getByText("Reported node time")).toBeVisible();
+      const row = screen.getByRole("group", { name: "Model estimate" });
+      expect(row).toHaveTextContent(display);
+      expect(row).not.toHaveTextContent("2026-04-16");
+    },
+  );
+
   it("withholds a cached raw source link when its required profile is withdrawn", () => {
     const source = {
       id: `sha256:${"a".repeat(64)}`,

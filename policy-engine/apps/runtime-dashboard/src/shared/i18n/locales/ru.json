@@ -179,7 +179,7 @@
     "routes": {
       "commandCenterEyebrow": "Runtime control plane",
       "commandCenterTitle": "Interventions across data, evidence, and governance",
-      "runAnalysisEyebrow": "Run analysis",
+      "runAnalysisEyebrow": "Анализ запуска",
       "runAnalysisTitle": "Decision workspace turns artifacts into one operating view",
       "evidenceEyebrow": "Data + provenance",
       "evidenceTitle": "Evidence fabric replaces fragmented source and artifact pages",
@@ -1052,6 +1052,8 @@
             "authorityState": "Состояние полномочий",
             "missingAuthority": "Отсутствующие полномочия",
             "run": "Запуск",
+            "startedAt": "Начало",
+            "finishedAt": "Завершение",
             "binding": "Привязка запуска",
             "designRecordRef": "Артефакт DesignRecord",
             "searchLedgerRef": "Артефакт журнала поиска"
@@ -1332,6 +1334,13 @@
     },
     "evidence": {
       "title": "Evidence Fabric",
+      "sourceSearch": {
+        "attemptObservedAt": "Время наблюдения за попыткой",
+        "reportObservedAt": "Время наблюдения за отчётом",
+        "sourceDate": "Дата источника",
+        "dateStart": "Начало периода",
+        "dateEnd": "Конец периода"
+      },
       "heroTitle": "Resolve, bind, promote",
       "contextTitle": "Evidence context for run {runId}",
       "subtitle": "Resolve, discover, preview, and promote evidence with or without a bound run context.",
@@ -1598,6 +1607,7 @@
         },
         "blockOrigin": "Происхождение",
         "templateReviewStatusLabel": "Юридическая проверка шаблона",
+        "templateReviewCurrentness": "Актуальность проверки",
         "templateReviewStatus": {
           "approved": "Согласовано",
           "pending_external_review": "Ожидает внешней проверки",
@@ -1609,6 +1619,7 @@
         "supplementaryMaterials": "Приложения"
       },
       "viewers": {
+        "reportedLegalStatus": "Статус по правовому отчёту",
         "readyToRun": "Ready to run",
         "diagnostics": "Diagnostics",
         "notes": "Notes",
@@ -2122,7 +2133,7 @@
       "decisionReason": "Decision reason (optional)",
       "decisionReasonPlaceholder": "Reason for approve/reject",
       "noPromotionCandidates": "No promotion candidates yet.",
-      "promotionCandidateMeta": "status={status} confidence={confidence} created={createdAt}",
+      "promotionCandidateMeta": "Статус {status} · Уверенность {confidence} · Создано (UTC) {createdAt}",
       "approve": "Approve",
       "reject": "Reject",
       "confirmApproveTitle": "Approve promotion candidate?",
@@ -2422,7 +2433,7 @@
           "description": "Full lineage, raw sources, exports, and timestamps for {metric}.",
           "node": "Node",
           "kind": "Kind",
-          "timestamp": "Timestamp",
+          "timestamp": "Указанное время узла",
           "verification": "Verification",
           "freshness": "Freshness",
           "hash": "Hash",
@@ -3312,7 +3323,8 @@
       "eyebrow": "C1 · Accountability",
       "title": "Dispute registry",
       "body": "Открытые objections — first-class review records, связанные с run и governance issues.",
-      "openCount": "{value} open",
+      "openCount": "Открытые заметки на устройстве — {value}",
+      "reportedCount": "Замечания из отчёта — {value}",
       "titleLabel": "Objection",
       "placeholder": "Describe the objection",
       "basis": "Basis",
@@ -3320,7 +3332,9 @@
       "basisData": "Data",
       "basisLegal": "Legal",
       "add": "Add objection",
-      "meta": "{target} · {basis} · {actor} · {date}",
+      "meta": "{target} · {basis} · {actor}",
+      "openedAt": "Открыто {date}",
+      "reportedAt": "Сообщено {date}",
       "actorGovernance": "governance",
       "actorReviewer": "reviewer",
       "empty": "No objections are currently registered."

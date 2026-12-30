@@ -6,6 +6,10 @@ import {
 } from "@/api/hooks/useHumanDecisionPositions";
 import type { components } from "@/api/types";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import {
+  epochNonreceipt,
+  TimeSemanticsLabel,
+} from "@/shared/ui/temporal/TimeSemanticsLabel";
 
 type PositionReadback =
   components["schemas"]["HumanDecisionPositionSetReadback"];
@@ -165,6 +169,7 @@ export function HumanDecisionPositionsPanel({
             {t("pages.runs.report.humanDecision.positions.denominatorNote")}
           </p>
           <p>{t("pages.runs.report.humanDecision.positions.noAuthority")}</p>
+          <TimeSemanticsLabel epochSemantics={epochNonreceipt()} />
         </div>
       )}
     </Card>

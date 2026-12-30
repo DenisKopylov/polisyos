@@ -891,7 +891,9 @@ describe("ModelInputUseN5ResultHistory", () => {
     );
 
     renderInRunOverview(
-      <ModelInputInitialObservationHistory runId="control-run-owner-id" />,
+      <EpochSemanticsProvider value={unrelatedCurrentEpoch}>
+        <ModelInputInitialObservationHistory runId="control-run-owner-id" />
+      </EpochSemanticsProvider>,
     );
     expect(
       await screen.findByTestId("model-input-observations-empty"),
@@ -906,6 +908,17 @@ describe("ModelInputUseN5ResultHistory", () => {
     expect(row).toHaveTextContent(/observed admission: false/i);
     expect(row).toHaveTextContent(/publication authority: false/i);
     expect(row).toHaveTextContent("independent replay remains unresolved");
+    const timeSemantics = screen.getByTestId("time-semantics");
+    expect(timeSemantics).toHaveAttribute(
+      "data-epoch-status",
+      "not_established",
+    );
+    expect(
+      within(timeSemantics).getByTestId("time-semantics-as-of"),
+    ).toHaveAttribute("data-raw-value", "epoch_projection_not_established");
+    expect(
+      within(timeSemantics).getByTestId("time-semantics-payload-as-of"),
+    ).toHaveAttribute("data-raw-value", "");
     expect(row).not.toHaveTextContent(
       "private-frontier-locator-must-not-render",
     );

@@ -1,12 +1,55 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   compareTemporalScopes,
   fromApiTemporalScope,
   normalizeTemporalScope,
+  readExplicitInstant,
+  scheduleClockBoundary,
   temporalScopeKey,
   toApiTemporalParams,
 } from "./temporal";
+
+describe("recorded instants", () => {
+  it.each([
+    null,
+    undefined,
+    "",
+    "2026-02-30T10:00:00Z",
+    "2026-02-01",
+    "2026-02-01T10:00:00",
+  ])("leaves missing, invalid or unzoned %s unknown", (value) =>
+    expect(readExplicitInstant(value)).toBeNull(),
+  );
+
+  it.each([
+    "1970-01-01T00:00:00Z",
+    "2026-11-01T01:30:01.234567-04:00",
+    "2026-11-01T01:30:01.234567-05:00",
+  ])("preserves the exact owner timestamp %s", (value) =>
+    expect(readExplicitInstant(value)).toBe(value),
+  );
+});
+
+it("does not expire a long-lived grant on timer overflow or after replacement", () => {
+  vi.useFakeTimers();
+  try {
+    const delay = 2_147_483_647;
+    const original = vi.fn();
+    const retained = vi.fn();
+    const boundary = Date.now() + delay + 3;
+    const cancel = scheduleClockBoundary(boundary, original);
+    scheduleClockBoundary(boundary, retained);
+    vi.advanceTimersByTime(delay);
+    expect(retained).not.toHaveBeenCalled();
+    cancel();
+    vi.advanceTimersByTime(3);
+    expect(retained).toHaveBeenCalledTimes(1);
+    expect(original).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 describe("temporal-scope", () => {
   it("normalizes timestamps to UTC", () => {

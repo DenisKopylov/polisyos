@@ -39,7 +39,10 @@ import {
 } from "@/features/runs/domain/humanDecisionPresentation";
 import { presentRunAcquisitionRoute } from "@/features/runs/domain/acquisitionRoutePresentation";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
-import { TimeSemanticsLabel } from "@/shared/ui/temporal/TimeSemanticsLabel";
+import {
+  epochNonreceipt,
+  TimeSemanticsLabel,
+} from "@/shared/ui/temporal/TimeSemanticsLabel";
 import { exportCapturedResponseBytes } from "@/shared/ui/dataExport";
 import { Button, Card } from "@polisyos/atlas-ui";
 
@@ -778,14 +781,22 @@ function AcquisitionApprovalFlowContent({
           </div>
         ) : null}
         {execution ? (
-          <dl className="space-y-1" data-testid="acquisition-accepted-receipt">
-            <dt>{t("common.admissionRecovery.job")}</dt>
-            <dd className="font-mono break-all">{execution.job_id}</dd>
-            <dt>{t("common.admissionRecovery.status")}</dt>
-            <dd className="font-mono">
-              {execution.status} · {execution.receipt_phase}
-            </dd>
-          </dl>
+          <>
+            <div data-testid="acquisition-approval-time-semantics">
+              <TimeSemanticsLabel epochSemantics={epochNonreceipt()} />
+            </div>
+            <dl
+              className="space-y-1"
+              data-testid="acquisition-accepted-receipt"
+            >
+              <dt>{t("common.admissionRecovery.job")}</dt>
+              <dd className="font-mono break-all">{execution.job_id}</dd>
+              <dt>{t("common.admissionRecovery.status")}</dt>
+              <dd className="font-mono">
+                {execution.status} · {execution.receipt_phase}
+              </dd>
+            </dl>
+          </>
         ) : null}
       </Card>
     );

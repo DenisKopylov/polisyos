@@ -23,6 +23,7 @@ import {
   type AtlasRunDeckCopy,
   type AtlasRunDeckSlideId,
   type RunDeckSourceBasis,
+  type RunDeckTimeSemantics,
 } from "@/features/runs/components/AtlasRunDeck";
 import {
   buildAuditTrail,
@@ -48,10 +49,7 @@ import {
 } from "@polisyos/atlas-ui";
 import { ApiErrorAlert, copyShareLink, exportJson } from "@/shared/ui";
 import { Quantity, untracedDecisionQuantity } from "@/shared/ui/quantity";
-import {
-  epochNonreceipt,
-  TimeSemanticsLabel,
-} from "@/shared/ui/temporal/TimeSemanticsLabel";
+import { epochNonreceipt } from "@/shared/ui/temporal/TimeSemanticsLabel";
 
 type RunDeckBasisIssue =
   | "run_paper_packet_not_received"
@@ -521,18 +519,20 @@ function RunDeckContent({ runId }: { runId: string }) {
         {sourceBasis.projection === null ? (
           <RunDeckBasisUnavailable basis={sourceBasis} />
         ) : null}
-        <TimeSemanticsLabel
-          epochSemantics={epochSemantics}
-          payloadAsOf={epochProjection?.owner_as_of}
-          txAt={epochProjection?.temporal_scope.tx_at}
-          validAt={epochProjection?.temporal_scope.valid_at}
-        />
         <AtlasRunDeck
           copy={deckCopy}
           deck={deck}
           onExportSlide={exportSlide}
           rootId="run-deck-content"
           sourceBasis={sourceBasis}
+          timeSemantics={
+            {
+              epochSemantics,
+              payloadAsOf: epochProjection?.owner_as_of,
+              txAt: epochProjection?.temporal_scope.tx_at,
+              validAt: epochProjection?.temporal_scope.valid_at,
+            } satisfies RunDeckTimeSemantics
+          }
         />
       </div>
 

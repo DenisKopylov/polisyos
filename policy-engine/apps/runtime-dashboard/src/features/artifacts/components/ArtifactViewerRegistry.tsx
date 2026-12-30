@@ -21,6 +21,10 @@ import {
 } from "@/shared/lib/parsing";
 import { formatNumber } from "@/shared/lib/utils";
 import { LocalizedJsonPreview as JsonPreview } from "@/shared/ui/LocalizedJsonPreview";
+import {
+  epochNonreceipt,
+  TimeSemanticsLabel,
+} from "@/shared/ui/temporal/TimeSemanticsLabel";
 import { Quantity, untracedDecisionQuantity } from "@/shared/ui/quantity";
 
 import { Badge } from "@polisyos/atlas-ui";
@@ -34,8 +38,20 @@ const SimulationResultsViewer = lazy(
 );
 const TrinityCard = lazy(() => import("./trinity/TrinityCard"));
 const MANIFEST_PROFILE_PATTERN = /^sha256:[0-9a-f]{64}$/;
+const SHELL_EPOCH_EXCLUSIONS = new Set([
+  "ir.discrete_distribution_summary",
+  "scientist.decision_card",
+  "scientist.decision_grade_export",
+  "scientist.decision_packet",
+]);
+const QUANTITY_REPORTS = new Set([
+  "ir.causal_effect_report",
+  "scientist.evaluator_report",
+]);
 
 type ArtifactViewerProps = {
+  /** Only the inspector displays a separate nonreceipt with the manifest. */
+  quantityTimePlacement?: "manifest";
   kind: string;
   preview: unknown;
   view?: ArtifactView;
@@ -153,6 +169,7 @@ function ArtifactViewerShell({
   kind,
   title,
   summaryItems,
+  quantityTimePlacement,
   relatedRefs,
   preview,
   children,
@@ -160,6 +177,7 @@ function ArtifactViewerShell({
   kind: string;
   title: string;
   summaryItems: ArtifactViewerSummaryItem[];
+  quantityTimePlacement?: "manifest";
   relatedRefs: ArtifactViewerRelatedRef[];
   preview: unknown;
   children: ReactNode;
@@ -192,6 +210,10 @@ function ArtifactViewerShell({
           </div>
         ) : null}
       </div>
+      {!SHELL_EPOCH_EXCLUSIONS.has(kind) &&
+      !(quantityTimePlacement === "manifest" && QUANTITY_REPORTS.has(kind)) ? (
+        <TimeSemanticsLabel epochSemantics={epochNonreceipt()} />
+      ) : null}
       <SummaryGrid items={summaryItems} />
       {children}
       <details className="bg-surface/80 border-line rounded-2xl border p-3">
@@ -583,7 +605,7 @@ function LegalReportViewer({ preview }: { preview: unknown }) {
       <SummaryGrid
         items={[
           {
-            label: t("pages.artifacts.viewers.status"),
+            label: t("pages.artifacts.viewers.reportedLegalStatus"),
             value: asString(report?.status) ?? asString(report?.verdict) ?? "-",
           },
           {
@@ -985,7 +1007,7 @@ function buildSummaryItems(
   if (kind === "lex.legal_report") {
     return [
       {
-        label: t("pages.artifacts.viewers.status"),
+        label: t("pages.artifacts.viewers.reportedLegalStatus"),
         value: asString(record.status) ?? "-",
       },
       {
@@ -1092,6 +1114,7 @@ export function getArtifactViewerDescriptor({
 }
 
 function ArtifactViewerDescriptorAdapter({
+  quantityTimePlacement,
   kind,
   onViewChange,
   preview,
@@ -1124,6 +1147,7 @@ function ArtifactViewerDescriptorAdapter({
 
   return (
     <ArtifactViewerShell
+      quantityTimePlacement={quantityTimePlacement}
       kind={kind}
       title={title}
       summaryItems={summaryItems}
@@ -1136,6 +1160,7 @@ function ArtifactViewerDescriptorAdapter({
 }
 
 export function renderArtifactViewer({
+  quantityTimePlacement,
   kind,
   onViewChange,
   preview,
@@ -1150,6 +1175,7 @@ export function renderArtifactViewer({
 
   return (
     <ArtifactViewerDescriptorAdapter
+      quantityTimePlacement={quantityTimePlacement}
       kind={kind}
       onViewChange={onViewChange}
       preview={preview}

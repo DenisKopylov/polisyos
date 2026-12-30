@@ -5,6 +5,11 @@ import { Badge, Button, Card } from "@polisyos/atlas-ui";
 import { runtimeApiClient } from "@/api/client";
 import type { components } from "@/api/types";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import {
+  containedClockBoundary,
+  readExplicitInstant,
+  scheduleClockBoundary,
+} from "@/shared/lib/domain/temporal";
 import { AuthoredText } from "@/shared/ui/authored-text";
 
 type CandidateReading = components["schemas"]["ContextCandidateReading"];
@@ -146,8 +151,8 @@ function CandidatePanel({
       if (controller.signal.aborted) return;
       if (response.ok && data) {
         setProposal(data);
-        const expiresAt = Date.parse(data.expires_at);
-        setProposalFresh(Number.isFinite(expiresAt) && expiresAt > Date.now());
+        const expiresAt = containedClockBoundary(data.expires_at, "end");
+        setProposalFresh(expiresAt !== null && expiresAt > Date.now());
       } else {
         setError(true);
       }
@@ -161,12 +166,9 @@ function CandidatePanel({
 
   useEffect(() => {
     if (!proposal || !proposalFresh) return;
-    const expiresAt = Date.parse(proposal.expires_at);
-    const delay = Number.isFinite(expiresAt)
-      ? Math.max(0, expiresAt - Date.now())
-      : 0;
-    const timeout = window.setTimeout(() => setProposalFresh(false), delay);
-    return () => window.clearTimeout(timeout);
+    const expiresAt = containedClockBoundary(proposal.expires_at, "end");
+    if (expiresAt === null) return;
+    return scheduleClockBoundary(expiresAt, () => setProposalFresh(false));
   }, [proposal, proposalFresh]);
 
   const proposalSourceClasses =
@@ -182,19 +184,23 @@ function CandidatePanel({
   const proposalTermsValid = sourceClassesValid && toolsAllowed;
 
   async function confirmProposal() {
+    const proposalExpiresAt = proposal
+      ? containedClockBoundary(proposal.expires_at, "end")
+      : null;
+    const freshAtConfirmation =
+      proposal !== null &&
+      proposalExpiresAt !== null &&
+      proposalExpiresAt > Date.now();
     if (
       !proposal ||
       !proposalFresh ||
+      !freshAtConfirmation ||
       !proposalTermsValid ||
       !confirmationChecked ||
       cancelled === true ||
       requestInFlight.current
     ) {
-      if (
-        proposal &&
-        (!Number.isFinite(Date.parse(proposal.expires_at)) ||
-          Date.parse(proposal.expires_at) <= Date.now())
-      ) {
+      if (proposal && !freshAtConfirmation) {
         setProposalFresh(false);
         setError(true);
       }
@@ -338,7 +344,13 @@ function CandidatePanel({
             </dd>
             <dt>{t("clerk.contextCandidate.expiresAt")}</dt>
             <dd>
-              <time dateTime={proposal.expires_at}>{proposal.expires_at}</time>
+              {readExplicitInstant(proposal.expires_at) ? (
+                <time dateTime={proposal.expires_at}>
+                  {proposal.expires_at}
+                </time>
+              ) : (
+                t("common.unknown")
+              )}
             </dd>
             <dt>{t("clerk.contextCandidate.profileId")}</dt>
             <dd>

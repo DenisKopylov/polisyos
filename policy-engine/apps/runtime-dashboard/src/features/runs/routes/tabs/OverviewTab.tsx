@@ -159,15 +159,7 @@ function DecisionPanelContent({
             </Link>
           </div>
         ) : null}
-        <AuthoredText
-          author="drafter"
-          timestamp={
-            decisionView.generatedAt ??
-            summary.run?.finished_at ??
-            summary.run?.started_at ??
-            undefined
-          }
-        >
+        <AuthoredText author="drafter">
           {decisionView.policySummary}
         </AuthoredText>
         <div className="grid gap-3 md:grid-cols-2">

@@ -121,6 +121,64 @@ describe("run dispute persistence", () => {
     });
     expect(governance.actor).toBe("governance");
     expect(governance.authorityPurpose).toBe("governance_projection");
+    expect(governance.openedAt).toBeNull();
+    expect(governance.reportedAt).toBeNull();
+  });
+
+  it("retains only explicit governance report instants and never invents opening time", () => {
+    const base = {
+      code: "governance.issue",
+      durationMs: null,
+      message: "Server issue",
+      passId: null,
+      path: "decision",
+      severity: "warning",
+    };
+    expect(
+      issueToDispute({ ...base, raw: { timestamp: "bad" } }),
+    ).toMatchObject({
+      openedAt: null,
+      reportedAt: null,
+    });
+    expect(
+      issueToDispute({
+        ...base,
+        raw: {
+          timestamp: "2026-05-03T10:20:30",
+          created_at: "2026-05-04T00:00:00Z",
+        },
+      }),
+    ).toMatchObject({
+      openedAt: null,
+      reportedAt: null,
+    });
+    expect(
+      issueToDispute({
+        ...base,
+        raw: { created_at: "2026-05-04T00:00:00Z" },
+      }),
+    ).toMatchObject({
+      openedAt: null,
+      reportedAt: "2026-05-04T00:00:00Z",
+    });
+    expect(
+      issueToDispute({
+        ...base,
+        raw: { timestamp: "1970-01-01T00:00:00Z" },
+      }),
+    ).toMatchObject({
+      openedAt: null,
+      reportedAt: "1970-01-01T00:00:00Z",
+    });
+    expect(
+      issueToDispute({
+        ...base,
+        raw: { timestamp: "2026-05-03T10:20:30+05:30" },
+      }),
+    ).toMatchObject({
+      openedAt: null,
+      reportedAt: "2026-05-03T10:20:30+05:30",
+    });
   });
 
   it("keeps every local reviewer row case-management-only", () => {

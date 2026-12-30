@@ -303,12 +303,15 @@ export default function MyAccess() {
                             className="space-y-2"
                           >
                             {appointment.actions.map((action) => {
-                              const exactGrant = isExactCurrentGrant(
-                                authority,
-                                appointment,
-                                action,
-                                user,
-                              );
+                              const exactGrant =
+                                authz.permissions.has(action.permission) &&
+                                isExactCurrentGrant(
+                                  authority,
+                                  appointment,
+                                  action,
+                                  user,
+                                  Math.max(authz.currentTime, Date.now()),
+                                );
                               const state = actionDisplayState(
                                 appointment,
                                 action,

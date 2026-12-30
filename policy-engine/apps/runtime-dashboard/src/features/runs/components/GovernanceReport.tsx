@@ -3,12 +3,17 @@ import { useArtifactContent } from "@/api/hooks/useArtifactContent";
 import { useArtifactManifest } from "@/api/hooks/useArtifactManifest";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { formatNumber } from "@/shared/lib/utils";
+import { readExplicitInstant } from "@/shared/lib/domain/temporal";
 import {
   normalizeGovernanceIssues,
   resolveGovernanceBlockerProjection,
 } from "@/shared/lib/domain/governance";
 import { GovernanceBlockerStatus } from "@/features/runs/components/GovernanceBlockerStatus";
 import { LocalizedJsonPreview as JsonPreview } from "@/shared/ui/LocalizedJsonPreview";
+import {
+  epochNonreceipt,
+  TimeSemanticsLabel,
+} from "@/shared/ui/temporal/TimeSemanticsLabel";
 
 import {
   authorityStatusBadgeProps,
@@ -24,6 +29,7 @@ type NormativeReportView = {
   status: "reviewed" | "limited" | "contested" | "missing" | "not_established";
   jurisdiction: string | null;
   asOf: string | null;
+  asOfInstant: string | null;
   candidateCount: number | null;
   issueCount: number | null;
 };
@@ -203,11 +209,13 @@ function projectNormativeReport(
     typeof summary[field] === "number" && Number.isFinite(summary[field])
       ? summary[field]
       : null;
+  const asOf = typeof target.as_of === "string" ? target.as_of : null;
   return {
     status,
     jurisdiction:
       typeof target.jurisdiction === "string" ? target.jurisdiction : null,
-    asOf: typeof target.as_of === "string" ? target.as_of : null,
+    asOf,
+    asOfInstant: readExplicitInstant(asOf),
     candidateCount: count("candidate_norm_count"),
     issueCount: issues?.length ?? null,
   };
@@ -410,6 +418,13 @@ export default function GovernanceReport({ data }: GovernanceReportProps) {
               </dd>
             </div>
           </dl>
+        ) : null}
+        {normativeReport ? (
+          <TimeSemanticsLabel
+            className="mt-2"
+            epochSemantics={epochNonreceipt()}
+            payloadAsOf={normativeReport.asOfInstant}
+          />
         ) : null}
         <p className="text-muted mt-2 text-xs">
           {t("panels.governance.normativeAuthorityBoundary")}

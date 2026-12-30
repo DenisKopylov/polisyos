@@ -3,7 +3,16 @@ import type { RunDeckSnapshot } from "@/features/runs/domain/compare";
 import type { RunPaperStatusProjection } from "@/features/runs/domain/runPaperStatusProjection";
 import { AtlasBrand } from "@/shared/brand/AtlasBrand";
 import { Quantity } from "@/shared/ui/quantity";
+import {
+  TimeSemanticsLabel,
+  type TimeSemanticsLabelProps,
+} from "@/shared/ui/temporal/TimeSemanticsLabel";
 import { Badge, Button } from "@polisyos/atlas-ui";
+
+export type RunDeckTimeSemantics = Pick<
+  TimeSemanticsLabelProps,
+  "epochSemantics" | "payloadAsOf" | "txAt" | "validAt"
+>;
 
 export type AtlasRunDeckSlideId =
   | "cover"
@@ -106,6 +115,7 @@ function DeckSlide({
   eyebrow,
   id,
   sourceBasis,
+  timeSemantics,
   title,
 }: {
   action?: React.ReactNode;
@@ -114,6 +124,7 @@ function DeckSlide({
   eyebrow: string;
   id: AtlasRunDeckSlideId;
   sourceBasis?: RunDeckSourceBasis;
+  timeSemantics?: RunDeckTimeSemantics;
   title: string;
 }) {
   const stamp = sourceBasis?.projection ? sourceBasis.projection : sourceBasis;
@@ -134,6 +145,15 @@ function DeckSlide({
         {action ? <div className="print:hidden">{action}</div> : null}
       </div>
       {children}
+      {timeSemantics ? (
+        <TimeSemanticsLabel
+          className="mt-4"
+          epochSemantics={timeSemantics.epochSemantics}
+          payloadAsOf={timeSemantics.payloadAsOf}
+          txAt={timeSemantics.txAt}
+          validAt={timeSemantics.validAt}
+        />
+      ) : null}
       {sourceBasis ? (
         <dl
           className="border-line text-muted mt-4 grid gap-2 border-t pt-3 text-xs sm:grid-cols-2"
@@ -204,6 +224,7 @@ export function AtlasRunDeck({
   rootId = "run-deck-root",
   sourceBasis,
   testId = "run-deck-page",
+  timeSemantics,
 }: {
   copy?: AtlasRunDeckCopy;
   deck: RunDeckSnapshot;
@@ -212,6 +233,7 @@ export function AtlasRunDeck({
   rootId?: string;
   sourceBasis?: RunDeckSourceBasis;
   testId?: string;
+  timeSemantics?: RunDeckTimeSemantics;
 }) {
   const supportingContext = deck.tradeoff.supportingContext ?? [];
   const reviewContext = deck.tradeoff.reviewContext ?? [];
@@ -242,6 +264,7 @@ export function AtlasRunDeck({
         eyebrow={deck.cover.eyebrow}
         id="cover"
         sourceBasis={sourceBasis}
+        timeSemantics={timeSemantics}
         title={deck.cover.title}
       >
         <div className="atlas-deck-cover">
@@ -284,6 +307,7 @@ export function AtlasRunDeck({
         }
         id="verdict"
         sourceBasis={sourceBasis}
+        timeSemantics={timeSemantics}
         title={
           copy.ownerDecisionTitle ??
           DEFAULT_ATLAS_RUN_DECK_COPY.ownerDecisionTitle ??
@@ -319,6 +343,7 @@ export function AtlasRunDeck({
         eyebrow={copy.metricsEyebrow}
         id="metrics"
         sourceBasis={sourceBasis}
+        timeSemantics={timeSemantics}
         title={deck.metrics.title}
       >
         <div className="atlas-deck-grid atlas-deck-grid--metrics">
@@ -361,6 +386,7 @@ export function AtlasRunDeck({
         }
         id="tradeoff"
         sourceBasis={sourceBasis}
+        timeSemantics={timeSemantics}
         title={deck.tradeoff.title}
       >
         <div className="atlas-deck-grid atlas-deck-grid--two">
@@ -393,6 +419,7 @@ export function AtlasRunDeck({
         eyebrow={copy.evidenceEyebrow}
         id="evidence"
         sourceBasis={sourceBasis}
+        timeSemantics={timeSemantics}
         title={deck.evidence.title}
       >
         <div className="atlas-deck-grid atlas-deck-grid--evidence">
@@ -412,6 +439,7 @@ export function AtlasRunDeck({
         eyebrow={copy.closingEyebrow}
         id="closing"
         sourceBasis={sourceBasis}
+        timeSemantics={timeSemantics}
         title={copy.closingTitle}
       >
         <div className="atlas-deck-grid atlas-deck-grid--two">

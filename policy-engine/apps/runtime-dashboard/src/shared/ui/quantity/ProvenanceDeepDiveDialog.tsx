@@ -6,6 +6,7 @@ import {
   artifactManifestProfileKey,
   evidenceArtifactRefKey,
 } from "@/shared/lib/domain/evidence";
+import { readExplicitInstant } from "@/shared/lib/domain/temporal";
 import { buildSearchHref } from "@/shared/lib/searchParams";
 import { cn } from "@/shared/lib/utils";
 import { exportJson } from "@/shared/ui/dataExport";
@@ -86,7 +87,7 @@ export function ProvenanceDeepDiveDialog({
 
         <section className="grid gap-3 md:grid-cols-[minmax(0,1fr)_220px]">
           <div className="border-border rounded-md border">
-            <div className="border-border bg-muted/30 grid grid-cols-[minmax(0,1fr)_120px_120px] gap-2 border-b px-3 py-2 text-xs font-semibold">
+            <div className="border-border bg-muted/30 grid grid-cols-[minmax(0,1fr)_minmax(0,0.75fr)_minmax(0,1.5fr)] gap-2 border-b px-3 py-2 text-xs font-semibold">
               <span>{t("shared.ui.quantity.deepDive.node")}</span>
               <span>{t("shared.ui.quantity.deepDive.kind")}</span>
               <span>{t("shared.ui.quantity.deepDive.timestamp")}</span>
@@ -94,20 +95,20 @@ export function ProvenanceDeepDiveDialog({
             <div className="divide-border divide-y">
               {(graph.nodes ?? []).map((node) => (
                 <div
+                  role="group"
+                  aria-label={node.label}
                   key={artifactManifestProfileKey(
                     node.id,
                     node.manifest_profile_sha256,
                   )}
-                  className="grid grid-cols-[minmax(0,1fr)_120px_120px] gap-2 px-3 py-2 text-xs"
+                  className="grid grid-cols-[minmax(0,1fr)_minmax(0,0.75fr)_minmax(0,1.5fr)] gap-2 px-3 py-2 text-xs"
                 >
                   <span className="min-w-0 truncate font-medium">
                     {node.label}
                   </span>
                   <span className="text-muted truncate">{node.kind}</span>
-                  <span className="text-muted truncate">
-                    {node.timestamp
-                      ? new Date(node.timestamp).toLocaleString()
-                      : t("common.unknown")}
+                  <span className="text-muted break-all">
+                    {readExplicitInstant(node.timestamp) ?? t("common.unknown")}
                   </span>
                 </div>
               ))}

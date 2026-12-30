@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach } from "vitest";
 
@@ -165,6 +165,78 @@ describe("AuthoredText", () => {
     expect(citationLinks).toHaveLength(2);
     expect(citationLinks[0]).toHaveAttribute("href", CITATION_HREF);
     expect(screen.getByText("Trace operator and AI prose")).toBeInTheDocument();
+  });
+
+  it("orders explicit instants, shows their display zone, and marks unknown times", async () => {
+    const user = userEvent.setup();
+    const offsetInstant = "2026-04-22T10:00:00-04:00";
+    const earlierInstant = "2026-04-22T13:30:00Z";
+    const fractionalEarlierInstant = "2026-04-22T13:30:00.000000001Z";
+    const fractionalLaterInstant = "2026-04-22T13:30:00.000000002Z";
+
+    renderWithProviders(
+      <AuthorshipProvider highlightMode="prominent">
+        <AuthoredText author="human" timestamp={offsetInstant}>
+          Offset timestamp.
+        </AuthoredText>
+        <AuthoredText author="drafter" timestamp={earlierInstant}>
+          Earlier timestamp.
+        </AuthoredText>
+        <AuthoredText author="human" timestamp={fractionalLaterInstant}>
+          Fractional later timestamp.
+        </AuthoredText>
+        <AuthoredText author="critic" timestamp={fractionalEarlierInstant}>
+          Fractional earlier timestamp.
+        </AuthoredText>
+        <AuthoredText author="critic" timestamp="2026-04-22T10:45:00">
+          Unzoned timestamp.
+        </AuthoredText>
+        <AuthoredText author="formalizer">Missing timestamp.</AuthoredText>
+        <AuthorshipTimeline />
+      </AuthorshipProvider>,
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: "Show authorship history" }),
+    );
+
+    const list = screen.getByRole("list");
+    const items = within(list).getAllByRole("listitem");
+    expect(items[0]).toHaveTextContent("Earlier timestamp.");
+    expect(items[1]).toHaveTextContent("Fractional earlier timestamp.");
+    expect(items[2]).toHaveTextContent("Fractional later timestamp.");
+    expect(items[3]).toHaveTextContent("Offset timestamp.");
+
+    const times = within(list).getAllByRole("time");
+    expect(times.map((time) => time.getAttribute("datetime"))).toEqual([
+      earlierInstant,
+      fractionalEarlierInstant,
+      fractionalLaterInstant,
+      offsetInstant,
+    ]);
+    const formatter = new Intl.DateTimeFormat("en-US", {
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      month: "short",
+      timeZoneName: "short",
+      year: "numeric",
+    });
+    expect(times.map((time) => time.textContent)).toEqual([
+      formatter.format(new Date(earlierInstant)),
+      formatter.format(new Date(fractionalEarlierInstant)),
+      formatter.format(new Date(fractionalLaterInstant)),
+      formatter.format(new Date(offsetInstant)),
+    ]);
+
+    const unknownTimes = within(list).getAllByText("Unknown");
+    expect(unknownTimes).toHaveLength(2);
+    for (const timestamp of unknownTimes) {
+      expect(timestamp).toHaveAttribute(
+        "data-authorship-time-status",
+        "unknown",
+      );
+    }
   });
 
   it("switches between off, subtle, and prominent highlight modes", async () => {

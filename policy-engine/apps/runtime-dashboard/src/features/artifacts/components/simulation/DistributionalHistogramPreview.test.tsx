@@ -60,6 +60,11 @@ describe("DistributionalHistogramPreview", () => {
     expect(screen.getByText("agents.income")).toBeVisible();
     expect(screen.getByText(/USD.*2024.*unit:usd/u)).toBeVisible();
     expect(screen.getByText("10")).toBeVisible();
+    expect(
+      within(screen.getByTestId("distributional-histogram")).getByTestId(
+        "time-semantics-epoch",
+      ),
+    ).toHaveTextContent("Epoch not established");
     expect(screen.getByText("importance_weighted")).toBeVisible();
     const sourceLink = screen.getByRole("link", {
       name: `${sourceSnapshotRef.kind}: ${sourceSnapshotRef.artifact_id}`,
@@ -137,6 +142,11 @@ describe("DistributionalHistogramPreview", () => {
       expect(
         screen.getByTestId("distributional-histogram-status"),
       ).toHaveTextContent(reason);
+      expect(
+        within(
+          screen.getByTestId("distributional-histogram-status"),
+        ).getByTestId("time-semantics-epoch"),
+      ).toHaveTextContent("Epoch not established");
       expect(screen.queryByRole("img")).not.toBeInTheDocument();
       expect(screen.queryByTestId("histogram-bins")).not.toBeInTheDocument();
     },

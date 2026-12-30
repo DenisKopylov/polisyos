@@ -203,6 +203,34 @@ describe("RunOverviewProfileLineage", () => {
     );
   });
 
+  it("shows selected data time without inferring a decision date or merging tx time", async () => {
+    const selectedScope: TemporalRef = {
+      ...temporalScope,
+      valid_at: null,
+      tx_at: "2026-04-15T12:17:00Z",
+    };
+    configureQueries(
+      profileGraph(selectedRef, "verified", declaredTrustMetadata),
+      selectedScope,
+    );
+
+    renderWithProviders(<RunOverviewProfileLineage runId={runId} />);
+
+    const visibleScope = await screen.findByTestId(
+      "overview-decision-temporal-scope",
+    );
+    expect(visibleScope).toHaveTextContent("Selected temporal scope");
+    expect(visibleScope).toHaveTextContent(
+      "valid Unknown; known 2026-04-15T12:17:00Z",
+    );
+    expect(visibleScope).not.toHaveTextContent("Policy valid at");
+    expect(visibleScope).not.toHaveTextContent("2026-04-15T12:00:00Z");
+    expect(mocks.useLineageBatch).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.objectContaining({ temporalScope: selectedScope }),
+    );
+  });
+
   it("suppresses cached bound trust when the current batch query is rejected", async () => {
     configureQueries(profileGraph(selectedRef, "verified"));
     mocks.useLineageBatch.mockReturnValue({
@@ -396,18 +424,21 @@ describe("RunOverviewProfileLineage", () => {
   });
 });
 
-function configureQueries(graph: LineageGraphView) {
+function configureQueries(
+  graph: LineageGraphView,
+  selectedScope: TemporalRef = temporalScope,
+) {
   mocks.useRunFabricDecisionData.mockReturnValue({
     data: {
       run_id: runId,
-      temporal_scope: temporalScope,
+      temporal_scope: selectedScope,
       quantities: [quantity],
     },
     isError: false,
     isLoading: false,
   });
   mocks.useLineageBatch.mockReturnValue({
-    data: batchResponse(graph, quantity.lineage.id),
+    data: batchResponse(graph, quantity.lineage.id, selectedScope),
     isError: false,
     isLoading: false,
   });
@@ -432,10 +463,11 @@ function profileGraph(
 function batchResponse(
   graph: LineageGraphView,
   requestedLineageId: string,
+  selectedScope: TemporalRef = temporalScope,
 ): LineageBatchResponsePayload {
   return lineageBatchFixture({
     meta,
-    responseTemporalScope: temporalScope,
+    responseTemporalScope: selectedScope,
     lineages: [graph],
     requestedLineageIds: [requestedLineageId],
   });

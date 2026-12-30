@@ -51,7 +51,7 @@ const receipt = {
     tenant_id: TEST_AUTH_ME_RESPONSE.tenant_id,
     cell_id: TEST_AUTH_ME_RESPONSE.cell_id,
     authority_purpose: "candidate_discovery",
-    observed_at: now,
+    observed_at: "2026-12-03T11:30:00+01:00",
     missing_variable_count: 1,
     coverage: "partial",
     attempts: [
@@ -62,6 +62,7 @@ const receipt = {
         route: "lex.text_search",
         state: "hits",
         reason: "lex_effective_at_window_end",
+        date_start: "2024-01-01",
         date_end: "2024-12-31",
         returned_count: 1,
         candidates: [
@@ -70,6 +71,7 @@ const receipt = {
             title: "Clean air ordinance",
             url: "https://law.example/ordinance?edition=2024",
             edition_id: "2024-edition",
+            observed_date: "2024-08-15",
             reason: "local_lex_fact_candidate_at_requested_date",
           },
         ],
@@ -247,6 +249,53 @@ it("submits a scoped question and preserves successful, denied, failed, and empt
   expect(
     screen.getByRole("link", { name: "Clean air ordinance" }),
   ).toHaveAttribute("href", "https://law.example/ordinance?edition=2024");
+  expect(
+    screen.getAllByLabelText("Attempt observed at: 2026-12-03T10:00:00Z"),
+  ).toHaveLength(7);
+  expect(
+    screen.getByText(/From date: 2024-01-01 · Through date: 2024-12-31/),
+  ).toBeInTheDocument();
+  expect(screen.getByText(/Source date: 2024-08-15/)).toBeInTheDocument();
+  await user.click(screen.getByText("Exact search report"));
+  expect(
+    screen.getByLabelText("Report observed at: 2026-12-03T11:30:00+01:00"),
+  ).toBeInTheDocument();
+});
+
+it("shows unknown when report or attempt observation time has no explicit zone", async () => {
+  const user = userEvent.setup();
+  authorizeDiscovery();
+  const malformedReceipt: components["schemas"]["OpenSourceSearchResponse"] = {
+    ...receipt,
+    report: {
+      ...receipt.report,
+      observed_at: "2026-12-03T11:30:00",
+      attempts: receipt.report.attempts.map((attempt, index) =>
+        index === 0 ? { ...attempt, observed_at: "not-an-instant" } : attempt,
+      ),
+    },
+  };
+  server.use(
+    http.post("*/api/v1/evidence/source-search", () =>
+      HttpResponse.json(malformedReceipt),
+    ),
+  );
+
+  renderWithProviders(<OpenSourceSearchPanel />);
+  await user.type(
+    await screen.findByLabelText("Research question"),
+    "housing policy",
+  );
+  await user.click(screen.getByRole("button", { name: "Search sources" }));
+  expect(await screen.findByRole("status")).toBeInTheDocument();
+  expect(
+    screen.getByLabelText("Attempt observed at: Unknown"),
+  ).toBeInTheDocument();
+  await user.click(screen.getByText("Exact search report"));
+  expect(
+    screen.getByLabelText("Report observed at: Unknown"),
+  ).toBeInTheDocument();
+  expect(screen.queryByText("2026-12-03T11:30:00")).not.toBeInTheDocument();
 });
 
 it.runIf(Boolean(liveWitnessPath))(

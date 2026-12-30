@@ -19,6 +19,7 @@ import {
 } from "@/shared/ui/compounds/ReasoningChainDisplay";
 import type { RunInspectorSummary } from "@/features/runs/context/RunInspectorContext";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { readExplicitInstant } from "@/shared/lib/domain/temporal";
 import { governanceBlockerStatusMessage } from "@/features/runs/domain/governanceStatusPresentation";
 import { BlockerCard } from "@/shared/ui/compounds/BlockerCard";
 import { Quantity } from "@/shared/ui/quantity";
@@ -69,13 +70,21 @@ function buildProvenanceSteps(
     });
   }
 
+  const started = readExplicitInstant(summary.run?.started_at);
+  const finished = readExplicitInstant(summary.run?.finished_at);
   steps.push({
-    detail: summary.run?.status ?? "unknown",
-    id: "analysis-executed",
-    label: "Analysis executed",
+    detail: [
+      t("pages.runs.report.paper.fields.startedAt") +
+        " " +
+        (started ?? t("common.unknown")),
+      t("pages.runs.report.paper.fields.finishedAt") +
+        " " +
+        (finished ?? t("common.unknown")),
+    ].join(" · "),
+    id: "analysis-status",
+    label: t("shell.routes.runAnalysisEyebrow"),
     diagnosticLabel: summary.run?.status ?? null,
     source: "diagnostic-summary",
-    timestamp: summary.run?.finished_at ?? summary.run?.started_at ?? undefined,
     type: "result",
   });
 

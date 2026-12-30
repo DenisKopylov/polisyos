@@ -124,24 +124,29 @@ function expectTimeSemantics(
   paperDisplay = false,
 ) {
   const time = within(surface);
+  const temporalViews = time.getAllByTestId("time-semantics");
+  expect(temporalViews).toHaveLength(paperDisplay ? 1 : 6);
   const visibleTime = (value: string) =>
     paperDisplay ? paperTimestamp(value) : value;
-  expect(time.getByTestId("time-semantics-validity")).toHaveAttribute(
-    "data-raw-value",
-    values.validity,
-  );
-  for (const [field, expected] of [
-    ["as-of", visibleTime(values.asOf)],
-    ["payload-as-of", visibleTime(values.asOf)],
-    ["epoch", values.epoch],
-    ["epoch-status", values.statusLabel],
-    ["tx-at", visibleTime(values.txAt)],
-    ["valid-at", visibleTime(values.validAt)],
-    ["validity", values.validity === "active" ? "Active" : "Review required"],
-  ]) {
-    expect(time.getByTestId(`time-semantics-${field}`)).toHaveTextContent(
-      expected,
+  for (const temporalView of temporalViews) {
+    const view = within(temporalView);
+    expect(view.getByTestId("time-semantics-validity")).toHaveAttribute(
+      "data-raw-value",
+      values.validity,
     );
+    for (const [field, expected] of [
+      ["as-of", visibleTime(values.asOf)],
+      ["payload-as-of", visibleTime(values.asOf)],
+      ["epoch", values.epoch],
+      ["epoch-status", values.statusLabel],
+      ["tx-at", visibleTime(values.txAt)],
+      ["valid-at", visibleTime(values.validAt)],
+      ["validity", values.validity === "active" ? "Active" : "Review required"],
+    ]) {
+      expect(view.getByTestId(`time-semantics-${field}`)).toHaveTextContent(
+        expected,
+      );
+    }
   }
 }
 
@@ -338,8 +343,14 @@ async function verifyMountedEpoch(
   const rendered = await screen.findByTestId(surface);
   await waitFor(() =>
     expect(
-      within(rendered).getByTestId("time-semantics-as-of"),
-    ).toHaveTextContent(isReport ? paperTimestamp(current.asOf) : current.asOf),
+      within(rendered)
+        .getAllByTestId("time-semantics-as-of")
+        .some((entry) =>
+          entry.textContent?.includes(
+            isReport ? paperTimestamp(current.asOf) : current.asOf,
+          ),
+        ),
+    ).toBe(true),
   );
   expectTimeSemantics(rendered, current, isReport);
   const selectedDecisionRef = runArtifactRefs.find((ref) =>
@@ -370,10 +381,14 @@ async function verifyMountedEpoch(
   });
   await waitFor(() =>
     expect(
-      within(rendered).getByTestId("time-semantics-as-of"),
-    ).toHaveTextContent(
-      isReport ? paperTimestamp(revalidation.asOf) : revalidation.asOf,
-    ),
+      within(rendered)
+        .getAllByTestId("time-semantics-as-of")
+        .some((entry) =>
+          entry.textContent?.includes(
+            isReport ? paperTimestamp(revalidation.asOf) : revalidation.asOf,
+          ),
+        ),
+    ).toBe(true),
   );
   expect(screen.getByTestId(surface)).toBe(rendered);
   expectTimeSemantics(rendered, revalidation, isReport);
@@ -437,6 +452,20 @@ it("binds every deck slide and export to the current non-authorizing Run Paper b
     expect(within(stamp).getByRole("link")).toHaveAttribute(
       "href",
       paper.report_href,
+    );
+  }
+  for (const id of [
+    "cover",
+    "verdict",
+    "metrics",
+    "tradeoff",
+    "evidence",
+    "closing",
+  ]) {
+    const slide = within(rendered).getByTestId(`run-deck-slide-${id}`);
+    expect(within(slide).getByTestId("time-semantics")).toHaveAttribute(
+      "data-epoch-status",
+      revalidation.status,
     );
   }
   const blockerCount = quantityRender.mock.calls

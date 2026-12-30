@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 
-import { cn, formatDate } from "@/shared/lib/utils";
+import { readExplicitInstant } from "@/shared/lib/domain/temporal";
+import { cn } from "@/shared/lib/utils";
 import { Button } from "@polisyos/atlas-ui";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 
@@ -12,21 +13,22 @@ type ExportConversationProps = {
   className?: string;
 };
 
-function formatTimestamp(ts: number): string {
-  return formatDate(ts, undefined, {
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+function timestampAsIso(value: unknown): string | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return null;
+  return readExplicitInstant(date.toISOString());
+}
+
+function formatTimestamp(value: unknown): string {
+  return timestampAsIso(value) ?? "Time unavailable";
 }
 
 function toMarkdown(messages: ChatMessage[]): string {
   const lines: string[] = [];
   lines.push("# PolicyOS Analysis Conversation");
   lines.push("");
-  lines.push(`**Exported:** ${formatTimestamp(Date.now())}`);
+  lines.push(`**Exported at (UTC):** ${formatTimestamp(Date.now())}`);
   lines.push("");
   lines.push("---");
   lines.push("");
@@ -34,7 +36,9 @@ function toMarkdown(messages: ChatMessage[]): string {
   for (const msg of messages) {
     const role = msg.role === "user" ? "User" : "PolicyOS";
     lines.push(`### ${role}`);
-    lines.push(`*${formatTimestamp(msg.timestamp)}*`);
+    lines.push(
+      `*Message recorded at (UTC): ${formatTimestamp(msg.timestamp)}*`,
+    );
     lines.push("");
 
     if (msg.content) {
@@ -104,13 +108,15 @@ function toMarkdown(messages: ChatMessage[]): string {
 function toPlainText(messages: ChatMessage[]): string {
   const lines: string[] = [];
   lines.push("PolicyOS Analysis Conversation");
-  lines.push(`Exported: ${formatTimestamp(Date.now())}`);
+  lines.push(`Exported at (UTC): ${formatTimestamp(Date.now())}`);
   lines.push("=".repeat(60));
   lines.push("");
 
   for (const msg of messages) {
     const role = msg.role === "user" ? "USER" : "POLISYOS";
-    lines.push(`[${role}] ${formatTimestamp(msg.timestamp)}`);
+    lines.push(
+      `[${role}] Message recorded at (UTC): ${formatTimestamp(msg.timestamp)}`,
+    );
     if (msg.content) lines.push(msg.content);
     if (msg.structured?.verdict) {
       lines.push(`Verdict: ${msg.structured.verdict}`);
@@ -136,7 +142,7 @@ function toJson(messages: ChatMessage[]): string {
         id: m.id,
         role: m.role,
         content: m.content,
-        timestamp: new Date(m.timestamp).toISOString(),
+        timestamp: timestampAsIso(m.timestamp),
         runId: m.runId,
         runStatus: m.runStatus,
         framingSelection: m.framingSelection,

@@ -431,9 +431,9 @@ def test_legacy_bundle_default_view_is_explicitly_limited(tmp_path: Path) -> Non
 def test_real_transfer_registration_survives_vector_cas_reopen(tmp_path: Path) -> None:
     """Real transfer metadata is JSON-owned and carries the exact history ref."""
     from polisyos.scientist.methods.search.objective import (
-        BudgetDeficitObjective,
         ObjectiveValue,
         OptimizationDirection,
+        RawMetricObjective,
         configured_objective_rule_spec,
     )
     from polisyos.scientist.methods.search.strategies.transfer import (
@@ -443,11 +443,15 @@ def test_real_transfer_registration_survives_vector_cas_reopen(tmp_path: Path) -
     from polisyos.scientist.methods.search.strategies.types import Evaluation, EvaluationStatus
 
     store = FileSystemCAS(tmp_path / "cas")
-    objective = BudgetDeficitObjective(expected_unit="points")
-    score_input = {"budget_deficit": 0.8, "metric_units": {"budget_deficit": "points"}}
+    objective = RawMetricObjective(
+        "candidate_cost",
+        direction=OptimizationDirection.MINIMIZE,
+        expected_unit="points",
+    )
+    score_input = {"candidate_cost": 0.8, "metric_units": {"candidate_cost": "points"}}
     assessed = objective.evaluate(score_input)
     value = ObjectiveValue(
-        name="score",
+        name="candidate_cost",
         raw_value=float(assessed.raw_value),
         direction=OptimizationDirection.MINIMIZE,
         weight=assessed.weight,
@@ -476,14 +480,14 @@ def test_real_transfer_registration_survives_vector_cas_reopen(tmp_path: Path) -
     source = RunFingerprint(
         run_id="source",
         space_hash="space-v1",
-        objective_names=["score"],
+        objective_names=["candidate_cost"],
         bounds={"x": [0.0, 1.0]},
         split="selection",
-        units={"score": "points"},
+        units={"candidate_cost": "points"},
         origin="simulator-v1",
         tenant_id="tenant-a",
-        objective_directions={"score": "minimize"},
-        objective_rule_specs={"score": configured_objective_rule_spec(objective) or ""},
+        objective_directions={"candidate_cost": "minimize"},
+        objective_rule_specs={"candidate_cost": configured_objective_rule_spec(objective) or ""},
         embedding=[1.0, 0.0],
     )
     index = VectorMemoryStore(dim=2)
@@ -896,9 +900,9 @@ def test_known_run_without_history_ref_uses_exact_key_not_ann(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from polisyos.scientist.methods.search.objective import (
-        BudgetDeficitObjective,
         ObjectiveValue,
         OptimizationDirection,
+        RawMetricObjective,
         configured_objective_rule_spec,
     )
     from polisyos.scientist.methods.search.strategies.transfer import (
@@ -908,8 +912,12 @@ def test_known_run_without_history_ref_uses_exact_key_not_ann(
     from polisyos.scientist.methods.search.strategies.types import Evaluation, EvaluationStatus
 
     store = FileSystemCAS(tmp_path / "cas")
-    objective = BudgetDeficitObjective(expected_unit="points")
-    measured = {"budget_deficit": 0.8, "metric_units": {"budget_deficit": "points"}}
+    objective = RawMetricObjective(
+        "candidate_cost",
+        direction=OptimizationDirection.MINIMIZE,
+        expected_unit="points",
+    )
+    measured = {"candidate_cost": 0.8, "metric_units": {"candidate_cost": "points"}}
     assessed = objective.evaluate(measured)
     evaluation = Evaluation(
         candidate_id="candidate",
@@ -917,7 +925,7 @@ def test_known_run_without_history_ref_uses_exact_key_not_ann(
         params_normalized=(0.5,),
         objectives=[
             ObjectiveValue(
-                name="score",
+                name="candidate_cost",
                 raw_value=float(assessed.raw_value),
                 direction=OptimizationDirection.MINIMIZE,
                 weight=assessed.weight,
@@ -937,14 +945,14 @@ def test_known_run_without_history_ref_uses_exact_key_not_ann(
     source = RunFingerprint(
         run_id="source",
         space_hash="space-v1",
-        objective_names=["score"],
+        objective_names=["candidate_cost"],
         bounds={"x": [0.0, 1.0]},
         split="selection",
-        units={"score": "points"},
+        units={"candidate_cost": "points"},
         origin="simulator-v1",
         tenant_id="tenant-a",
-        objective_directions={"score": "minimize"},
-        objective_rule_specs={"score": configured_objective_rule_spec(objective) or ""},
+        objective_directions={"candidate_cost": "minimize"},
+        objective_rule_specs={"candidate_cost": configured_objective_rule_spec(objective) or ""},
         embedding=[1.0, 0.0],
     )
     index = VectorMemoryStore(dim=2, max_elements=1100)

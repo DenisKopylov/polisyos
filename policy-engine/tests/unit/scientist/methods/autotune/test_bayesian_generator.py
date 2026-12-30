@@ -43,11 +43,11 @@ from polisyos.scientist.methods.search.controller import (
     SearchIteration,
 )
 from polisyos.scientist.methods.search.objective import (
-    BudgetDeficitObjective,
     CompositeObjective,
     ObjectiveScoreStatus,
     ObjectiveValue,
     OptimizationDirection,
+    RawMetricObjective,
     _ConfiguredSearchMetricObjective,
 )
 from polisyos.scientist.methods.search.stopping import MaxIterations
@@ -87,7 +87,7 @@ def _native_space() -> SearchSpace:
     return SearchSpace(bounds=[ParameterBounds(name="x", lower=0.0, upper=10.0)])
 
 
-def _run_fiscal_search(
+def _run_candidate_cost_search(
     generator: BayesianCandidateGenerator,
     *,
     coordinate: str = "x",
@@ -100,8 +100,8 @@ def _run_fiscal_search(
         measured.append(value)
         return {
             "simulation_results": {
-                "budget_deficit": value,
-                "metric_units": {"budget_deficit": "EUR"},
+                "candidate_cost": value,
+                "metric_units": {"candidate_cost": "EUR"},
             },
             "feedback": {"verdict": "APPROVE"},
         }
@@ -109,7 +109,15 @@ def _run_fiscal_search(
     controller = SearchController(
         config=SearchConfig(
             stopping=MaxIterations(5),
-            objective=CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
+            objective=CompositeObjective(
+                [
+                    RawMetricObjective(
+                        "candidate_cost",
+                        direction=OptimizationDirection.MINIMIZE,
+                        expected_unit="EUR",
+                    )
+                ]
+            ),
         ),
         candidate_generator=generator,
         stage_a_evaluator=lambda _candidate, _context: (0.0, True),
@@ -145,7 +153,7 @@ class TestBayesianCandidateGeneratorFallback:
 
             monkeypatch.setattr(generator, "_persist_gp_fit_basis", fail_proposal_wiring)
 
-        result, measured = _run_fiscal_search(generator, initial_candidate={"x": 7.0})
+        result, measured = _run_candidate_cost_search(generator, initial_candidate={"x": 7.0})
 
         assert measured == [7.0]
         assert result.best_candidate == {"x": 7.0}
@@ -178,7 +186,7 @@ class TestBayesianCandidateGeneratorFallback:
         assert invalid.value.candidates == ()
 
     def test_context_never_becomes_a_fallback_candidate(self):
-        result, measured = _run_fiscal_search(BayesianCandidateGenerator())
+        result, measured = _run_candidate_cost_search(BayesianCandidateGenerator())
 
         assert measured == []
         assert result.history == []
@@ -238,7 +246,7 @@ def test_single_generation_keeps_actual_domain_outcome_through_search(
         return 0.0
 
     monkeypatch.setattr(generator._optimizer._rng, "random", duplicate_draw)
-    result, actually_measured = _run_fiscal_search(
+    result, actually_measured = _run_candidate_cost_search(
         generator, coordinate="n", initial_candidate={"n": 0}
     )
 
@@ -412,8 +420,8 @@ def test_method_run_profile_binds_selected_objective_unit(
     )
     generator = BayesianCandidateGenerator(
         search_space=AutotuneSearchSpace([{"name": "x", "lower": 0.0, "upper": 1.0}]),
-        primary_metric="budget_deficit",
-        direction=MetricDirection.MAXIMIZE,
+        primary_metric="candidate_cost",
+        direction=MetricDirection.MINIMIZE,
     )
     objective_fingerprint = generator._objective_profile_fingerprint(unit="USD per resident")
     assert objective_fingerprint is not None
@@ -421,13 +429,13 @@ def test_method_run_profile_binds_selected_objective_unit(
     profile = SearchMethodRunProfile(
         loop_id="loop-unit-binding",
         suite_ref=_ref(),
-        method_fqn="example.methods.FiscalMethod",
+        method_fqn="example.methods.CandidateCostMethod",
         method_params_fingerprint="a" * 64,
         candidate_input_bindings={},
         data_snapshot_bindings={},
         method_seed=17,
-        primary_metric="budget_deficit",
-        direction="maximize",
+        primary_metric="candidate_cost",
+        direction="minimize",
         split="selection",
         unit="USD per resident",
         search_space_fingerprint="b" * 64,

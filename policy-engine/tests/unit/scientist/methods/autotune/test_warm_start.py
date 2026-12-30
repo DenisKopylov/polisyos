@@ -922,21 +922,23 @@ class TestTransferLearningManagerWarmStart:
         assert TransferLearningManager._MAX_HISTORY_CACHE_BYTES == 32 * 1024 * 1024
 
     def test_similar_objectives_do_not_override_space_binding(self):
+        objective = RawMetricObjective(
+            "candidate_cost",
+            direction=OptimizationDirection.MINIMIZE,
+            expected_unit="points",
+        )
         target = RunFingerprint(
             run_id="new1",
             space_hash="space-v1",
-            objective_names=["score"],
+            objective_names=["candidate_cost"],
             bounds={"x": [0.0, 1.0]},
             split="selection",
-            units={"score": "points"},
+            units={"candidate_cost": "points"},
             origin="simulator-v1",
             tenant_id="tenant-a",
-            objective_directions={"score": OptimizationDirection.MINIMIZE.value},
+            objective_directions={"candidate_cost": OptimizationDirection.MINIMIZE.value},
             objective_rule_specs={
-                "score": configured_objective_rule_spec(
-                    BudgetDeficitObjective(expected_unit="points")
-                )
-                or ""
+                "candidate_cost": configured_objective_rule_spec(objective) or ""
             },
             embedding=[0.1],
         )
@@ -944,7 +946,7 @@ class TestTransferLearningManagerWarmStart:
         mismatches = {
             "space_hash": "old-bounds",
             "bounds": {"x": [-1.0, 1.0]},
-            "units": {"score": "percent"},
+            "units": {"candidate_cost": "percent"},
             "split": "holdout",
             "origin": "simulator-v2",
             "tenant_id": "tenant-b",

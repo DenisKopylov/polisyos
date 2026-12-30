@@ -21,7 +21,8 @@ from polisyos.core.canon import CanonSpec
 from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.scientist.agent.vector_memory import VectorMemoryStore
 from polisyos.scientist.methods.search.objective import (
-    BudgetDeficitObjective,
+    OptimizationDirection,
+    RawMetricObjective,
     configured_objective_rule_spec,
 )
 from polisyos.scientist.methods.search.strategies.transfer import (
@@ -186,10 +187,14 @@ def test_native_portable_rows_rebuild_without_external_graph_in_fresh_process(
     root = tmp_path / "cas-rows"
     store = FileSystemCAS(root).with_ambient_ownership_enforcement()
     memory = VectorMemoryStore(dim=2, max_elements=4)
-    objective = BudgetDeficitObjective(expected_unit="points")
+    objective = RawMetricObjective(
+        "candidate_cost",
+        direction=OptimizationDirection.MINIMIZE,
+        expected_unit="points",
+    )
     rule = configured_objective_rule_spec(objective)
     assert rule is not None
-    observed = {"budget_deficit": 0.8, "metric_units": {"budget_deficit": "points"}}
+    observed = {"candidate_cost": 0.8, "metric_units": {"candidate_cost": "points"}}
     score = objective.evaluate(observed)
     source = RunFingerprint(
         run_id="source",
@@ -198,7 +203,7 @@ def test_native_portable_rows_rebuild_without_external_graph_in_fresh_process(
         bounds={"x": [0.0, 1.0]},
         split="selection",
         units={objective.name: "points"},
-        origin="configured-fiscal-method",
+        origin="configured-candidate-cost-method",
         tenant_id="tenant-transfer",
         objective_directions={objective.name: objective.direction.value},
         objective_rule_specs={objective.name: rule},

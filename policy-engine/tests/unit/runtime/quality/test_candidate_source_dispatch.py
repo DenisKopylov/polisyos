@@ -9,12 +9,13 @@ sentinels, so this does not exercise or claim a completed served action.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Literal
 
 import pytest
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from polisyos.core import artifacts
 from polisyos.data_forge.read_api import catalog
@@ -41,29 +42,55 @@ from tests._helpers.lane01_wdi_profiles import GDP_PROFILE, fixture_wdi_response
 from tests.unit.runtime.quality.test_candidate_acquisition_world import _problem
 
 
-@dataclass(frozen=True, slots=True)
-class _PlannerMetadata:
-    """Small typed planner projection consumed by the live route resolver."""
+class _PlannerMetadata(BaseModel):
+    """Validated L1 planner fields consumed by the live route resolver."""
 
-    compiled_requirement_ref: str
-    gap_type: str = "data_snapshot_release"
-    requirement_family: str = "data_requirement"
-    requirement_schema_version: str = "policyos.runtime.l1_variable_availability_gap.v1"
-    missing_requirement_fields: tuple[str, ...] = ("canonical_variable_observations:global.gdp",)
-    recommended_strategy: str = "production_snapshot_build"
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    compiled_requirement_ref: str = Field(min_length=1)
+    gap_type: Literal["data_snapshot_release"]
+    requirement_family: Literal["data_requirement"]
+    requirement_schema_version: Literal["policyos.runtime.l1_variable_availability_gap.v1"]
+    missing_requirement_fields: tuple[str, ...]
+    recommended_strategy: Literal["production_snapshot_build"]
+
+    @field_validator("missing_requirement_fields")
+    @classmethod
+    def _one_canonical_variable_gap(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        prefix = "canonical_variable_observations:"
+        if len(value) != 1 or not value[0].startswith(prefix) or not value[0][len(prefix) :]:
+            raise ValueError("dispatch adapter requires one exact canonical variable gap")
+        return value
 
 
-@dataclass(frozen=True, slots=True)
-class _RouteClosure:
-    """Typed test transport for the route fields read by binding and selection owners."""
+class _CandidateDispatchInput(BaseModel):
+    """Strict input projection for this exact selected candidate dispatch path.
 
-    tenant_id: str
-    cell_id: str
-    run_id: str
-    route_id: str
-    design_problem_ref: str
+    This is not a verified persisted closure. It includes each field consumed by
+    route selection, route binding, and the tested candidate owner dispatch; the
+    source evidence, authority, registry, provision, bridge, and execution port
+    remain their real production owners.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    tenant_id: str = Field(min_length=1)
+    cell_id: str = Field(min_length=1)
+    run_id: str = Field(min_length=1)
+    route_id: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    design_problem_ref: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     design_problem_basis: DesignProblem
     planner_record: _PlannerMetadata
+    native_derivation_leaf_scope: None
+    ordinary_offer: None
+
+    @model_validator(mode="after")
+    def _design_problem_identity_matches(self) -> _CandidateDispatchInput:
+        if gy_content_hash(self.design_problem_basis.model_dump(mode="json")) != (
+            self.design_problem_ref
+        ):
+            raise ValueError("dispatch adapter design problem identity mismatch")
+        return self
 
 
 class _DispatchReachedError(RuntimeError):
@@ -103,14 +130,23 @@ def test_observed_gdp_dispatch_uses_only_explicit_candidate_source_selection(
     problem = _problem(outcome_slot="global.gdp")
     design_problem_ref = gy_content_hash(problem.model_dump(mode="json"))
     route_id = gy_content_hash({"known_fixture_route": "observed-gdp-dispatch"})
-    closure = _RouteClosure(
+    closure = _CandidateDispatchInput(
         tenant_id="tenant-dispatch",
         cell_id="cell-dispatch",
         run_id="run-dispatch",
         route_id=route_id,
         design_problem_ref=design_problem_ref,
         design_problem_basis=problem,
-        planner_record=_PlannerMetadata(compiled_requirement_ref),
+        planner_record=_PlannerMetadata(
+            compiled_requirement_ref=compiled_requirement_ref,
+            gap_type="data_snapshot_release",
+            requirement_family="data_requirement",
+            requirement_schema_version="policyos.runtime.l1_variable_availability_gap.v1",
+            missing_requirement_fields=("canonical_variable_observations:global.gdp",),
+            recommended_strategy="production_snapshot_build",
+        ),
+        native_derivation_leaf_scope=None,
+        ordinary_offer=None,
     )
     selected_route = AcquisitionCandidateSourceRoute(
         tenant_id=closure.tenant_id,

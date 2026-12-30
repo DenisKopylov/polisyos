@@ -15,7 +15,15 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
-from polisyos.core.artifacts import ArtifactRef
+from polisyos.core.artifacts import (
+    ArtifactID,
+    ArtifactManifest,
+    ArtifactRef,
+    IntegrityInfo,
+    SchemaInfo,
+    artifact_manifest_profile_sha256,
+    artifact_ref_for_manifest,
+)
 from polisyos.runtime.http.services.control_plane_store import AcquisitionActionHeadRecord
 from polisyos.runtime.quality.acquisition_evaluation import AcquisitionSelectedEvaluation
 from polisyos.runtime.quality.acquisition_route_loop import (
@@ -45,6 +53,22 @@ def _ref(kind: str, digit: str) -> ArtifactRef:
         kind=kind,
         media_type="application/json",
         manifest_profile_sha256=_hash("f"),
+    )
+
+
+def _route_loop_manifest(receipt_ref: str) -> ArtifactManifest:
+    """Build the exact selected-manifest type consumed by route readers."""
+    artifact_id = ArtifactID.model_validate(receipt_ref)
+    return ArtifactManifest(
+        manifest_schema_version="v3",
+        artifact_id=artifact_id,
+        kind="runtime_quality.acquisition_route_loop_receipt",
+        media_type="application/json",
+        byte_size=0,
+        artifact_schema=SchemaInfo(
+            name="polisyos.runtime.AcquisitionRouteLoopReceipt", version="1.2"
+        ),
+        integrity=IntegrityInfo(sha256=artifact_id.root),
     )
 
 
@@ -558,20 +582,61 @@ def test_current_fold_uses_exact_v2_history_for_the_selected_head(
             frontier if blocked else replace(frontier, revision=2, frontier_ref=_hash("9"))
         ),
     )
-    if current == "foreign_profile":
-        reuse = replace(
-            reuse,
-            terminal_ref=reuse.terminal_ref.model_copy(
-                update={"manifest_profile_sha256": _hash("e")}
-            ),
-        )
     outcomes = (first_outcome, reuse_outcome)
     if current == "pending":
         pending = _phase(action_generation=3, job_id="changed-source-action")
         outcomes = (*outcomes, _outcome(pending, 3))
+
+    manifests_by_ref = {
+        outcome.head.receipt_ref: _route_loop_manifest(outcome.head.receipt_ref)
+        for outcome in outcomes
+    }
+    selected_refs_by_ref = {
+        receipt_ref: artifact_ref_for_manifest(manifest)
+        for receipt_ref, manifest in manifests_by_ref.items()
+    }
+    outcomes = tuple(
+        replace(
+            outcome,
+            head=replace(
+                outcome.head,
+                receipt_manifest_profile_sha256=selected_refs_by_ref[
+                    outcome.head.receipt_ref
+                ].manifest_profile_sha256,
+            ),
+        )
+        for outcome in outcomes
+    )
     by_ref = {outcome.head.receipt_ref: outcome for outcome in outcomes}
-    histories = {item.head.action_generation: item for item in (first, reuse)}
     heads = tuple(outcome.head for outcome in outcomes)
+    first = replace(
+        first,
+        head=by_ref[first.head.receipt_ref].head,
+        terminal_ref=selected_refs_by_ref[first.head.receipt_ref],
+    )
+    reuse = replace(
+        reuse,
+        head=by_ref[reuse.head.receipt_ref].head,
+        terminal_ref=selected_refs_by_ref[reuse.head.receipt_ref],
+        origin=replace(
+            reuse.origin,
+            current_terminal_history=first,
+            candidate_terminal_history_chain=(first,),
+        ),
+    )
+    wrong_profile = (
+        _hash("0")
+        if _hash("0") != selected_refs_by_ref[reuse.head.receipt_ref].manifest_profile_sha256
+        else _hash("1")
+    )
+    if current == "foreign_profile":
+        reuse = replace(
+            reuse,
+            terminal_ref=reuse.terminal_ref.model_copy(
+                update={"manifest_profile_sha256": wrong_profile}
+            ),
+        )
+    histories = {item.head.action_generation: item for item in (first, reuse)}
 
     store = SimpleNamespace(
         list_acquisition_action_heads_for_source=lambda **_: heads,
@@ -616,15 +681,17 @@ def test_current_fold_uses_exact_v2_history_for_the_selected_head(
 
     def selected_profile_adapter(selected_store, receipt_ref, profile):
         assert selected_store is cas
-        selected_head = by_ref[receipt_ref].head
-        if profile != selected_head.receipt_manifest_profile_sha256:
+        manifest = manifests_by_ref[receipt_ref]
+        if (
+            type(manifest) is not ArtifactManifest
+            or profile != artifact_manifest_profile_sha256(manifest)
+        ):
             raise ValueError("component_receipt_profile_mismatch")
-        return _ref("runtime_quality.acquisition_route_loop_receipt", receipt_ref[-1])
+        return manifest
 
     monkeypatch.setattr(
         run_lifecycle.artifacts, "resolve_manifest_by_profile", selected_profile_adapter
     )
-    monkeypatch.setattr(run_lifecycle, "artifact_ref_for_manifest", lambda selected: selected)
     monkeypatch.setattr(
         AcquisitionRouteLoopAuthoritySink,
         "_read_verified_action_phase",
@@ -658,6 +725,8 @@ def test_current_fold_uses_exact_v2_history_for_the_selected_head(
 
     job_id = heads[-1].job_id if current == "pending" else None
     if current == "foreign_profile":
+        with pytest.raises(ValueError, match=r"^component_receipt_profile_mismatch$"):
+            selected_profile_adapter(cas, heads[-1].receipt_ref, wrong_profile)
         with pytest.raises(
             AcquisitionRouteClosureError,
             match=r"^candidate_experiment_terminal_history_not_verified$",

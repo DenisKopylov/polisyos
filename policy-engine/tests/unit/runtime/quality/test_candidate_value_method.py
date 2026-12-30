@@ -515,7 +515,11 @@ def test_source_request_persistence_preserves_native_epoch_selected_lineage(
             "observation_family": "agents.income",
         },
     )
-    assert selected["status"] == "selected", selected
+    # This owner-preparation probe intentionally supplies no candidate-bound
+    # method-precondition evidence, so the live selector must retain candidate-only
+    # status while preserving the requested method and its explicit limitation.
+    assert selected["status"] == "selected_candidate", selected
+    assert selected["blockers"] == ("method_preconditions_unknown",), selected
     assert selected["selected_method_fqn"] == panel.request.selected_method_fqn
 
 

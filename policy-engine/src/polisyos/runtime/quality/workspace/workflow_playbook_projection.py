@@ -16,9 +16,9 @@ from polisyos.runtime.quality.workspace.scientist_node_adapters import (
     validate_adapter_semantic_preservation,
     validate_scientist_node_adapter_shape,
 )
-from polisyos.scientist.orchestration.engine import UnknownNodeError
+from polisyos.scientist.orchestration.engine import NodeInputRule, UnknownNodeError
 
-WORKFLOW_PLAYBOOK_RULE_VERSION = "policyos.gy.phase2.playbooks.v2"
+WORKFLOW_PLAYBOOK_RULE_VERSION = "policyos.gy.phase2.playbooks.v3"
 
 _WORKFLOW_ALIAS_ORDER: dict[str, tuple[str, ...]] = {
     "scientist_policy_design": (
@@ -60,6 +60,7 @@ class CandidatePlaybookStep(BaseModel):
     source_workflow_id: str
     node_id: str
     required_ports: list[str] = Field(default_factory=list)
+    input_rules: tuple[NodeInputRule, ...] = Field(default=(), exclude_if=lambda rules: not rules)
     produced_ports: list[str] = Field(default_factory=list)
     node_spec_hash: str
     adapter_contract_hash: str
@@ -362,6 +363,7 @@ def _candidate_description(
         source_workflow_id=workflow_id,
         node_id=adapter.node_id,
         required_ports=list(adapter.required_inputs),
+        input_rules=adapter.input_rules,
         produced_ports=list(adapter.produced_outputs),
         node_spec_hash=_model_digest(node_spec),
         adapter_contract_hash=_model_digest(adapter.contract),

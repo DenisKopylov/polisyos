@@ -2064,7 +2064,6 @@ def _missing_completed_state_paths(
 ) -> tuple[str, ...]:
     """Find required remaining reads missing state or available producer artifacts."""
     from polisyos.scientist.orchestration.engine.protocol import InputAwareNodeSpec
-    from polisyos.scientist.orchestration.engine.state_merge import _MISSING, _get_path
 
     completed_set = set(completed_nodes)
     completed_writes: list[str] = []
@@ -2098,34 +2097,18 @@ def _missing_completed_state_paths(
             pending.extend(producer.depends_on)
         return False
 
-    def condition_matches(condition: Any) -> bool:
-        value = _get_path(state, tuple(condition.path.split(".")))
-        if condition.operator == "present":
-            return value is not _MISSING and value is not None
-        return type(value) is type(condition.value) and value == condition.value
-
     missing: set[str] = set()
     for invocation in resumed_workflow.nodes:
         node = registry.get(invocation.node_id)
         spec = node.spec
         if isinstance(spec, InputAwareNodeSpec):
+            facts = spec.read_input_facts(state)
             for rule in spec.input_rules:
-                value = _get_path(state, tuple(rule.path.split(".")))
-                conditionally_required = bool(rule.required_when) and all(
-                    condition_matches(condition) for condition in rule.required_when
-                )
-                required = rule.availability == "required" or conditionally_required
-                if value is _MISSING:
-                    if required and not (
-                        has_unconditional_remaining_ancestor_writer(invocation.alias, rule.path)
-                    ):
+                value = facts.get(rule.path)
+                if not rule.accepts_presence(facts):
+                    if not has_unconditional_remaining_ancestor_writer(invocation.alias, rule.path):
                         missing.add(rule.path)
-                elif value is None:
-                    if (conditionally_required or not rule.allow_null) and not (
-                        has_unconditional_remaining_ancestor_writer(invocation.alias, rule.path)
-                    ):
-                        missing.add(rule.path)
-                elif not _state_value_artifacts_available(value, store):
+                elif value is not None and not _state_value_artifacts_available(value, store):
                     missing.add(rule.path)
             continue
         if strict:

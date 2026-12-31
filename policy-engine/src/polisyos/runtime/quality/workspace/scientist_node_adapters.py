@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from polisyos.core import artifacts as core_artifacts
 from polisyos.core import canon as core_canon
@@ -16,6 +16,7 @@ from polisyos.pdc import (
     ApplicabilityResult,
     ArtifactEnvelope,
     ArtifactRef,
+    NamespacedEvalSafetyId,
     OperationClass,
     OperationContract,
     OperationInvocationRecord,
@@ -23,11 +24,12 @@ from polisyos.pdc import (
     SearchBlockerRecord,
     SearchLedgerEvent,
 )
+from polisyos.scientist.orchestration.engine import InputAwareNodeSpec, NodeInputRule
 
 # isort: split
 import polisyos.runtime.quality.adapter_contracts as adapter_contracts
 
-SCIENTIST_NODE_ADAPTER_RULE_VERSION = "policyos.gy.phase2.adapters.v3"
+SCIENTIST_NODE_ADAPTER_RULE_VERSION = "policyos.gy.phase2.adapters.v4"
 _CANDIDATE_SCHEMA = "policyos.gy.phase2.legacy_node_candidate.v3"
 _CANON = core_canon.CanonSpec(forbid_floats=False, exclude_none=False)
 
@@ -112,6 +114,7 @@ class ScientistNodeAdapter(BaseModel):
     operation_class: OperationClass
     contract: OperationContract
     required_inputs: list[str]
+    input_rules: tuple[NodeInputRule, ...] = Field(default=(), exclude_if=lambda rules: not rules)
     produced_outputs: list[str]
     node: Any = Field(exclude=True, repr=False)
 
@@ -136,11 +139,18 @@ class ScientistNodeAdapter(BaseModel):
         produced = [str(item) for item in getattr(spec, "produces", [])]
         if not produced:
             produced = [str(item) for item in getattr(spec, "state_writes", [])]
-        consumes = [_input_port(path) for path in state_reads]
+        # A declared read belongs in the signature even if its branch is inactive.
+        rules: dict[str, NodeInputRule] = {}
+        if isinstance(spec, InputAwareNodeSpec):
+            checked_spec = type(spec).model_validate(
+                spec.model_dump(mode="python", round_trip=True)
+            )
+            rules = {rule.path: rule for rule in checked_spec.input_rules}
+        consumes = [_input_port(path, rules.get(path)) for path in state_reads]
         produces = [_output_port(path, spec=spec) for path in produced]
         contract = OperationContract(
             operation_id=operation_id,
-            operation_version="phase2.v3",
+            operation_version="phase2.v4",
             operation_class=operation_class,
             consumes=consumes,
             produces=produces,
@@ -150,6 +160,7 @@ class ScientistNodeAdapter(BaseModel):
                     "input_path": path,
                     "severity": "hard",
                     "rule_version": SCIENTIST_NODE_ADAPTER_RULE_VERSION,
+                    **({"input_contract": rules[path].model_dump(mode="json")} if rules else {}),
                 }
                 for path in state_reads
             ],
@@ -172,10 +183,30 @@ class ScientistNodeAdapter(BaseModel):
             legacy_alias=alias,
             operation_class=operation_class,
             contract=contract,
-            required_inputs=state_reads,
+            required_inputs=[
+                path for path in state_reads if not rules or rules[path].availability == "required"
+            ],
+            input_rules=tuple(rules[path] for path in state_reads if rules),
             produced_outputs=produced,
             node=node,
         )
+
+    def _read_inputs(self, state: object) -> dict[str, Any]:
+        """Resolve declared inputs without conflating absent paths and explicit nulls."""
+        spec = self.node.spec
+        if isinstance(spec, InputAwareNodeSpec):
+            values = spec.read_input_facts(state)
+            rules = {rule.path: rule for rule in spec.input_rules}
+            if tuple(rules[path] for path in spec.state_reads) != self.input_rules:
+                raise ValueError("adapter_input_rules_changed")
+            return values
+        if self.input_rules:
+            raise ValueError("adapter_input_rules_missing")
+        return {
+            path: fact["value"]
+            for path in self.required_inputs
+            if (fact := _input_fact(state, path))["present"]
+        }
 
     def evaluate_applicability(
         self,
@@ -185,13 +216,18 @@ class ScientistNodeAdapter(BaseModel):
         state_facts: dict[str, Any],
         result_id: str,
     ) -> AdapterApplicabilityEvaluation:
-        """Fail closed when a legacy node input port is not present."""
+        """Apply the node's presence rules, retaining strict legacy checks for untyped reads."""
 
         checked: list[dict[str, Any]] = []
         failed: list[dict[str, Any]] = []
-        for input_path in self.required_inputs:
-            value = state_facts.get(input_path)
-            passed = not _missing(value)
+        rules = {rule.path: rule for rule in self.input_rules}
+        for input_path in rules or self.required_inputs:
+            rule = rules.get(input_path)
+            passed = (
+                rule.accepts_presence(state_facts)
+                if rule is not None
+                else not _missing(state_facts.get(input_path))
+            )
             predicate_id = f"phase2.required_input.{_slug(input_path)}"
             checked.append(
                 {
@@ -199,6 +235,14 @@ class ScientistNodeAdapter(BaseModel):
                     "input_path": input_path,
                     "status": "passed" if passed else "failed",
                     "rule_version": SCIENTIST_NODE_ADAPTER_RULE_VERSION,
+                    **(
+                        {
+                            "input_contract": rule.model_dump(mode="json"),
+                            "present": input_path in state_facts,
+                        }
+                        if rule is not None
+                        else {}
+                    ),
                 }
             )
             if not passed:
@@ -253,10 +297,7 @@ class ScientistNodeAdapter(BaseModel):
     ) -> ScientistNodeAdapterExecutionResult:
         """Execute the wrapped node and record candidate-only Ring-1 evidence."""
 
-        state_facts = {
-            input_path: _resolve_state_path(state, input_path)
-            for input_path in self.required_inputs
-        }
+        state_facts = self._read_inputs(state)
         applicability = self.evaluate_applicability(
             workspace_id=workspace_id,
             invocation_id=invocation_id,
@@ -582,10 +623,15 @@ def validate_adapter_semantic_preservation(
             current.contract != adapter.contract
             or current.node_id != adapter.node_id
             or current.required_inputs != adapter.required_inputs
+            or current.input_rules != adapter.input_rules
             or current.produced_outputs != adapter.produced_outputs
         ):
             failures.append("adapter_node_contract_mismatch")
-        facts = {path: _input_fact(smoke_state, path) for path in adapter.required_inputs}
+        values = adapter._read_inputs(smoke_state)
+        paths = [rule.path for rule in adapter.input_rules] or adapter.required_inputs
+        facts = {
+            path: {"present": path in values, "value": _jsonish(values.get(path))} for path in paths
+        }
         input_state_hash = _byte_hash(core_canon.to_canonical_bytes(facts, _CANON))
         for path, fact in facts.items():
             try:
@@ -595,7 +641,7 @@ def validate_adapter_semantic_preservation(
         formal = adapter.evaluate_applicability(
             workspace_id=workspace_id,
             invocation_id=invocation_id,
-            state_facts={path: fact["value"] for path, fact in facts.items()},
+            state_facts=values,
             result_id=f"applicability-{_slug(invocation_id)}",
         )
         applicability_payload = formal.applicability.model_dump(mode="json")
@@ -645,6 +691,19 @@ def validate_adapter_semantic_preservation(
         except Exception as exc:
             failures.append(f"output_state_invalid:{type(exc).__name__}")
             return finish()
+        # These codes explain an existing refusal. They cannot establish admission.
+        outcome = execution.outcome
+        if outcome.status == "fail" and outcome.error is not None:
+            codes = outcome.error.details.get("blocker_codes")
+            if type(codes) is list:
+                try:
+                    reported = TypeAdapter(list[NamespacedEvalSafetyId]).validate_python(
+                        codes, strict=True
+                    )
+                except ValidationError:
+                    failures.append("semantic_node_blocker_codes_invalid")
+                else:
+                    failures.extend(f"semantic_node_blocker:{code}" for code in reported)
     verified_envelopes: list[ArtifactEnvelope] = []
     # Freeze the complete source projection before any candidate write can mutate it.
     payloads, output_failures = _current_output_payloads(
@@ -992,14 +1051,20 @@ def _legacy_alias_from_node(node: object) -> str:
     return _snake(name)
 
 
-def _input_port(path: str) -> PortSpec:
+def _input_port(path: str, rule: NodeInputRule | None) -> PortSpec:
     return PortSpec(
         port_id=f"port-{_slug(path)}",
         direction="consumes",
         port_type="StatePath",
         claim_shape={"kind": "legacy_node_state_read", "state_path": path},
-        multiplicity={"min": 1, "max": 1},
-        constraints={"legacy_state_path": path},
+        multiplicity={
+            "min": 0 if rule is not None and rule.availability == "optional" else 1,
+            "max": 1,
+        },
+        constraints={
+            "legacy_state_path": path,
+            **({"input_contract": rule.model_dump(mode="json")} if rule is not None else {}),
+        },
     )
 
 
@@ -1104,6 +1169,7 @@ def _validated_current_output_payloads(
 ) -> tuple[dict[str, dict[str, Any]], list[str]]:
     """Bind the full declared output set to the actual attempt and owner readback."""
     from polisyos.scientist.orchestration.engine import (
+        InputOutputAwareNodeSpec,
         OutputAwareNodeOutcome,
         OutputAwareNodeSpec,
     )
@@ -1118,7 +1184,12 @@ def _validated_current_output_payloads(
     verified_spec = None
     dispositions = {}
     if aware:
-        verified_spec = OutputAwareNodeSpec.model_validate(
+        spec_type = (
+            InputOutputAwareNodeSpec
+            if isinstance(adapter.node.spec, InputAwareNodeSpec)
+            else OutputAwareNodeSpec
+        )
+        verified_spec = spec_type.model_validate(
             adapter.node.spec.model_dump(mode="python", round_trip=True)
         )
         if verified_spec.produces != keys:
@@ -1140,7 +1211,7 @@ def _validated_current_output_payloads(
             verifier(ctx=ctx, input_state=input_state, outcome=outcome)
         except Exception as exc:
             return payloads, [f"output_disposition_verification_failed:{exc}"]
-        checked_spec = OutputAwareNodeSpec.model_validate(
+        checked_spec = spec_type.model_validate(
             adapter.node.spec.model_dump(mode="python", round_trip=True)
         )
         if checked_spec.model_dump(mode="json") != spec_before:

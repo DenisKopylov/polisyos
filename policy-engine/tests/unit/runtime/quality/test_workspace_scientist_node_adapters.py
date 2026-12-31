@@ -534,7 +534,7 @@ def test_legacy_node_adapter_shape_only_counterexample_fails_semantic_preservati
 
 
 # Conditional node fixture: actual source-content readback, candidate authority only.
-def _conditional_output_station(tmp_path, *, source_value=False):
+def _conditional_output_station(tmp_path, *, source_value=False, typed_inputs=False):
     from hashlib import sha256
 
     from polisyos.core.canon import CanonSpec, from_canonical_bytes, to_canonical_bytes
@@ -564,6 +564,14 @@ def _conditional_output_station(tmp_path, *, source_value=False):
             ),
         ),
     )
+
+    if typed_inputs:
+        from polisyos.scientist.orchestration.engine import InputOutputAwareNodeSpec, NodeInputRule
+
+        spec = InputOutputAwareNodeSpec(
+            **spec.model_dump(mode="python"),
+            input_rules=tuple(NodeInputRule(path=path) for path in spec.state_reads),
+        )
 
     def digest(value):
         return (
@@ -636,8 +644,11 @@ def _conditional_output_station(tmp_path, *, source_value=False):
     return ctx, state, ConditionalNode(spec)
 
 
-def test_conditional_output_adapter_preserves_verified_refusal_as_separate_artifact(tmp_path):
-    ctx, state, node = _conditional_output_station(tmp_path)
+@pytest.mark.parametrize("typed_inputs", [False, True])
+def test_conditional_output_adapter_preserves_verified_refusal_as_separate_artifact(
+    tmp_path, typed_inputs
+):
+    ctx, state, node = _conditional_output_station(tmp_path, typed_inputs=typed_inputs)
     result = _conformance(_adapter(node), ctx, state)
     assert result.passed, result.failures
     assert ctx.calls == ["execute"]
@@ -649,8 +660,13 @@ def test_conditional_output_adapter_preserves_verified_refusal_as_separate_artif
 
 
 @pytest.mark.parametrize("source_value", [True, None, "false", {}, []])
-def test_conditional_output_adapter_consults_actual_source_premise(tmp_path, source_value):
-    ctx, state, node = _conditional_output_station(tmp_path, source_value=source_value)
+@pytest.mark.parametrize("typed_inputs", [False, True])
+def test_conditional_output_adapter_consults_actual_source_premise(
+    tmp_path, source_value, typed_inputs
+):
+    ctx, state, node = _conditional_output_station(
+        tmp_path, source_value=source_value, typed_inputs=typed_inputs
+    )
     result = _conformance(_adapter(node), ctx, state)
     assert result.passed is False
     assert any("source_requires_output_or_is_unreadable" in failure for failure in result.failures)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -107,6 +108,13 @@ class NodeInputCondition(BaseModel):
     operator: Literal["present", "equals"]
     value: str | int | bool | None = None
 
+    def matches(self, facts: Mapping[str, Any]) -> bool:
+        """Match declared inputs without Python's bool/integer coercion."""
+        value = facts.get(self.path)
+        if self.operator == "present":
+            return value is not None
+        return type(value) is type(self.value) and value == self.value
+
     @model_validator(mode="after")
     def _validate_condition(self) -> NodeInputCondition:
         parts = self.path.split(".")
@@ -137,6 +145,17 @@ class NodeInputRule(BaseModel):
         exclude_if=lambda value: not value,
     )
 
+    def accepts_presence(self, facts: Mapping[str, Any]) -> bool:
+        """Check presence and nullability independently of artifact availability."""
+        activated = bool(self.required_when) and all(
+            condition.matches(facts) for condition in self.required_when
+        )
+        if self.path not in facts:
+            return self.availability == "optional" and not activated
+        if facts[self.path] is None:
+            return self.allow_null and not activated
+        return True
+
     @model_validator(mode="after")
     def _validate_path(self) -> NodeInputRule:
         parts = self.path.split(".")
@@ -149,6 +168,18 @@ class InputAwareNodeSpec(NodeSpec):
     """Explicit read requirements without changing ordinary NodeSpec bytes."""
 
     input_rules: tuple[NodeInputRule, ...]
+
+    def read_input_facts(self, state: object) -> dict[str, Any]:
+        """Read only declared fields, retaining explicit nulls and omitting absent paths."""
+        from polisyos.scientist.orchestration.engine.state_merge import _MISSING, _get_path
+
+        # A frozen spec can still contain mutable read lists or copied rule updates.
+        type(self).model_validate(self.model_dump(mode="python", round_trip=True))
+        return {
+            path: value
+            for path in self.state_reads
+            if (value := _get_path(state, tuple(path.split(".")))) is not _MISSING
+        }
 
     @model_validator(mode="after")
     def _validate_input_population(self) -> InputAwareNodeSpec:

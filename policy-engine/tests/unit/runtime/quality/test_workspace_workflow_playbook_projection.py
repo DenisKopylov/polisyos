@@ -595,7 +595,7 @@ def test_phase2_markers_cannot_establish_measurement_or_simulation(tmp_path, mar
 
 
 @pytest.mark.parametrize("supply_binding", [False, True])
-def test_phase2_replays_real_panel_but_requires_staged_inputs_before_execution(
+def test_phase2_replays_real_panel_and_reaches_independent_evaluation_gate(
     tmp_path, monkeypatch, supply_binding
 ) -> None:
     from polisyos.runtime.quality.data_forge_binding import (
@@ -643,14 +643,27 @@ def test_phase2_replays_real_panel_but_requires_staged_inputs_before_execution(
     assert len(bindings) == 1
     if supply_binding:
         assert bindings[0] == supplied
-    _assert_unexecuted_refusal(result, "blocker-inputs-ukraine-foundry-method-input-bundle-ref")
+    _assert_unexecuted_refusal(
+        result, "blocker-adapter-phase2-estimate-run-causal-evaluation-conformance"
+    )
     (admission,) = result.adapter_admissions
     assert admission.step is None
     assert not admission.conformance.passed
     assert admission.blocker == result.search_blockers[0]
-    assert admission.conformance.failures[0].startswith(
-        "semantic_blocked:inputs.ukraine_foundry_method_input_bundle_ref"
+    assert admission.smoke_attempted
+    assert admission.conformance_ref is not None
+    missing_context = "polisyos.eval_safety.execution_context_missing@1.0.0"
+    assert f"semantic_node_blocker:{missing_context}" in admission.conformance.failures
+    assert missing_context in admission.blocker.reason
+    assert not any(
+        failure.startswith(("semantic_blocked:", "output_contract_invalid:"))
+        for failure in admission.conformance.failures
     )
+    from polisyos.core.canon import from_canonical_bytes
+
+    stored = from_canonical_bytes(store.get_bytes(admission.conformance_ref.artifact_id))
+    assert stored["failures"] == admission.conformance.failures
+    assert stored["passed"] is False
 
 
 @pytest.mark.parametrize("emit_unrelated_artifact", [False, True])

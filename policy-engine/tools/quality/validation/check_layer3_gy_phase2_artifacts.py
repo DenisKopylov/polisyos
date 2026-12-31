@@ -294,6 +294,11 @@ def _phase2_attempt_summary(attempt: dict[str, Any]) -> dict[str, Any]:
                 "step_id": item.candidate.step_id,
                 "passed": item.conformance.passed,
                 "smoke_attempted": item.smoke_attempted,
+                "reported_blocker_codes": [
+                    failure.removeprefix("semantic_node_blocker:")
+                    for failure in item.conformance.failures
+                    if failure.startswith("semantic_node_blocker:")
+                ],
                 "admitted": item.step is not None,
             }
             for item in result.adapter_admissions

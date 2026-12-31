@@ -1222,7 +1222,23 @@ input pass the same check just because the producer already ran?
 the same branch selection on the original run and at resume. Exercise a
 valid unselected branch, a selected branch with all inputs and the same
 branch after removal of a required artifact. Resume after two real saves
-and verify the final result and the number of producer effects.
+and verify the final result and the number of producer effects. Compare
+the live adapter and the checkpoint against the same input rules. A read
+can be optional and still change the result on replay. Retain the
+difference between absence, null and a selector of the wrong type.
+
+### P07/P10/P33 · A declared tensor can differ from the value consumed
+
+**Diagnostic.** Could two close source values round to the same stored
+value even though the port requires exact representation? Can a declaration
+on a different model or a different population explain those same numbers?
+
+**Repair.** Reopen the selected declaration and obligation set for the
+compiled model. Join rows by the selected entity keys and reproduce the
+physical encoding under its declared error bound. Compare the type, shape
+and bytes with the stored state and actual call. Test rounding across the
+declared bound, a changed key and a mismatched declaration. Preserve limits
+on units and population coverage when those facts remain unverified.
 
 ### P05/P29/P37 · A current binding and an observed event answer different questions
 

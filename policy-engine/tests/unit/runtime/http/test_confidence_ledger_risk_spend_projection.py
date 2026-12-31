@@ -203,14 +203,69 @@ def test_guarded_source_is_catalogued_without_widening_dynamic_projection_ids() 
         service.get(GuardedProjectionId.CONFIDENCE_LEDGER_RISK_SPEND.value)
 
 
+@pytest.mark.parametrize(
+    ("projection", "expected_issue"),
+    [
+        ("real_ledger_projection", "semantic_projection_scope_authority_drift"),
+        ("n9_promotion_projection", "real_scope_anchor_binding_drift"),
+        ("n12_epoch_reference_projection", "real_scope_anchor_binding_drift"),
+    ],
+)
+def test_owner_refuses_scope_drift_in_each_risk_projection(
+    tmp_path: Path,
+    projection: str,
+    expected_issue: str,
+) -> None:
+    """A different scope in any one projection invalidates the whole claim."""
+    artifact = historic_n11_owner_artifact()
+    scope = artifact[projection]["risk_scope"]
+    other = artifact["conformance_ledger_projection"]["risk_scope"]["owner_projection_hash"]
+    assert other != scope["owner_projection_hash"]
+    scope["owner_projection_hash"] = other
+    source = tmp_path / _SOURCE
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text(json.dumps(artifact, sort_keys=True), encoding="utf-8")
+    resolution = GovernedProjectionService(tmp_path).resolve_guarded_source(
+        GuardedProjectionId.CONFIDENCE_LEDGER_RISK_SPEND
+    )
+
+    assert resolution.validation is not None
+    assert resolution.validation.status == "failed"
+    assert expected_issue in resolution.validation.issue_codes
+    assert resolution.source is not None
+    packet = ConfidenceLedgerRiskSpendProjectionService(tmp_path)._project_resolution(resolution)
+    assert isinstance(packet, InvalidConfidenceLedgerRiskSpendPacket)
+    assert packet.availability == "invalid_source"
+    assert packet.absence_reason == "confidence-ledger source failed owner admission"
+    assert packet.source_artifact_content_hash == resolution.source.artifact_content_hash
+    assert (
+        packet.worker_validation_receipt_hash
+        == resolution.validation.worker_validation_receipt_hash
+    )
+
+
+@pytest.mark.parametrize("historical", [False, True], ids=["current", "historical"])
 def test_real_owner_artifact_reaches_available_domain_projection(
     tmp_path: Path,
+    historical: bool,
 ) -> None:
-    _copy_source(tmp_path)
+    if historical:
+        raw = gzip.decompress(_HISTORIC_OWNER_FIXTURE.read_bytes())
+        assert hashlib.sha256(raw).hexdigest() == _HISTORIC_OWNER_FIXTURE_SHA256
+        source = tmp_path / _SOURCE
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_bytes(raw)
+    else:
+        source = _copy_source(tmp_path)
+    expected_hash = hashlib.sha256(source.read_bytes()).hexdigest()
     packet = ConfidenceLedgerRiskSpendProjectionService(tmp_path).get()
 
     assert isinstance(packet, AvailableConfidenceLedgerRiskSpendPacket)
     assert packet.availability == "available"
+    assert packet.source.artifact_content_hash == f"sha256:{expected_hash}"
+    assert packet.source.validation.status == "passed"
+    assert packet.source.validation.issue_codes == ()
+    assert packet.source.validation.source_payload_equal is True
     assert packet.worker_validation_receipt_hash.startswith("sha256:")
     assert packet.payload.registry_content_hash == packet.registry_content_hash
     assert packet.payload.source_projection_hash == packet.frozen_semantic_projection_hash

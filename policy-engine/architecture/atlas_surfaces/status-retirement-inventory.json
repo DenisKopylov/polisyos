@@ -28,9 +28,9 @@
     },
     "generated_client": {
       "canonical_path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
-      "canonical_sha256": "sha256:7aab665d5dbf3b017fbc6bc6b27bca3af30d06939024d035d53da8e15055d659",
+      "canonical_sha256": "sha256:3be04d39f18ff1b89e2eb5d78bf79d9d3031617fc2541661f70872b54d70c877",
       "types_path": "packages/runtime-api-client/types.ts",
-      "types_sha256": "sha256:9a43604169653dd65ad71c3ad8b597a34694b376dec387db99d913055f93694a"
+      "types_sha256": "sha256:94332b5e39eb2d5c1fdb40c87adcc1431cd27ad7694465caf007b1398ab67603"
     }
   },
   "denominators": {
@@ -1305,8 +1305,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/app/authz/AuthzProvider.tsx",
-        "start_line": 41,
-        "end_line": 41,
+        "start_line": 46,
+        "end_line": 46,
         "field_name": "status"
       },
       "literal_members": [
@@ -1379,17 +1379,17 @@
         },
         {
           "path": "apps/runtime-dashboard/src/app/authz/AuthzProvider.test.tsx",
-          "line": 146,
+          "line": 158,
           "kind": "test"
         },
         {
           "path": "apps/runtime-dashboard/src/app/authz/AuthzProvider.tsx",
-          "line": 90,
+          "line": 97,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/app/authz/AuthzProvider.tsx",
-          "line": 174,
+          "line": 225,
           "kind": "prop"
         },
         {
@@ -1429,12 +1429,17 @@
         },
         {
           "path": "apps/runtime-dashboard/src/features/artifacts/routes/ArtifactInspectorPage.tsx",
-          "line": 235,
+          "line": 236,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/clerk/components/ClerkContextCandidate.test.tsx",
-          "line": 71,
+          "line": 136,
+          "kind": "test"
+        },
+        {
+          "path": "apps/runtime-dashboard/src/features/clerk/components/ClerkContextCandidate.test.tsx",
+          "line": 153,
           "kind": "test"
         },
         {
@@ -1489,7 +1494,7 @@
         },
         {
           "path": "apps/runtime-dashboard/src/features/evidence/components/DataIntelligencePanel.tsx",
-          "line": 254,
+          "line": 255,
           "kind": "prop"
         },
         {
@@ -1564,12 +1569,12 @@
         },
         {
           "path": "apps/runtime-dashboard/src/features/runs/components/AmbientTelemetryHud.tsx",
-          "line": 34,
+          "line": 35,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/runs/components/AmbientTelemetryHud.tsx",
-          "line": 40,
+          "line": 41,
           "kind": "prop"
         },
         {
@@ -1579,12 +1584,12 @@
         },
         {
           "path": "apps/runtime-dashboard/src/features/runs/components/DisputeRegistryPanel.tsx",
-          "line": 207,
+          "line": 255,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/runs/components/DisputeRegistryPanel.tsx",
-          "line": 213,
+          "line": 261,
           "kind": "prop"
         },
         {
@@ -1791,7 +1796,7 @@
         },
         {
           "path": "apps/runtime-dashboard/src/features/artifacts/bureaucratic/BureaucraticTemplateBadge.test.tsx",
-          "line": 47,
+          "line": 54,
           "kind": "test"
         },
         {
@@ -1816,7 +1821,7 @@
         },
         {
           "path": "apps/runtime-dashboard/src/features/artifacts/bureaucratic/BureaucraticTemplateBadge.tsx",
-          "line": 47,
+          "line": 48,
           "kind": "prop"
         },
         {
@@ -3480,8 +3485,8 @@
       "definition_kind": "inline",
       "source_span": {
         "path": "apps/runtime-dashboard/src/shared/ui/authored-text/AuthorshipProvider.tsx",
-        "start_line": 46,
-        "end_line": 46,
+        "start_line": 50,
+        "end_line": 50,
         "field_name": "trustDisplayMode"
       },
       "literal_members": [
@@ -5355,8 +5360,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/api/validators.ts",
-        "start_line": 148,
-        "end_line": 149,
+        "start_line": 149,
+        "end_line": 150,
         "declaration_name": "DataViewRequestProfileStatus"
       },
       "literal_members": [
@@ -5469,8 +5474,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/artifacts/components/PolicyBundleView.tsx",
-        "start_line": 22,
-        "end_line": 22,
+        "start_line": 26,
+        "end_line": 26,
         "declaration_name": "EditionStatus"
       },
       "literal_members": [
@@ -5558,8 +5563,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/runs/routes/tabs/OverviewTab.tsx",
-        "start_line": 966,
-        "end_line": 969,
+        "start_line": 958,
+        "end_line": 961,
         "field_name": "artifactStatus"
       },
       "literal_members": [
@@ -6436,8 +6441,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/evidence/components/DataIntelligencePanel.tsx",
-        "start_line": 95,
-        "end_line": 107,
+        "start_line": 93,
+        "end_line": 105,
         "field_name": "status"
       },
       "literal_members": [
@@ -7670,8 +7675,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/runs/components/GovernanceReport.tsx",
-        "start_line": 24,
-        "end_line": 24,
+        "start_line": 29,
+        "end_line": 29,
         "field_name": "status"
       },
       "literal_members": [
@@ -7893,8 +7898,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/api/validators.ts",
-        "start_line": 5359,
-        "end_line": 5375,
+        "start_line": 5360,
+        "end_line": 5376,
         "declaration_name": "n6TerminalStopProjections"
       },
       "literal_members": [
@@ -8545,8 +8550,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/runs/domain/disputes.ts",
-        "start_line": 13,
-        "end_line": 13,
+        "start_line": 14,
+        "end_line": 14,
         "field_name": "authorityPurpose"
       },
       "literal_members": [

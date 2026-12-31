@@ -72,17 +72,17 @@ Required promotion evidence in `ops/migrations/migration-contracts.toml`: `["sou
 
 | Artifact | Owner | Route | Version pairs | Class | CLI | Implementation | Source file |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| policy_ir | team-ir | versioned | [["1.0","1.0"]] | ir | polisyos-tools migrations migrate policy_ir | polisyos.ir.migrations.migrate_policy_ir | src/polisyos/ir/migrations/__init__.py |
-| dataset_manifest | team-fabric | versioned | [["0.9","1.0"],["1.0","1.0"]] | api_schemas | polisyos-tools migrations migrate dataset_manifest | polisyos.fabric.identity.migrations.migrate_manifest_0_9_to_1_0 | src/polisyos/fabric/identity/migrations.py |
-| run_manifest | team-runtime | path_only | [] | runtime_state | polisyos-tools migrations migrate run_manifest | polisyos.runtime.manifest_migrations.migrate_run_manifest_paths | src/polisyos/runtime/manifest_migrations.py |
-| duckdb_to_postgresql | team-platform | database_copy | [] | db | polisyos-tools migrations migrate-duckdb-to-pg | tools.ops_runners.migrations.migrate_duckdb_to_pg | tools/ops_runners/migrations/migrate_duckdb_to_pg.py |
+| policy_ir | team-ir | versioned | [["1.0","1.0"]] | ir | polisyos-tools migrations migrate policy_ir | polisyos.ir.migrations.migrate_policy_ir | `src/polisyos/ir/migrations/__init__.py` |
+| dataset_manifest | team-fabric | versioned | [["0.9","1.0"],["1.0","1.0"]] | api_schemas | polisyos-tools migrations migrate dataset_manifest | polisyos.fabric.identity.migrations.migrate_manifest_0_9_to_1_0 | `src/polisyos/fabric/identity/migrations.py` |
+| run_manifest | team-runtime | path_only | [] | runtime_state | polisyos-tools migrations migrate run_manifest | polisyos.runtime.manifest_migrations.migrate_run_manifest_paths | `src/polisyos/runtime/manifest_migrations.py` |
+| duckdb_to_postgresql | team-platform | database_copy | [] | db | polisyos-tools migrations migrate-duckdb-to-pg | tools.ops_runners.migrations.migrate_duckdb_to_pg | `tools/ops_runners/migrations/migrate_duckdb_to_pg.py` |
 
 ### Registered owner routes outside helper bindings
 
 | Artifact | Owner | Version owner | Route | Implementation | Version source | Version pairs | Registry scope | Default edges | Source file |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| record_session | team-fabric | team-fabric | owner_rule | polisyos.fabric.data_plane.record_session_migration.migrate_record_session_1_to_2 | selected_manifest.artifact_schema.version | [["1.0","2.0"]] | owner_migration_function | [] | src/polisyos/fabric/data_plane/record_session_migration.py |
-| data_forge_schema_graph | team-data-forge | team-data-forge | per_call_graph | polisyos.data_forge.kernel.schemas.migrations.SchemaMigrationRegistry | payload.schema_version | [] | trusted_application_instance | [] | src/polisyos/data_forge/kernel/schemas/migrations.py |
+| record_session | team-fabric | team-fabric | owner_rule | polisyos.fabric.data_plane.record_session_migration.migrate_record_session_1_to_2 | selected_manifest.artifact_schema.version | [["1.0","2.0"]] | owner_migration_function | [] | `src/polisyos/fabric/data_plane/record_session_migration.py` |
+| data_forge_schema_graph | team-data-forge | team-data-forge | per_call_graph | polisyos.data_forge.kernel.schemas.migrations.SchemaMigrationRegistry | payload.schema_version | [] | trusted_application_instance | [] | `src/polisyos/data_forge/kernel/schemas/migrations.py` |
 
 `prepare_graph` follows the registered owner. Validate and dry-run one exact graph using a caller-owned registry instance.
 
@@ -109,8 +109,8 @@ Run the worker with isolated Python and a separately enforced network policy.
 
 | Environment input (raw bytes) | SHA-256 |
 | --- | --- |
-| pyproject.toml | 4c71028aced557721345961dd6a8dc4ddd373a1b748ed3bf02fc899fe159ce16 |
-| uv.lock | f5f51b705b7a83ccdde0b40e7271a06fdaf65180f070a0d7fb7b64cf28cce1f4 |
+| pyproject.toml | a072e957d833a653345bceca172af360ac45215552aa22fe4506fdc03d55d0bb |
+| uv.lock | 272d395fb1962e24997a7b4b2e2428d167035a0178389316914705caeef0e5a0 |
 
 Generation options registered under the isolated generation group: `["--actor","--batch-size","--dry-run","--event-time","--expected-database","--expected-plan","--generation","--pg-dsn-env","--record-time","--source-cas","--tenant-id"]`. Other CLI options include environment preflight `["--check-environment"]`.
 
@@ -176,371 +176,374 @@ assertion in it still requires the evidence owner's current decision.
 
 Schema SHA-256 `c831f088b71eeb29c3072c36d02354cdfced095c8bdb074eac76b4d7f1954315`. Model owner SHA-256 `5bcf417505e49dbec154df377cf57fbff54b60f7c615473923ecbc080eb81f2a`. Persistence source and syntax tree SHA-256 `32a56cf616ff99b15453608606288877d47e0c6bb751953d091eee1225542cfd` / `d58c75d6015a8ade1b03c75ba058f3758f7f275d04f75a8819870fa6f409f466`. Migration contract SHA-256 `86999fc77b4c4d0e237268d152a077c993b7ad1caea6df1ae21963d02810d960`.
 
-??? example "Complete receipt schema"
+<details markdown="1">
+<summary>Complete receipt schema</summary>
 
-    ```json
-    {
-      "$defs": {
-        "ArtifactID": {
-          "description": "Represent a normalized CAS identifier in `sha256:<64hex>` form.\n\nThe `sha256:` prefix and lowercase 64-hex digest are part of the stable ABI\nused in manifests, runtime URLs, CLI arguments, and signature statements.",
-          "maxLength": 71,
-          "minLength": 71,
-          "pattern": "^sha256:[0-9A-Fa-f]{64}$",
-          "title": "ArtifactID",
-          "type": "string"
-        },
-        "MigrationEnvironment": {
-          "additionalProperties": false,
-          "description": "Record the offline interpreter, lock and actual components of the selected route.",
-          "properties": {
-            "components": {
-              "items": {
-                "$ref": "#/$defs/_Component"
-              },
-              "minItems": 1,
-              "title": "Components",
-              "type": "array"
-            },
-            "deps_lock_hash": {
-              "$ref": "#/$defs/_Digest"
-            },
-            "platform": {
-              "$ref": "#/$defs/_Text"
-            },
-            "profile": {
-              "enum": [
-                "migrations",
-                "local_rehearsal"
-              ],
-              "title": "Profile",
-              "type": "string"
-            },
-            "project_sha256": {
-              "$ref": "#/$defs/_Digest"
-            },
-            "python": {
-              "$ref": "#/$defs/_Text"
-            }
-          },
-          "required": [
-            "profile",
-            "project_sha256",
-            "python",
-            "platform",
-            "deps_lock_hash",
-            "components"
-          ],
-          "title": "MigrationEnvironment",
-          "type": "object"
-        },
-        "MigrationMaterial": {
-          "additionalProperties": false,
-          "description": "Pin both raw bytes and a single versioned view of those bytes.",
-          "properties": {
-            "payload_sha256": {
-              "$ref": "#/$defs/_Digest"
-            },
-            "ref": {
-              "$ref": "#/$defs/SelectedArtifactRef"
-            },
-            "schema_name": {
-              "$ref": "#/$defs/_Text"
-            },
-            "schema_version": {
-              "$ref": "#/$defs/_Text"
-            }
-          },
-          "required": [
-            "ref",
-            "schema_name",
-            "schema_version",
-            "payload_sha256"
-          ],
-          "title": "MigrationMaterial",
-          "type": "object"
-        },
-        "MigrationRefusal": {
-          "additionalProperties": false,
-          "description": "Preserve a blocked or failed attempt without an apparent target.",
-          "properties": {
-            "outcome": {
-              "enum": [
-                "blocked",
-                "error"
-              ],
-              "title": "Outcome",
-              "type": "string"
-            },
-            "reason": {
-              "$ref": "#/$defs/_Text"
-            }
-          },
-          "required": [
-            "outcome",
-            "reason"
-          ],
-          "title": "MigrationRefusal",
-          "type": "object"
-        },
-        "MigrationRule": {
-          "additionalProperties": false,
-          "description": "Identify the registered transformation, separately from the wire schema.",
-          "properties": {
-            "converter": {
-              "$ref": "#/$defs/_Text"
-            },
-            "family": {
-              "$ref": "#/$defs/_Text"
-            },
-            "owner": {
-              "$ref": "#/$defs/_Text"
-            },
-            "source_version": {
-              "$ref": "#/$defs/_Text"
-            },
-            "target_version": {
-              "$ref": "#/$defs/_Text"
-            },
-            "version": {
-              "$ref": "#/$defs/_Text"
-            }
-          },
-          "required": [
-            "family",
-            "owner",
-            "converter",
-            "version",
-            "source_version",
-            "target_version"
-          ],
-          "title": "MigrationRule",
-          "type": "object"
-        },
-        "MigrationStatus": {
-          "additionalProperties": false,
-          "description": "Retain one source observation at its original location, without composing verdicts.",
-          "properties": {
-            "location": {
-              "$ref": "#/$defs/_Text"
-            },
-            "status": {
-              "enum": [
-                "current",
-                "active",
-                "stale",
-                "partial",
-                "contested",
-                "revoked",
-                "reissued",
-                "superseded",
-                "withdrawn",
-                "warning",
-                "review_required",
-                "requires_human_review",
-                "blocked",
-                "limited",
-                "admissible",
-                "publishable"
-              ],
-              "title": "Status",
-              "type": "string"
-            }
-          },
-          "required": [
-            "location",
-            "status"
-          ],
-          "title": "MigrationStatus",
-          "type": "object"
-        },
-        "MigrationSuccess": {
-          "additionalProperties": false,
-          "description": "Represent a completed conversion only.",
-          "properties": {
-            "outcome": {
-              "const": "converted",
-              "title": "Outcome",
-              "type": "string"
-            },
-            "target": {
-              "$ref": "#/$defs/MigrationMaterial"
-            }
-          },
-          "required": [
-            "outcome",
-            "target"
-          ],
-          "title": "MigrationSuccess",
-          "type": "object"
-        },
-        "SelectedArtifactRef": {
-          "additionalProperties": false,
-          "description": "Require a concrete immutable CAS manifest profile at this boundary.",
-          "properties": {
-            "artifact_id": {
-              "$ref": "#/$defs/ArtifactID"
-            },
-            "kind": {
-              "title": "Kind",
-              "type": "string"
-            },
-            "manifest_profile_sha256": {
-              "pattern": "^sha256:[0-9a-f]{64}$",
-              "title": "Manifest Profile Sha256",
-              "type": "string"
-            },
-            "media_type": {
-              "title": "Media Type",
-              "type": "string"
-            }
-          },
-          "required": [
-            "artifact_id",
-            "kind",
-            "media_type",
-            "manifest_profile_sha256"
-          ],
-          "title": "SelectedArtifactRef",
-          "type": "object"
-        },
-        "_Component": {
-          "pattern": "^[a-z0-9][a-z0-9.-]*==[^=\\s]+$",
-          "type": "string"
-        },
-        "_Digest": {
-          "pattern": "^sha256:[0-9a-f]{64}$",
-          "type": "string"
-        },
-        "_Text": {
-          "minLength": 1,
-          "pattern": "\\S",
-          "type": "string"
-        }
-      },
+```json
+{
+  "$defs": {
+    "ArtifactID": {
+      "description": "Represent a normalized CAS identifier in `sha256:<64hex>` form.\n\nThe `sha256:` prefix and lowercase 64-hex digest are part of the stable ABI\nused in manifests, runtime URLs, CLI arguments, and signature statements.",
+      "maxLength": 71,
+      "minLength": 71,
+      "pattern": "^sha256:[0-9A-Fa-f]{64}$",
+      "title": "ArtifactID",
+      "type": "string"
+    },
+    "MigrationEnvironment": {
       "additionalProperties": false,
-      "description": "Record a single migration event. Its selected CAS reference is its external ID.",
+      "description": "Record the offline interpreter, lock and actual components of the selected route.",
       "properties": {
-        "actor": {
-          "$ref": "#/$defs/_Text"
-        },
-        "audience": {
-          "const": "migration_auditor",
-          "title": "Audience",
-          "type": "string"
-        },
-        "cell_id": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/_Text"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "environment": {
-          "$ref": "#/$defs/MigrationEnvironment"
-        },
-        "event_time": {
-          "format": "date-time",
-          "title": "Event Time",
-          "type": "string"
-        },
-        "may_not_use_for": {
-          "maxItems": 3,
-          "minItems": 3,
-          "prefixItems": [
-            {
-              "const": "source_admission",
-              "type": "string"
-            },
-            {
-              "const": "publication",
-              "type": "string"
-            },
-            {
-              "const": "execution",
-              "type": "string"
-            }
-          ],
-          "title": "May Not Use For",
-          "type": "array"
-        },
-        "origin": {
-          "$ref": "#/$defs/_Text"
-        },
-        "purpose": {
-          "const": "migration_verification",
-          "title": "Purpose",
-          "type": "string"
-        },
-        "record_time": {
-          "format": "date-time",
-          "title": "Record Time",
-          "type": "string"
-        },
-        "result": {
-          "discriminator": {
-            "mapping": {
-              "blocked": "#/$defs/MigrationRefusal",
-              "converted": "#/$defs/MigrationSuccess",
-              "error": "#/$defs/MigrationRefusal"
-            },
-            "propertyName": "outcome"
-          },
-          "oneOf": [
-            {
-              "$ref": "#/$defs/MigrationSuccess"
-            },
-            {
-              "$ref": "#/$defs/MigrationRefusal"
-            }
-          ],
-          "title": "Result"
-        },
-        "rule": {
-          "$ref": "#/$defs/MigrationRule"
-        },
-        "schema_version": {
-          "const": "1.0",
-          "title": "Schema Version",
-          "type": "string"
-        },
-        "source": {
-          "$ref": "#/$defs/MigrationMaterial"
-        },
-        "source_statuses": {
+        "components": {
           "items": {
-            "$ref": "#/$defs/MigrationStatus"
+            "$ref": "#/$defs/_Component"
           },
-          "title": "Source Statuses",
+          "minItems": 1,
+          "title": "Components",
           "type": "array"
         },
-        "tenant_id": {
+        "deps_lock_hash": {
+          "$ref": "#/$defs/_Digest"
+        },
+        "platform": {
+          "$ref": "#/$defs/_Text"
+        },
+        "profile": {
+          "enum": [
+            "migrations",
+            "local_rehearsal"
+          ],
+          "title": "Profile",
+          "type": "string"
+        },
+        "project_sha256": {
+          "$ref": "#/$defs/_Digest"
+        },
+        "python": {
           "$ref": "#/$defs/_Text"
         }
       },
       "required": [
-        "schema_version",
-        "source",
-        "rule",
-        "environment",
-        "actor",
-        "origin",
-        "tenant_id",
-        "audience",
-        "purpose",
-        "may_not_use_for",
-        "event_time",
-        "record_time",
-        "source_statuses",
-        "result"
+        "profile",
+        "project_sha256",
+        "python",
+        "platform",
+        "deps_lock_hash",
+        "components"
       ],
-      "title": "MigrationReceipt",
+      "title": "MigrationEnvironment",
       "type": "object"
+    },
+    "MigrationMaterial": {
+      "additionalProperties": false,
+      "description": "Pin both raw bytes and a single versioned view of those bytes.",
+      "properties": {
+        "payload_sha256": {
+          "$ref": "#/$defs/_Digest"
+        },
+        "ref": {
+          "$ref": "#/$defs/SelectedArtifactRef"
+        },
+        "schema_name": {
+          "$ref": "#/$defs/_Text"
+        },
+        "schema_version": {
+          "$ref": "#/$defs/_Text"
+        }
+      },
+      "required": [
+        "ref",
+        "schema_name",
+        "schema_version",
+        "payload_sha256"
+      ],
+      "title": "MigrationMaterial",
+      "type": "object"
+    },
+    "MigrationRefusal": {
+      "additionalProperties": false,
+      "description": "Preserve a blocked or failed attempt without an apparent target.",
+      "properties": {
+        "outcome": {
+          "enum": [
+            "blocked",
+            "error"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/_Text"
+        }
+      },
+      "required": [
+        "outcome",
+        "reason"
+      ],
+      "title": "MigrationRefusal",
+      "type": "object"
+    },
+    "MigrationRule": {
+      "additionalProperties": false,
+      "description": "Identify the registered transformation, separately from the wire schema.",
+      "properties": {
+        "converter": {
+          "$ref": "#/$defs/_Text"
+        },
+        "family": {
+          "$ref": "#/$defs/_Text"
+        },
+        "owner": {
+          "$ref": "#/$defs/_Text"
+        },
+        "source_version": {
+          "$ref": "#/$defs/_Text"
+        },
+        "target_version": {
+          "$ref": "#/$defs/_Text"
+        },
+        "version": {
+          "$ref": "#/$defs/_Text"
+        }
+      },
+      "required": [
+        "family",
+        "owner",
+        "converter",
+        "version",
+        "source_version",
+        "target_version"
+      ],
+      "title": "MigrationRule",
+      "type": "object"
+    },
+    "MigrationStatus": {
+      "additionalProperties": false,
+      "description": "Retain one source observation at its original location, without composing verdicts.",
+      "properties": {
+        "location": {
+          "$ref": "#/$defs/_Text"
+        },
+        "status": {
+          "enum": [
+            "current",
+            "active",
+            "stale",
+            "partial",
+            "contested",
+            "revoked",
+            "reissued",
+            "superseded",
+            "withdrawn",
+            "warning",
+            "review_required",
+            "requires_human_review",
+            "blocked",
+            "limited",
+            "admissible",
+            "publishable"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "location",
+        "status"
+      ],
+      "title": "MigrationStatus",
+      "type": "object"
+    },
+    "MigrationSuccess": {
+      "additionalProperties": false,
+      "description": "Represent a completed conversion only.",
+      "properties": {
+        "outcome": {
+          "const": "converted",
+          "title": "Outcome",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/MigrationMaterial"
+        }
+      },
+      "required": [
+        "outcome",
+        "target"
+      ],
+      "title": "MigrationSuccess",
+      "type": "object"
+    },
+    "SelectedArtifactRef": {
+      "additionalProperties": false,
+      "description": "Require a concrete immutable CAS manifest profile at this boundary.",
+      "properties": {
+        "artifact_id": {
+          "$ref": "#/$defs/ArtifactID"
+        },
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "manifest_profile_sha256": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Manifest Profile Sha256",
+          "type": "string"
+        },
+        "media_type": {
+          "title": "Media Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "artifact_id",
+        "kind",
+        "media_type",
+        "manifest_profile_sha256"
+      ],
+      "title": "SelectedArtifactRef",
+      "type": "object"
+    },
+    "_Component": {
+      "pattern": "^[a-z0-9][a-z0-9.-]*==[^=\\s]+$",
+      "type": "string"
+    },
+    "_Digest": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "_Text": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
     }
-    ```
+  },
+  "additionalProperties": false,
+  "description": "Record a single migration event. Its selected CAS reference is its external ID.",
+  "properties": {
+    "actor": {
+      "$ref": "#/$defs/_Text"
+    },
+    "audience": {
+      "const": "migration_auditor",
+      "title": "Audience",
+      "type": "string"
+    },
+    "cell_id": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/_Text"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "environment": {
+      "$ref": "#/$defs/MigrationEnvironment"
+    },
+    "event_time": {
+      "format": "date-time",
+      "title": "Event Time",
+      "type": "string"
+    },
+    "may_not_use_for": {
+      "maxItems": 3,
+      "minItems": 3,
+      "prefixItems": [
+        {
+          "const": "source_admission",
+          "type": "string"
+        },
+        {
+          "const": "publication",
+          "type": "string"
+        },
+        {
+          "const": "execution",
+          "type": "string"
+        }
+      ],
+      "title": "May Not Use For",
+      "type": "array"
+    },
+    "origin": {
+      "$ref": "#/$defs/_Text"
+    },
+    "purpose": {
+      "const": "migration_verification",
+      "title": "Purpose",
+      "type": "string"
+    },
+    "record_time": {
+      "format": "date-time",
+      "title": "Record Time",
+      "type": "string"
+    },
+    "result": {
+      "discriminator": {
+        "mapping": {
+          "blocked": "#/$defs/MigrationRefusal",
+          "converted": "#/$defs/MigrationSuccess",
+          "error": "#/$defs/MigrationRefusal"
+        },
+        "propertyName": "outcome"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/MigrationSuccess"
+        },
+        {
+          "$ref": "#/$defs/MigrationRefusal"
+        }
+      ],
+      "title": "Result"
+    },
+    "rule": {
+      "$ref": "#/$defs/MigrationRule"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source": {
+      "$ref": "#/$defs/MigrationMaterial"
+    },
+    "source_statuses": {
+      "items": {
+        "$ref": "#/$defs/MigrationStatus"
+      },
+      "title": "Source Statuses",
+      "type": "array"
+    },
+    "tenant_id": {
+      "$ref": "#/$defs/_Text"
+    }
+  },
+  "required": [
+    "schema_version",
+    "source",
+    "rule",
+    "environment",
+    "actor",
+    "origin",
+    "tenant_id",
+    "audience",
+    "purpose",
+    "may_not_use_for",
+    "event_time",
+    "record_time",
+    "source_statuses",
+    "result"
+  ],
+  "title": "MigrationReceipt",
+  "type": "object"
+}
+```
+
+</details>
 
 MigrationEnvironment schema SHA-256 `fd2dcc5dbbb643955c8e8a4d22c90bf9a84511df5f123dbcd8c0ce3861afeb0b`. The source manifest below binds CLI, generation, environment, resolver, bridge and registered converter files; environment inputs are hashed from raw bytes.
 
@@ -548,31 +551,31 @@ MigrationEnvironment schema SHA-256 `fd2dcc5dbbb643955c8e8a4d22c90bf9a84511df5f1
 
 | Owner input | SHA-256 |
 | --- | --- |
-| schemas/runtime_api_v1.openapi.json | bb28755387f01289606a93c173345f08965e08c6bea7a5ad78add6c1a56b686c |
-| src/polisyos/runtime/http/services/human_decision_contracts.py | 521084897fe23670567c19427e83203d098a113a6cf4346fab3566be52ac604e |
-| src/polisyos/runtime/http/routes/human_decisions.py | 841a4e6a0b2d83d05e8f828a3e6c3b967ccac6d8c0cbc7509dc10d5849c5581d |
-| src/polisyos/core/contracts/migration.py | 5bcf417505e49dbec154df377cf57fbff54b60f7c615473923ecbc080eb81f2a |
-| src/polisyos/core/contracts/owned_attempt_anchor.py | 8aac55d69983ad38e99a3bf6de3674a1f227f074d3e077a7734557ab64c30e1b |
-| src/polisyos/core/artifacts/manifest.py | cdcc887c965b2d7931306b74e5a88e39b761c82eb463c9438f61f43c6320e0bd |
-| src/polisyos/core/artifacts/ids.py | aa5afce546e366cee7a2c18e0d8a4045a001279f3ea8aa43e06bd72ffa2d7e59 |
-| src/polisyos/runtime/persistence/migration.py | 32a56cf616ff99b15453608606288877d47e0c6bb751953d091eee1225542cfd |
-| src/polisyos/fabric/data_plane/record_session_migration.py | 51f4df9c57d920ce52706e2e70ee39747cb8418d92235e4b896f99213c5d86e8 |
-| src/polisyos/fabric/data_plane/replay_store.py | c995093776c93000cda7798e22c152d0d769976a318b3282c1765cf2b182f138 |
+| schemas/runtime_api_v1.openapi.json | 3fd366bcb613f45370d7a85277093e85abeae3d56b8f499597e00644cc43395b |
+| `src/polisyos/runtime/http/services/human_decision_contracts.py` | 521084897fe23670567c19427e83203d098a113a6cf4346fab3566be52ac604e |
+| `src/polisyos/runtime/http/routes/human_decisions.py` | 841a4e6a0b2d83d05e8f828a3e6c3b967ccac6d8c0cbc7509dc10d5849c5581d |
+| `src/polisyos/core/contracts/migration.py` | 5bcf417505e49dbec154df377cf57fbff54b60f7c615473923ecbc080eb81f2a |
+| `src/polisyos/core/contracts/owned_attempt_anchor.py` | 8aac55d69983ad38e99a3bf6de3674a1f227f074d3e077a7734557ab64c30e1b |
+| `src/polisyos/core/artifacts/manifest.py` | 27e7486fbc7cc97f2feef7f2f3ea6ea8c560136e3caf7d006b0047c33b87149d |
+| `src/polisyos/core/artifacts/ids.py` | aa5afce546e366cee7a2c18e0d8a4045a001279f3ea8aa43e06bd72ffa2d7e59 |
+| `src/polisyos/runtime/persistence/migration.py` | 32a56cf616ff99b15453608606288877d47e0c6bb751953d091eee1225542cfd |
+| `src/polisyos/fabric/data_plane/record_session_migration.py` | 51f4df9c57d920ce52706e2e70ee39747cb8418d92235e4b896f99213c5d86e8 |
+| `src/polisyos/fabric/data_plane/replay_store.py` | c995093776c93000cda7798e22c152d0d769976a318b3282c1765cf2b182f138 |
 | ops/migrations/migration-contracts.toml | 86999fc77b4c4d0e237268d152a077c993b7ad1caea6df1ae21963d02810d960 |
-| tools/ops_runners/migrations/contracts.py | 291b3acf73da14e75904296cf8810b485efeafe3c4eeffa6b0e408b4b82955ff |
-| tools/ops_runners/migrations/migrate.py | b0dd7969a43900c83aeb870fe1c0ee4f1ce2fbd0cc7423277f310736507a6aeb |
-| tools/ops_runners/migrations/generation.py | 5ca83b833f553b579d71e7baa94f6ca0f29aa8e887d8ea6f20ea55003cbdaa4d |
-| tools/ops_runners/migrations/environment.py | e8edb1b08196e057a26a389b417c4a302d5d07fda13e8005a987b8825b3a3289 |
-| tools/ops_runners/migrations/session.py | 0df14ee746ae922ccc295cf4c49a8adac9a4c1b65c5c5f959d00d35210115cdb |
-| tools/ops_runners/migrations/data_forge.py | 8571bf05641c8de7fa1e180dcacda54c34f87b2a3a913fd118781fe523d89d33 |
-| tools/ops_runners/migrations/references.py | e8746d2c21ac39e74f975038c5c5c26bcc5fb7f5f68bd225a3045709e16c3cac |
-| tools/ops_runners/migrations/selected_session.py | 65f5f4375abd95b2297dae7183290ce10540099323641ce5493f5cba9b5b9c12 |
-| src/polisyos/core/artifacts/store.py | 02ebe1cdbf3c58f1ff94393d8f046c1c1b2817e484a432be58e8e28201ce502b |
-| src/polisyos/data_forge/kernel/schemas/migrations.py | 51fc6ebacfdbe3c310ccc45ac152fd484c9d97fd13dd3e5c4f5107531051d4b2 |
-| src/polisyos/fabric/identity/migrations.py | 4b98c26cb9e2b105417c88a001b9107ceb4f5295fc980f605d1105c8ee5123b9 |
-| src/polisyos/ir/migrations/__init__.py | 0b53a71e9b145a1422e7e745fb80e4607df308a42824341a667d6609dc930da0 |
-| src/polisyos/runtime/manifest_migrations.py | 5271322b277c106141cb003a311672ec5d71242ea795f66190e3d57910ef256e |
-| tools/ops_runners/migrations/migrate_duckdb_to_pg.py | bec5eb5d66d31abf0bd51bda66dbe4d4764284b045185732eb045d96b39cbaa3 |
+| `tools/ops_runners/migrations/contracts.py` | 291b3acf73da14e75904296cf8810b485efeafe3c4eeffa6b0e408b4b82955ff |
+| `tools/ops_runners/migrations/migrate.py` | b0dd7969a43900c83aeb870fe1c0ee4f1ce2fbd0cc7423277f310736507a6aeb |
+| `tools/ops_runners/migrations/generation.py` | 5ca83b833f553b579d71e7baa94f6ca0f29aa8e887d8ea6f20ea55003cbdaa4d |
+| `tools/ops_runners/migrations/environment.py` | e8edb1b08196e057a26a389b417c4a302d5d07fda13e8005a987b8825b3a3289 |
+| `tools/ops_runners/migrations/session.py` | 0df14ee746ae922ccc295cf4c49a8adac9a4c1b65c5c5f959d00d35210115cdb |
+| `tools/ops_runners/migrations/data_forge.py` | 8571bf05641c8de7fa1e180dcacda54c34f87b2a3a913fd118781fe523d89d33 |
+| `tools/ops_runners/migrations/references.py` | e8746d2c21ac39e74f975038c5c5c26bcc5fb7f5f68bd225a3045709e16c3cac |
+| `tools/ops_runners/migrations/selected_session.py` | 65f5f4375abd95b2297dae7183290ce10540099323641ce5493f5cba9b5b9c12 |
+| `src/polisyos/core/artifacts/store.py` | 6ccdf509764a83faf7a51b80c69d257839de2f0c70108408fa322fd504cae262 |
+| `src/polisyos/data_forge/kernel/schemas/migrations.py` | 51fc6ebacfdbe3c310ccc45ac152fd484c9d97fd13dd3e5c4f5107531051d4b2 |
+| `src/polisyos/fabric/identity/migrations.py` | 4b98c26cb9e2b105417c88a001b9107ceb4f5295fc980f605d1105c8ee5123b9 |
+| `src/polisyos/ir/migrations/__init__.py` | 0b53a71e9b145a1422e7e745fb80e4607df308a42824341a667d6609dc930da0 |
+| `src/polisyos/runtime/manifest_migrations.py` | 5271322b277c106141cb003a311672ec5d71242ea795f66190e3d57910ef256e |
+| `tools/ops_runners/migrations/migrate_duckdb_to_pg.py` | bec5eb5d66d31abf0bd51bda66dbe4d4764284b045185732eb045d96b39cbaa3 |
 
 Regenerate only these contract blocks with `uv run --offline python -m tools.quality.validation.check_docs_accuracy --write-contract-docs --repo-root .`. Migration execution and approval are separate operations.
 <!-- END POLICYOS GENERATED: migration-receipt-lifecycle -->

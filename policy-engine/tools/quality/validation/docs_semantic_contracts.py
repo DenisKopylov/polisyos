@@ -9,6 +9,7 @@ import json
 import sys
 import tomllib
 from collections.abc import Mapping
+from html import escape
 from pathlib import Path
 from typing import Any
 
@@ -305,13 +306,17 @@ def _docstring(source: str, name: str) -> str:
 def _cell(value: Any) -> str:
     if isinstance(value, (list, dict, tuple)):
         value = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return str(value).replace("|", "&#124;").replace("\n", "<br>")
+    text = str(value).replace("|", "&#124;").replace("\n", "<br>")
+    # Double underscores in Python module names otherwise render as emphasis.
+    if text.endswith(".py") and "`" not in text:
+        return f"`{text}`"
+    return text
 
 
 def _schema_details(label: str, value: dict[str, Any]) -> str:
     """Keep a complete machine-readable schema available below the short field guide."""
     code = "```json\n" + canonical_json(value) + "\n```"
-    return f'??? example "{label}"\n\n' + "\n".join("    " + line for line in code.splitlines())
+    return f'<details markdown="1">\n<summary>{escape(label)}</summary>\n\n{code}\n\n</details>'
 
 
 def _table(headers: tuple[str, ...], rows: list[tuple[Any, ...]]) -> str:

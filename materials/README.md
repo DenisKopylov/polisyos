@@ -25,6 +25,10 @@ We include the large self-contained reader so readers can search its 2,083
 sections, including 269 thematic syntheses, without installing software or
 running the collection tools. The Markdown notes remain available individually.
 
+The [method and evidence catalogue](PolicyOS_Работа_1_2/17/Методы%20и%20основания.html)
+records 416 method versions and seven shared components. Its review states
+and historical source revision limit what can be inferred from a match.
+
 ## What this edition preserves
 
 - **Baseline 1.2** holds 567 tasks in 37 blocks. The original graph has SHA-256

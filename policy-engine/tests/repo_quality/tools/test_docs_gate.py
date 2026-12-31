@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import subprocess
+from html import unescape
 from pathlib import Path
 
 import pytest
@@ -804,6 +806,24 @@ def test_openapi_contract_closure_includes_transitive_status_semantics() -> None
         "blocked",
         "available",
     ]
+
+
+def test_contract_markdown_preserves_schema_and_literal_python_paths() -> None:
+    """A rendered contract must preserve the same identifiers and complete JSON."""
+    markdown = pytest.importorskip("markdown")
+    schema = {"value": {"enum": ["blocked", "x < y & z"]}}
+    path = "src/polisyos/ir/migrations/__init__.py"
+    details = docs_semantic_contracts._schema_details("Contract", schema)
+    table = docs_semantic_contracts._table(("Source file",), [(path,)])
+    page = markdown.markdown(
+        f"{details}\n\n{table}", extensions=["md_in_html", "fenced_code", "tables"]
+    )
+    assert "<summary>Contract</summary>" in page
+    assert f"<code>{path}</code>" in page
+    start = '<code class="language-json">'
+    assert start in page
+    rendered = page.split(start, 1)[1].split("</code>", 1)[0]
+    assert json.loads(unescape(rendered)) == schema
 
 
 def test_stale_generated_content_fails_when_headings_and_links_are_unchanged() -> None:

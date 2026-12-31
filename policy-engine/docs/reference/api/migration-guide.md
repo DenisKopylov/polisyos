@@ -18,16 +18,16 @@ Validation:
 
 ## Current Client Expectations
 
-| Surface                    | Old assumption                                    | Current contract                                                                |
-| -------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------- |
-| Authentication             | Local/dev could silently receive fixture identity | Missing claims fail closed unless an explicit dev flag enables fixture identity |
-| Artifact reads             | JSON preview was the implicit only mode           | Use content negotiation for preview vs raw bytes                                |
-| Immutable artifact caching | Clients had to poll blindly                       | Use `ETag`, `Last-Modified`, and `Cache-Control`                                |
-| High-fanout dashboards     | Fetch one run or artifact at a time               | Prefer `POST /api/v1/runs/batch` and `POST /api/v1/artifacts/batch`             |
-| Lineage profile binding      | A lineage ID alone identifies the full artifact view | Send the selected artifact ref and run; admit trust only on an exact profile/run/origin/time match |
-| Write retries              | Client retries could create duplicates            | Reuse `X-Idempotency-Key` on supported mutation routes                          |
-| Deprecation visibility     | Docs or release notes only                        | Watch `Deprecation`, `Sunset`, and `Link` headers                               |
-| Live streams               | Polling/backpressure policy was implicit          | Respect `X-SSE-Flow-Control` and bounded server budgets                         |
+| Surface                    | Old assumption                                       | Current contract                                                                                   |
+| -------------------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Authentication             | Local/dev could silently receive fixture identity    | Missing claims fail closed unless an explicit dev flag enables fixture identity                    |
+| Artifact reads             | JSON preview was the implicit only mode              | Use content negotiation for preview vs raw bytes                                                   |
+| Immutable artifact caching | Clients had to poll blindly                          | Use `ETag`, `Last-Modified`, and `Cache-Control`                                                   |
+| High-fanout dashboards     | Fetch one run or artifact at a time                  | Prefer `POST /api/v1/runs/batch` and `POST /api/v1/artifacts/batch`                                |
+| Lineage profile binding    | A lineage ID alone identifies the full artifact view | Send the selected artifact ref and run; admit trust only on an exact profile/run/origin/time match |
+| Write retries              | Client retries could create duplicates               | Reuse `X-Idempotency-Key` on supported mutation routes                                             |
+| Deprecation visibility     | Docs or release notes only                           | Watch `Deprecation`, `Sunset`, and `Link` headers                                                  |
+| Live streams               | Polling/backpressure policy was implicit             | Respect `X-SSE-Flow-Control` and bounded server budgets                                            |
 
 The committed OpenAPI snapshot is canonical for schema-described generated
 client operations. Run live-stream routes are schema-hidden and should
@@ -237,7 +237,7 @@ Clients reading `policyos.runtime.human_decision_gate.v1` must handle each respo
 
 Reading the gate gives the reviewer a record of the decision. Submitting a decision requires a separate protected operation. Regenerate strict API clients when the response or a referenced component changes.
 
-See the [Runs API reference](runs.md#human-decision-gate-response-contract) for the complete schema. The OpenAPI snapshot has SHA-256 `bb28755387f01289606a93c173345f08965e08c6bea7a5ad78add6c1a56b686c`. The response and its referenced components have SHA-256 `c02aae1ecaaf681822fe97b561228d8b848985b074bea6e9bc9683a501a8449e`.
+See the [Runs API reference](runs.md#human-decision-gate-response-contract) for the complete schema. The OpenAPI snapshot has SHA-256 `3fd366bcb613f45370d7a85277093e85abeae3d56b8f499597e00644cc43395b`. The response and its referenced components have SHA-256 `c02aae1ecaaf681822fe97b561228d8b848985b074bea6e9bc9683a501a8449e`.
 <!-- END POLICYOS GENERATED: human-decision-gate-client-migration -->
 
 ## Capacity reports and reviewed programs
@@ -343,7 +343,6 @@ Client-facing behavior is also covered by:
 ### Shared operation identity migration
 
 `runtime_operation_intents` now uses typed scope as part of its primary key, so a route intent is distinct even when its candidate run id matches another route claim. The SQLite migration transaction rebuilds the table when the old primary key still includes `run_id`; PostgreSQL replaces that primary-key constraint in its migration transaction. Both preserve stored claim rows and values. Only recognized `run.predictive_calibration.v1` rows are backfilled from their stored `run_id`, and only recognized `control.nl_pre_admission.v1` rows receive the fixed `control.runs.nl` route scope. Unclassified rows, duplicate identities after rekeying, or malformed scopes abort migration rather than inventing identity. The R3 NL attempt handle continues to derive from owner purpose/route, authenticated tenant/cell/subject, and the hashed idempotency key; its actual candidate `run_id` remains separate provenance, and raw keys are not stored. The event-observation response adds the `no_call` literal for a producer-attested refusal before provider completion. Regenerate OpenAPI and generated clients after source freeze; no generated artifacts are hand-authored in this source proposal.
-
 
 Catalog read-source exceptions now use the experimental
 `data_forge.read_api.catalog.CatalogReadSourceError` subtype. Existing

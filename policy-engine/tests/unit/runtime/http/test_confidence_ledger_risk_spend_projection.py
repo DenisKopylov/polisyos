@@ -47,20 +47,27 @@ _HISTORIC_OWNER_FIXTURE = (
 _HISTORIC_OWNER_FIXTURE_SHA256 = "dd8f4be3afc8deefade824cb4bb4de0cce0d051fa262abb0c427c157ea770391"
 
 
+def _historic_source_bytes() -> bytes:
+    source = gzip.decompress(_HISTORIC_OWNER_FIXTURE.read_bytes())
+    assert hashlib.sha256(source).hexdigest() == _HISTORIC_OWNER_FIXTURE_SHA256
+    return source
+
+
 def historic_n11_owner_artifact() -> dict[str, Any]:
     """Load the independently produced N11 artifact from the 2fa8 test baseline."""
 
-    source = gzip.decompress(_HISTORIC_OWNER_FIXTURE.read_bytes())
-    assert hashlib.sha256(source).hexdigest() == _HISTORIC_OWNER_FIXTURE_SHA256
-    payload = json.loads(source)
+    payload = json.loads(_historic_source_bytes())
     assert n11_owner.validate_payload(payload) == {"status": "pass", "issues": []}
     return payload
 
 
-def _copy_source(root: Path) -> Path:
+def _copy_source(root: Path, *, historical: bool = False) -> Path:
     destination = root / _SOURCE
     destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(_ROOT / _SOURCE, destination)
+    if historical:
+        destination.write_bytes(_historic_source_bytes())
+    else:
+        shutil.copyfile(_ROOT / _SOURCE, destination)
     return destination
 
 
@@ -249,14 +256,7 @@ def test_real_owner_artifact_reaches_available_domain_projection(
     tmp_path: Path,
     historical: bool,
 ) -> None:
-    if historical:
-        raw = gzip.decompress(_HISTORIC_OWNER_FIXTURE.read_bytes())
-        assert hashlib.sha256(raw).hexdigest() == _HISTORIC_OWNER_FIXTURE_SHA256
-        source = tmp_path / _SOURCE
-        source.parent.mkdir(parents=True, exist_ok=True)
-        source.write_bytes(raw)
-    else:
-        source = _copy_source(tmp_path)
+    source = _copy_source(tmp_path, historical=historical)
     expected_hash = hashlib.sha256(source.read_bytes()).hexdigest()
     packet = ConfidenceLedgerRiskSpendProjectionService(tmp_path).get()
 
@@ -720,8 +720,15 @@ def _coherent_hand_authored_over_spend_resolution(
     )
 
 
-def test_hand_authored_typed_resolution_cannot_enter_supported_service_api() -> None:
-    resolution = GovernedProjectionService(_ROOT).resolve_guarded_source(
+@pytest.mark.parametrize("historical", [False, True], ids=["registered", "historic"])
+def test_hand_authored_typed_resolution_cannot_enter_supported_service_api(
+    tmp_path: Path,
+    historical: bool,
+) -> None:
+    root = tmp_path if historical else _ROOT
+    if historical:
+        _copy_source(root, historical=True)
+    resolution = GovernedProjectionService(root).resolve_guarded_source(
         GuardedProjectionId.CONFIDENCE_LEDGER_RISK_SPEND
     )
     assert resolution.validation is not None
@@ -733,18 +740,20 @@ def test_hand_authored_typed_resolution_cannot_enter_supported_service_api() -> 
 
     with pytest.raises(TypeError, match="source_service"):
         ConfidenceLedgerRiskSpendProjectionService(
-            _ROOT,
+            root,
             source_service=_FixedGuardedSourceService(forged),  # type: ignore[call-arg]
         )
 
 
+@pytest.mark.parametrize("historical", [False, True], ids=["registered", "historic"])
 def test_guarded_owner_validation_executes_per_request_and_cannot_be_seeded(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    historical: bool,
 ) -> None:
     """Never reuse or accept a candidate in place of a guarded owner execution."""
 
-    _copy_source(tmp_path)
+    _copy_source(tmp_path, historical=historical)
     monkeypatch.setattr(governed_sources, "_OWNER_VALIDATION_CACHE", {})
     real_run = governed_sources.subprocess.run
     owner_worker_runs = 0
@@ -780,15 +789,17 @@ def test_guarded_owner_validation_executes_per_request_and_cannot_be_seeded(
     assert owner_worker_runs == 2
 
 
+@pytest.mark.parametrize("historical", [False, True], ids=["registered", "historic"])
 def test_external_pythonpath_hook_change_reexecutes_guarded_owner(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    historical: bool,
 ) -> None:
     """Observe changed execution code even when it is outside the artifact root."""
 
     artifact_root = tmp_path / "artifact-root"
     hook_root = tmp_path / "external-hook"
-    _copy_source(artifact_root)
+    _copy_source(artifact_root, historical=historical)
     hook_root.mkdir()
     hook = hook_root / "sitecustomize.py"
     hook.write_text("# initial no-op owner hook\n", encoding="utf-8")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -33,6 +34,7 @@ from polisyos.runtime.http.services.governed_projections import (
     GuardedProjectionId,
 )
 from tests.unit.runtime.http.test_confidence_ledger_risk_spend_projection import (
+    _copy_source,
     coherent_over_spend_artifact,
     historic_n11_owner_artifact,
 )
@@ -72,8 +74,12 @@ def _secure_client(runtime_api_env, *, role: PolicyOSRole, suffix: str):
     }
 
 
+@pytest.mark.parametrize("historical", [False, True], ids=["registered", "historic"])
 def test_confidence_ledger_risk_spend_operation_is_typed_and_protected(
     runtime_api_env,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    historical: bool,
 ) -> None:
     """Require the static reviewer operation; C00 observes its dynamic-route 422 red."""
     analyst, analyst_headers = _secure_client(
@@ -86,6 +92,16 @@ def test_confidence_ledger_risk_spend_operation_is_typed_and_protected(
         role=PolicyOSRole.VIEWER,
         suffix="ds17-viewer",
     )
+    source = Path(__file__).resolve().parents[4] / _SOURCE
+    if historical:
+        source = _copy_source(tmp_path, historical=True)
+        service = ConfidenceLedgerRiskSpendProjectionService(tmp_path)
+        for client in (analyst, viewer):
+            monkeypatch.setitem(
+                client.app.dependency_overrides,
+                _get_confidence_ledger_risk_spend_projection_service,
+                lambda: service,
+            )
     response = analyst.get(_PATH, headers=analyst_headers)
 
     assert response.status_code == 200, (
@@ -124,6 +140,9 @@ def test_confidence_ledger_risk_spend_operation_is_typed_and_protected(
     assert payload["intended_audiences"] == ["REVIEWER", "EXPERT", "MACHINE"]
     assert "PUBLIC" not in payload["intended_audiences"]
     assert payload["availability"] == "available"
+    expected = "sha256:" + hashlib.sha256(source.read_bytes()).hexdigest()
+    assert payload["source"]["artifact_content_hash"] == expected
+    assert payload["replay_pins"]["artifact_content_hash"] == expected
 
     replay = analyst.get(payload["replay_address"], headers=analyst_headers)
     assert replay.status_code == 200
@@ -242,7 +261,6 @@ def test_confidence_ledger_risk_spend_http_consumes_owner_document(
     edition: str,
 ) -> None:
     """Exercise exact over-spend and source-swap behavior through the protected route."""
-    import hashlib
     from dataclasses import replace
 
     from tools.quality.validation import check_layer3_gy_confidence_ledger as n11_owner

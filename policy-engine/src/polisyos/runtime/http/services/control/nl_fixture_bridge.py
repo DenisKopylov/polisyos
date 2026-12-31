@@ -24,6 +24,11 @@ from .nl_local_dispatch import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
 
+    from polisyos.runtime.quality.design_problem import DesignProblem
+    from polisyos.runtime.quality.generic_simulation_admission import (
+        GenericCycleSimulationChildSelectionV1,
+        GenericCycleSimulationContextHandoffV1,
+    )
     from polisyos.scientist import GatewayDispatch, GatewayLLMConfig
 
     from .selected_llm_profile import SelectedLLMProfile
@@ -291,3 +296,65 @@ class LocalNLFixtureClient:
             return await client.generate(**request)
         finally:
             await _close_llm_client(client)
+
+
+def rebind_local_n4_fixture_child_client(
+    client: object,
+    *,
+    previous_problem_ref: str,
+    problem: DesignProblem,
+    handoff: GenericCycleSimulationContextHandoffV1,
+    child_selection: GenericCycleSimulationChildSelectionV1,
+) -> object:
+    """Return a fixture client for the owner-reissued child under the same lease."""
+    from polisyos.runtime.quality.cycle_substrate import cycle_job_design_problem_ref
+    from polisyos.runtime.quality.design_problem import DesignProblem as _DesignProblem
+    from polisyos.runtime.quality.generic_simulation_admission import (
+        GenericCycleSimulationChildSelectionV1 as _ChildSelection,
+    )
+    from polisyos.runtime.quality.generic_simulation_admission import (
+        GenericCycleSimulationContextHandoffV1 as _Handoff,
+    )
+
+    if (
+        type(client) is not LocalNLFixtureClient
+        or type(problem) is not _DesignProblem
+        or type(handoff) is not _Handoff
+        or type(child_selection) is not _ChildSelection
+    ):
+        raise ValueError("nl_local_fixture_revision_binding_untyped")
+    authenticated = client.job.authenticated
+    issuer = client.job.issuer
+    revised_problem_ref = cycle_job_design_problem_ref(problem)
+    profile_hashes = issuer.simulation_profile_hashes
+    if (
+        not isinstance(previous_problem_ref, str)
+        or previous_problem_ref == revised_problem_ref
+        or client.n4_subject_ref != previous_problem_ref
+        or child_selection.problem != problem
+        or child_selection.full_child_problem_ref != revised_problem_ref
+        or child_selection.profile_selection_ref != handoff.profile.profile_selection_ref
+        or child_selection.n4_child_profile_family_ref != handoff.n4_child_profile_family_ref
+        or handoff.profile.profile_selection_kind != "n4_candidate_child"
+        or handoff.context.design_problem_ref != revised_problem_ref
+        or (
+            handoff.job_id,
+            handoff.run_id,
+            handoff.tenant_id,
+            handoff.cell_id,
+        )
+        != (
+            authenticated.job_id,
+            authenticated.run_id,
+            authenticated.tenant_id,
+            authenticated.cell_id,
+        )
+        or type(profile_hashes) is not tuple
+        or len(profile_hashes) < 2
+        or client.simulation_profile_content_hash not in profile_hashes[1:]
+        or handoff.profile.content_hash != client.simulation_profile_content_hash
+        or handoff.profile.content_hash not in profile_hashes[1:]
+        or client.simulation_candidate_intent != issuer.simulation_candidate_intent
+    ):
+        raise ValueError("nl_local_fixture_revision_binding_mismatch")
+    return replace(client, n4_subject_ref=revised_problem_ref)

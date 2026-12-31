@@ -6040,6 +6040,20 @@ def _resolve_n4_program_graph_link_context(
     )
 
 
+class N4RequestClientRevisionRebinder(Protocol):
+    """Bind a request client to one owner-reissued child subject."""
+
+    def __call__(
+        self,
+        client: object,
+        *,
+        previous_problem_ref: str,
+        problem: DesignProblem,
+        handoff: GenericCycleSimulationContextHandoffV1,
+        child_selection: GenericCycleSimulationChildSelectionV1,
+    ) -> object: ...
+
+
 class N4GenerationPort:
     """Default N4 port calling the real design generation owner."""
 
@@ -6057,6 +6071,7 @@ class N4GenerationPort:
         prefetched_organ_run: object | None = None,
         min_diverse_candidates: int = 3,
         first_draft_advisory: Callable[[], _N4FirstDraftAdvisory | None] | None = None,
+        revision_client_rebinder: N4RequestClientRevisionRebinder | None = None,
     ) -> None:
         if type(min_diverse_candidates) is not int or min_diverse_candidates < 1:
             raise ValueError("n4_min_diverse_candidates_invalid")
@@ -6071,7 +6086,66 @@ class N4GenerationPort:
         self._prefetched_organ_run = prefetched_organ_run
         self._min_diverse_candidates = min_diverse_candidates
         self._first_draft_advisory = first_draft_advisory
+        self._revision_client_rebinder = revision_client_rebinder
         self._grounding_run_budget = None
+
+    def rebind_client_for_verified_child_revision(
+        self,
+        *,
+        previous_problem: DesignProblem,
+        problem: DesignProblem,
+        handoff: GenericCycleSimulationContextHandoffV1,
+        child_selection: GenericCycleSimulationChildSelectionV1,
+        currentness_resolver: Callable[[], bool],
+    ) -> None:
+        """Rebind a request client after canonical N5 ownership reissues its child."""
+        if self._revision_client_rebinder is None:
+            return
+        from polisyos.runtime.quality.cycle_substrate import cycle_job_design_problem_ref
+
+        if (
+            type(previous_problem) is not DesignProblem
+            or type(problem) is not DesignProblem
+            or type(handoff) is not GenericCycleSimulationContextHandoffV1
+            or type(child_selection) is not GenericCycleSimulationChildSelectionV1
+            or not callable(currentness_resolver)
+        ):
+            raise GenerationCycleError("generation_cycle_n4_revision_scope_untyped")
+        previous_ref = cycle_job_design_problem_ref(previous_problem)
+        revised_ref = cycle_job_design_problem_ref(problem)
+        if (
+            previous_ref == revised_ref
+            or child_selection.problem != problem
+            or child_selection.full_child_problem_ref != revised_ref
+            or child_selection.profile_selection_ref != handoff.profile.profile_selection_ref
+            or child_selection.n4_child_profile_family_ref != handoff.n4_child_profile_family_ref
+            or handoff.profile.profile_selection_kind != "n4_candidate_child"
+            or handoff.context.design_problem_ref != revised_ref
+        ):
+            raise GenerationCycleError("generation_cycle_n4_revision_scope_mismatch")
+        if currentness_resolver() is not True:
+            raise GenerationCycleError("generation_cycle_n4_revision_lease_not_current")
+        current_client = self._llm_client
+        if current_client is None:
+            raise GenerationCycleError("generation_cycle_n4_revision_client_missing")
+        try:
+            rebound_client = self._revision_client_rebinder(
+                current_client,
+                previous_problem_ref=previous_ref,
+                problem=problem,
+                handoff=handoff,
+                child_selection=child_selection,
+            )
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+            raise GenerationCycleError(
+                "generation_cycle_n4_revision_client_rebind_refused",
+                str(getattr(exc, "code", None) or exc),
+            ) from exc
+        if rebound_client is current_client or rebound_client is None:
+            raise GenerationCycleError("generation_cycle_n4_revision_client_rebind_not_new")
+        if currentness_resolver() is not True:
+            raise GenerationCycleError("generation_cycle_n4_revision_lease_not_current")
+        self._llm_client = rebound_client
 
     def bind_grounding_run_budget(self, budget: object) -> None:
         """Carry the controller's single CG2 owner handle across calls and reentry."""
@@ -19237,6 +19311,7 @@ class GenerationCycleController:
                 raise GenerationCycleError(
                     "generation_cycle_context_rebind_profile_job_ref_missing"
                 )
+            self._rebind_n4_client_for_verified_child_revision(previous_problem, revised_problem)
             return
 
         try:
@@ -19277,6 +19352,33 @@ class GenerationCycleController:
             rebound_context,
             previous_problem=previous_problem,
             problem=revised_problem,
+        )
+        self._rebind_n4_client_for_verified_child_revision(previous_problem, revised_problem)
+
+    def _rebind_n4_client_for_verified_child_revision(
+        self,
+        previous_problem: DesignProblem,
+        problem: DesignProblem,
+    ) -> None:
+        """Update a finite request client after the N6 child handoff was reissued."""
+        port = self._generation_port
+        if type(port) is not N4GenerationPort or port._revision_client_rebinder is None:
+            return
+        handoff = self._generic_cycle_simulation_handoff
+        child_selection = self._generic_cycle_simulation_child_selection
+        currentness_resolver = self._generic_cycle_simulation_currentness_resolver
+        if (
+            type(handoff) is not GenericCycleSimulationContextHandoffV1
+            or type(child_selection) is not GenericCycleSimulationChildSelectionV1
+            or currentness_resolver is None
+        ):
+            raise GenerationCycleError("generation_cycle_n4_revision_owner_binding_missing")
+        port.rebind_client_for_verified_child_revision(
+            previous_problem=previous_problem,
+            problem=problem,
+            handoff=handoff,
+            child_selection=child_selection,
+            currentness_resolver=currentness_resolver,
         )
 
     def _reenter_cycle_after_n7_acquisition(

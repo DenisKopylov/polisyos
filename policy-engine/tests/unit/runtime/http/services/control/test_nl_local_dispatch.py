@@ -547,3 +547,178 @@ async def test_local_simulation_rechecks_subject_and_current_worker_before_each_
         assert len(admissions) == 1
         assert len(lease_checks) == 3
         assert not gateway.compiler_request_bodies()
+
+
+def test_fixture_child_revision_rebinds_only_same_job_child_scope() -> None:
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from polisyos.core.artifacts import ArtifactRef
+    from polisyos.runtime.http.services.control.nl_fixture_bridge import (
+        LocalNLFixtureClient,
+        LocalNLFixtureIssuer,
+        LocalNLFixtureJob,
+        rebind_local_n4_fixture_child_client,
+    )
+    from polisyos.runtime.quality.cycle_substrate import cycle_job_design_problem_ref
+    from polisyos.runtime.quality.generation_cycle import GenerationCycleError, N4GenerationPort
+    from polisyos.runtime.quality.generic_simulation_admission import (
+        GenericCycleSimulationChildSelectionV1,
+        GenericCycleSimulationContextHandoffV1,
+        GenericCycleSimulationProfileV1,
+    )
+    from tests._helpers.controlled_candidate_profile import _problem
+
+    old_problem = _problem("n4_fixture_child_revision_old")
+    revised_problem = old_problem.model_copy(
+        update={
+            "runtime_hints": {
+                **old_problem.runtime_hints,
+                "generation_cycle_revision": {"revision_strategy": "counterexample"},
+            }
+        }
+    )
+    old_subject = cycle_job_design_problem_ref(old_problem)
+    revised_subject = cycle_job_design_problem_ref(revised_problem)
+    profile_hash = "sha256:" + "a" * 64
+    root_profile_hash = "sha256:" + "b" * 64
+    selection_ref = "sha256:" + "c" * 64
+    family_ref = ArtifactRef.model_construct(
+        artifact_id="sha256:" + "d" * 64,
+        kind="runtime.quality.generic_cycle_simulation_child_profile_family",
+        media_type="application/json",
+    )
+    selected_profile = GenericCycleSimulationProfileV1.model_construct(
+        profile_id="fixture-child-profile",
+        profile_selection_ref=selection_ref,
+        profile_selection_kind="n4_candidate_child",
+        content_hash=profile_hash,
+    )
+    handoff = GenericCycleSimulationContextHandoffV1.model_construct(
+        context=SimpleNamespace(design_problem_ref=revised_subject),
+        profile=selected_profile,
+        job_id="revision-job",
+        run_id="revision-run",
+        tenant_id="revision-tenant",
+        cell_id="revision-cell",
+        n4_child_profile_family_ref=family_ref,
+    )
+    child_selection = GenericCycleSimulationChildSelectionV1.model_construct(
+        problem=revised_problem,
+        full_child_problem_ref=revised_subject,
+        profile_selection_ref=selection_ref,
+        n4_child_profile_family_ref=family_ref,
+    )
+
+    with ControlledCandidateGateway() as gateway:
+        registry, profile = _environment_and_registry(gateway.base_url)
+        config = local_nl_gateway_config_for_profile(
+            registry=registry,
+            profile_id=profile.profile_id,
+            gateway_environment=gateway.environment(),
+            max_timeout_s=20,
+        )
+        issuer = LocalNLFixtureIssuer(
+            profile_id=profile.profile_id,
+            model_id=profile.model_id,
+            endpoint=profile.base_url,
+            config=config,
+            questions=("controlled child revision",),
+            issue=lambda *_args: None,
+            simulation_profile_hashes=(root_profile_hash, profile_hash),
+            simulation_candidate_intent="n4_unique_parent_source_members.v1",
+        )
+        client = LocalNLFixtureClient(
+            job=LocalNLFixtureJob(
+                issuer,
+                LocalNLAuthenticatedJob(
+                    tenant_id="revision-tenant",
+                    cell_id="revision-cell",
+                    job_id="revision-job",
+                    run_id="revision-run",
+                    actor_id="revision-actor",
+                    role="policy_designer",
+                ),
+                "controlled child revision",
+            ),
+            config=config,
+            profile={"profile_id": profile.profile_id, "model_id": profile.model_id},
+            client_options={},
+            compiler=False,
+            n4_subject_ref=old_subject,
+            simulation_profile_content_hash=profile_hash,
+            simulation_candidate_intent="n4_unique_parent_source_members.v1",
+        )
+
+        rebound = rebind_local_n4_fixture_child_client(
+            client,
+            previous_problem_ref=old_subject,
+            problem=revised_problem,
+            handoff=handoff,
+            child_selection=child_selection,
+        )
+        assert type(rebound) is LocalNLFixtureClient
+        assert rebound is not client
+        assert rebound.n4_subject_ref == revised_subject
+        assert rebound.job is client.job
+        assert rebound.simulation_profile_content_hash == profile_hash
+
+        # A worker can lose its lease while the new client is being bound.
+        # Do not install that client or dispatch with the stale grant.
+        port = N4GenerationPort(
+            model_id=profile.model_id,
+            llm_client=client,
+            revision_client_rebinder=rebind_local_n4_fixture_child_client,
+        )
+        lease = iter((True, False))
+        with pytest.raises(
+            GenerationCycleError, match="generation_cycle_n4_revision_lease_not_current"
+        ):
+            port.rebind_client_for_verified_child_revision(
+                previous_problem=old_problem,
+                problem=revised_problem,
+                handoff=handoff,
+                child_selection=child_selection,
+                currentness_resolver=lambda: next(lease),
+            )
+        assert port._llm_client is client
+        assert not gateway.compiler_request_bodies()
+        port.rebind_client_for_verified_child_revision(
+            previous_problem=old_problem,
+            problem=revised_problem,
+            handoff=handoff,
+            child_selection=child_selection,
+            currentness_resolver=lambda: True,
+        )
+        assert port._llm_client == rebound
+
+        with pytest.raises(ValueError, match="revision_binding_mismatch"):
+            rebind_local_n4_fixture_child_client(
+                replace(client, n4_subject_ref="sha256:" + "e" * 64),
+                previous_problem_ref=old_subject,
+                problem=revised_problem,
+                handoff=handoff,
+                child_selection=child_selection,
+            )
+        with pytest.raises(ValueError, match="revision_binding_mismatch"):
+            rebind_local_n4_fixture_child_client(
+                client,
+                previous_problem_ref=old_subject,
+                problem=revised_problem,
+                handoff=handoff.model_copy(update={"job_id": "foreign-job"}),
+                child_selection=child_selection,
+            )
+        with pytest.raises(ValueError, match="revision_binding_mismatch"):
+            rebind_local_n4_fixture_child_client(
+                client,
+                previous_problem_ref=old_subject,
+                problem=revised_problem,
+                handoff=handoff.model_copy(
+                    update={
+                        "profile": selected_profile.model_copy(
+                            update={"content_hash": "sha256:" + "f" * 64}
+                        )
+                    }
+                ),
+                child_selection=child_selection,
+            )

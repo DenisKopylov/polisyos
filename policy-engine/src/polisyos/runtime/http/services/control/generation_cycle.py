@@ -3901,9 +3901,16 @@ async def compile_and_run_recursive_generation_cycle(
                 )
                 child_client = None
                 if fixture_simulation:
-                    from .nl_fixture_bridge import LocalNLFixtureClient
+                    from polisyos.runtime.quality.cycle_substrate import (
+                        cycle_job_design_problem_ref,
+                    )
 
-                    child_subject = gy_content_hash(child.problem.model_dump(mode="json"))
+                    from .nl_fixture_bridge import (
+                        LocalNLFixtureClient,
+                        rebind_local_n4_fixture_child_client,
+                    )
+
+                    child_subject = cycle_job_design_problem_ref(child.problem)
                     if (
                         local_simulation_pair is None
                         or len(family.children) != len(local_simulation_pair) - 1
@@ -3934,6 +3941,9 @@ async def compile_and_run_recursive_generation_cycle(
                     producer_settlement_store=producer_settlement_store,
                     call_observer=_observe_n4_call,
                     min_diverse_candidates=min_diverse_candidates,
+                    revision_client_rebinder=(
+                        rebind_local_n4_fixture_child_client if fixture_simulation else None
+                    ),
                 )
             if (
                 fixture_simulation

@@ -8511,42 +8511,55 @@ def test_source_facade_projection_reconciles_full_core_contracts_map_and_fails_c
     projection, _supplemental = ledger_module._source_facade_runtime_projection(
         REPO_ROOT,
         closure,
+        runtime_binding_references=[],
     )
     facades = {row["module"]: row for row in json.loads(projection)["facades"]}
-    current_map_counts = {
-        module_name: sum(len(values["$dict"]) for values in row["maps"].values())
-        for module_name, row in facades.items()
+    expected_maps = {
+        "polisyos.core": {"_LAZY_EXPORTS"},
+        "polisyos.core.contracts": {"_LAZY_IMPORTS", "_SUBMODULES"},
+        "polisyos.core.registry": {"_LAZY_IMPORTS"},
+        "polisyos.core.security": {"_EXPORTS"},
+        "polisyos.fabric": {"_LAZY_IMPORTS"},
+        "polisyos.ir": {"_LAZY_IMPORTS"},
+        "polisyos.ir.governance": {"_LAZY_IMPORTS"},
+        "polisyos.ir.kernel": {"KERNEL_FACADE_EXPORTS"},
+        "polisyos.ir.model_layer": {"MODEL_LAYER_FACADE_EXPORTS"},
+        "polisyos.ir.observation": {"_LAZY_IMPORTS"},
+        "polisyos.ir.registry": {"REGISTRY_FACADE_EXPORTS"},
+        "polisyos.ir.trinity": {"_LAZY_IMPORTS"},
+        "polisyos.runtime": {"_LAZY_IMPORTS"},
+        "polisyos.runtime.quality": {"_LAZY_IMPORTS"},
     }
-    assert current_map_counts == {
-        "polisyos.core": 118,
-        "polisyos.fabric": 58,
-        "polisyos.ir": 496,
-    }
-    contracts_closure = ledger_module._resolve_authority_import_closure(
-        REPO_ROOT,
-        (ledger_module.__name__, "polisyos.core.contracts"),
-    )
-    ledger_module._import_authority_closure_modules(contracts_closure)
-    contracts_projection, _contracts_supplemental = ledger_module._source_facade_runtime_projection(
-        REPO_ROOT,
-        contracts_closure,
-    )
-    contracts_facades = {row["module"]: row for row in json.loads(contracts_projection)["facades"]}
-    contracts_row = contracts_facades["polisyos.core.contracts"]
-    contracts = contracts_row["maps"]["_LAZY_IMPORTS"]["$dict"]
-    owners = contracts_row["map_owners"]
-    if len(owners) != len(contracts):
-        pytest.fail("every source map row must have an owner projection")
-    if {row["export"] for row in owners} != set(contracts):
-        pytest.fail("owner projection must cover exactly the source map exports")
-    if not all(row["provider_path"].startswith("src/polisyos/") for row in owners):
-        pytest.fail("every owner provider must resolve inside the PolicyOS source tree")
-    if not all(row["source_owner_status"] == "recomputed" for row in owners):
-        pytest.fail("every map row must reconcile to its source owner")
-    if not all(status == "recomputed" for status in contracts_row["map_transfer_status"].values()):
-        pytest.fail("every source map transfer must be recomputed")
-    if len(contracts) != sum(len(mapping["$dict"]) for mapping in contracts_row["maps"].values()):
-        pytest.fail("owner projection must reconcile the complete source map set")
+    assert {name: set(row["maps"]) for name, row in facades.items()} == expected_maps
+    for module_name, row in facades.items():
+        expected_owners: set[tuple[str, str, str, str | None]] = set()
+        for mapping, projected in row["maps"].items():
+            live = vars(sys.modules[module_name])[mapping]
+            if type(live) is types.MappingProxyType:
+                assert set(projected) == {"$mappingproxy"}
+                projected = projected["$mappingproxy"]
+            else:
+                assert type(live) is dict
+            assert set(projected) == {"$dict"}
+            assert set(projected["$dict"]) == set(live)
+            for export, target in live.items():
+                if isinstance(target, str):
+                    provider = target
+                    symbol = None if mapping == "_SUBMODULES" else export
+                else:
+                    provider, symbol = target
+                expected_owners.add(
+                    (mapping, export, importlib.util.resolve_name(provider, module_name), symbol)
+                )
+        owners = row["map_owners"]
+        assert len(owners) == len(expected_owners)
+        assert {
+            (owner["mapping"], owner["export"], owner["provider"], owner["symbol"])
+            for owner in owners
+        } == expected_owners
+        assert all(owner["provider_path"].startswith("src/polisyos/") for owner in owners)
+        assert {owner["source_owner_status"] for owner in owners} == {"recomputed"}
+        assert row["map_transfer_status"] == dict.fromkeys(expected_maps[module_name], "recomputed")
 
     owner_checker = ledger_module._repository_module_exports_symbol
     monkeypatch.setattr(
@@ -8554,8 +8567,16 @@ def test_source_facade_projection_reconciles_full_core_contracts_map_and_fails_c
         "_repository_module_exports_symbol",
         lambda *_args, **_kwargs: False,
     )
-    with pytest.raises(ConfidenceLedgerError, match="canonical_loaded_runtime_mismatch"):
-        ledger_module._source_facade_runtime_projection(REPO_ROOT, contracts_closure)
+    with pytest.raises(
+        ConfidenceLedgerError,
+        match=(
+            r"canonical_loaded_runtime_mismatch: "
+            r"(selected source facade provider|repository re-export target) does not bind:"
+        ),
+    ):
+        ledger_module._source_facade_runtime_projection(
+            REPO_ROOT, closure, runtime_binding_references=[]
+        )
     monkeypatch.setattr(ledger_module, "_repository_module_exports_symbol", owner_checker)
 
     facade = sys.modules["polisyos.core"]
@@ -8586,7 +8607,9 @@ def test_source_facade_projection_reconciles_full_core_contracts_map_and_fails_c
     try:
         vars(facade)[export] = object()
         with pytest.raises(ConfidenceLedgerError, match="canonical_loaded_runtime_mismatch"):
-            ledger_module._source_facade_runtime_projection(REPO_ROOT, closure)
+            ledger_module._source_facade_runtime_projection(
+                REPO_ROOT, closure, runtime_binding_references=[]
+            )
     finally:
         if original_cached is ledger_module._STATIC_FACADE_UNKNOWN:
             vars(facade).pop(export, None)
@@ -8599,7 +8622,7 @@ def test_read_api_surface_runtime_projection_binds_source_values_and_object_iden
 
     closure = ledger_module._resolve_authority_import_closure(
         REPO_ROOT,
-        ledger_module.__name__,
+        (ledger_module.__name__, "polisyos.data_forge.read_api"),
     )
     ledger_module._import_authority_closure_modules(closure)
     runtime_refs: list[ledger_module._FacadeRuntimeBindingReference] = []
@@ -8608,8 +8631,13 @@ def test_read_api_surface_runtime_projection_binds_source_values_and_object_iden
         closure,
         runtime_binding_references=runtime_refs,
     )
-    projection_rows = json.loads(projection)["read_api_surfaces"]["routes"]
-    assert len(projection_rows) == 4
+    projected = json.loads(projection)["read_api_surfaces"]
+    expected = ("academic", "catalog", "compliance", "legal", "provenance", "ukraine")
+    assert projected["source_owner_status"] == "recomputed"
+    assert projected["surface_count"] == len(expected)
+    assert tuple((row["name"], row["module"]) for row in projected["routes"]) == tuple(
+        (name, f"polisyos.data_forge.read_api.{name}") for name in expected
+    )
     pinned_refs = tuple(runtime_refs)
 
     routes = sys.modules["polisyos.data_forge.read_api.surface_routes"]
@@ -8633,7 +8661,9 @@ def test_read_api_surface_runtime_projection_binds_source_values_and_object_iden
             ConfidenceLedgerError,
             match="canonical_loaded_runtime_mismatch",
         ):
-            ledger_module._source_facade_runtime_projection(REPO_ROOT, closure)
+            ledger_module._source_facade_runtime_projection(
+                REPO_ROOT, closure, runtime_binding_references=[]
+            )
     finally:
         routes.READ_API_SURFACE_MODULES.clear()
         routes.READ_API_SURFACE_MODULES.update(original_modules)

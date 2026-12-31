@@ -1474,7 +1474,10 @@ def test_runtime_principal_preserves_cell_id_in_policy_actor() -> None:
 
 
 @pytest.mark.asyncio
-async def test_launch_nl_run_persists_tenant_scope_in_queued_payload(tmp_path) -> None:
+async def test_launch_nl_run_persists_tenant_scope_in_queued_payload(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
     service = _build_control_service(tmp_path)
     try:
         request = NaturalLanguageRunRequest(
@@ -1641,6 +1644,7 @@ async def test_process_nl_job_enters_persisted_tenant_scope(
     controlled_recursive_result,
 ) -> None:
     """Candidate intent keeps tenant scope and cannot turn request evidence into S8."""
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
     compiled_fixture, source_root = controlled_recursive_result
     service = _build_control_service(tmp_path, repo_root=source_root)
     from polisyos.scientist.orchestration.engine.budget import BudgetState
@@ -2450,6 +2454,7 @@ async def test_served_nl_job_persists_real_candidate_proposal_without_n6_or_s8(
         RecordedClientWithCatalog,
         _recording_with_successful_first_response,
         _scenario_input,
+        _scenario_replay_client,
     )
 
     # The original recording changes its draft. Exercise persistence with the
@@ -2469,7 +2474,12 @@ async def test_served_nl_job_persists_real_candidate_proposal_without_n6_or_s8(
         "job_id": "job-llm-runtime-foreign",
         "run_id": "run-llm-runtime-foreign",
     }
-    generation_gateway = RecordedClientWithCatalog(recording, model_ids=[model_id])
+    generation_replay = _scenario_replay_client(recording, model_ids=[model_id])
+    generation_gateway = RecordedClientWithCatalog(
+        recording,
+        model_ids=[model_id],
+        replay_client=generation_replay,
+    )
     original_compiler = nl_pipeline.build_design_problem_from_nl_request
     compiler_contexts: list[dict[str, object]] = []
     compiled_problems = []
@@ -2480,6 +2490,11 @@ async def test_served_nl_job_persists_real_candidate_proposal_without_n6_or_s8(
         compiler_contexts.append(dict(kwargs["context"]))
         problem = await original_compiler(**kwargs)
         compiled_problems.append(problem)
+        # The synthetic critic must bind to the served compiler's actual frame,
+        # not the stale frame from the source capture.
+        generation_replay._expected_problem_frame_id = (
+            problem.to_scientist_problem_frame().frame_id
+        )
         return problem
 
     monkeypatch.setattr(
@@ -2523,6 +2538,37 @@ async def test_served_nl_job_persists_real_candidate_proposal_without_n6_or_s8(
         )
         record = service._control_store.get_job(launch.job_id)
         assert record is not None
+        admitted_scope, _ = service._control_store._reconcile_control_job_creation_envelope(
+            record
+        )
+        if missing_scope_field == "cell_id":
+            assert admitted_scope.status == "not_established"
+            assert admitted_scope.tenant_id is None
+            assert admitted_scope.cell_id is None
+        else:
+            assert admitted_scope.status == "established"
+            assert admitted_scope.tenant_id == "tenant-fixture"
+            assert admitted_scope.cell_id == "cell-fixture"
+
+        observed_completion_scopes = []
+        complete_candidate_proposal = service._complete_nl_candidate_proposal
+
+        def observe_completion_scope(context, compiled, *, capacity_candidate=None):
+            active_admission = service._control_store.current_execution_job_admission()
+            observed_completion_scopes.append(
+                (
+                    active_admission.job.job_id,
+                    active_admission.scope,
+                    context.execution_scope,
+                )
+            )
+            return complete_candidate_proposal(
+                context,
+                compiled,
+                capacity_candidate=capacity_candidate,
+            )
+
+        monkeypatch.setattr(service, "_complete_nl_candidate_proposal", observe_completion_scope)
 
         if missing_scope_field is not None:
             load_payload_ref = service._load_payload_ref
@@ -2564,7 +2610,7 @@ async def test_served_nl_job_persists_real_candidate_proposal_without_n6_or_s8(
                 else "nl_job_execution_intent_not_established"
             )
             assert compiler_gateway.generate_calls == []
-            assert generation_gateway._cursor == 0
+            assert generation_replay._cursor == 0
             proposals = [
                 path
                 for path in service._artifact_store.base.rglob("*.manifest.json")
@@ -2574,7 +2620,7 @@ async def test_served_nl_job_persists_real_candidate_proposal_without_n6_or_s8(
             return
         assert completed.state == "completed"
         assert compiler_gateway.generate_calls
-        assert generation_gateway._cursor > 0
+        assert generation_replay._cursor > 0
         if missing_scope_field is not None:
             assert compiled_problems
             assert compiler_contexts
@@ -2624,6 +2670,9 @@ async def test_served_nl_job_persists_real_candidate_proposal_without_n6_or_s8(
             ]
             assert not proposals
             return
+        assert observed_completion_scopes == [
+            (launch.job_id, admitted_scope, admitted_scope)
+        ]
         assert completed.progress["status"] == "candidate_limited"
         assert completed.progress["execution_band"] == "candidate"
         assert completed.progress["n5_status"] == "not_run"
@@ -4655,6 +4704,7 @@ async def _run_controlled_n5_budget_boundary(
     from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
     from tests.unit.runtime.quality.test_joint_simulation_horizon import _request as n5_request
 
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
     service = _build_control_service(tmp_path)
     settlement_store = BudgetMiddleware(
         BudgetState(), ledger=FileBudgetLedger(tmp_path / "n5-budget-boundary-ledger.json")
@@ -6378,6 +6428,8 @@ async def test_served_nl_job_projects_n4_gateway_unavailable_without_artifact_or
     tmp_path,
 ) -> None:
     """A real served candidate request records N4 unavailability as a typed limitation."""
+
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
 
     from polisyos.core.security.tenant_context import tenant_scope
     from polisyos.runtime.http.services.control import nl_pipeline

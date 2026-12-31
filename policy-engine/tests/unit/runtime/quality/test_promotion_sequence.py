@@ -2443,6 +2443,22 @@ def test_multiple_eligible_offers_execute_before_next_offer_is_prepared() -> Non
 
     assert tuple(item.execution_ordinal for item in checks) == (0, 1)
     assert all(item.outcome == "not_supported" for item in checks)
+    events = session.receipt().events
+    # Starting binds the risk ordinal. A separate event under the same
+    # execution ID elects the sole owner before that invocation can finish.
+    assert (
+        tuple(event.event_type for event in events)
+        == ("prepared", "started", "started", "completed") * 2
+    )
+    for check, batch in zip(checks, (events[:4], events[4:]), strict=True):
+        prepared, started, claimed, completed = batch
+        assert all(event.check.request_key == check.request_key for event in batch)
+        assert prepared.event_id == check.prepared_event_id
+        assert started.event_id == check.started_event_id
+        assert started.check.owner_invocation_claim_id is None
+        assert claimed.check.owner_invocation_claim_id is not None
+        assert claimed.check.execution_id == started.check.execution_id == check.execution_id
+        assert completed.check == check
 
 
 def test_supported_owner_bound_offer_round_trips_through_generic_validator() -> None:
@@ -6976,9 +6992,11 @@ def test_schedule_slot_is_reserved_before_obligation_outcomes() -> None:
 
     def observe_compile(code: object, _offset: int) -> None:
         if code is compile_code:
-            reservations.extend(
-                event.check for event in session.receipt().events if event.event_type == "prepared"
-            )
+            # Both registered offers fail preflight. The ledger binds each
+            # request directly in its completion event without starting a check.
+            events = session.receipt().events
+            assert tuple(event.event_type for event in events) == ("completed", "completed")
+            reservations.extend(event.check for event in events)
             raise RuntimeError("stop_after_reservation")
 
     monitoring.use_tool_id(tool_id, "n9-reservation-order-test")
@@ -6997,6 +7015,17 @@ def test_schedule_slot_is_reserved_before_obligation_outcomes() -> None:
 
     assert len(reservations) == 2
     assert all(item.prepared_event_id == item.event_id for item in reservations)
+    assert all(
+        item.outcome == "preflight_refusal"
+        and item.started_event_id is None
+        and item.execution_ordinal is None
+        and item.spend.fraction == 0
+        for item in reservations
+    )
+    assert tuple(item.refusal_code for item in reservations) == (
+        "non_anytime_valid",
+        "owner_theorem_unavailable",
+    )
     assert tuple(item.obligation_class for item in reservations) == (
         PromotionObligationClass.CALIBRATION,
         PromotionObligationClass.DATA,

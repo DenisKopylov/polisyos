@@ -237,6 +237,7 @@ Generated from `tools.registry` command metadata.
 | `validation` | `check-production-data-substrate-registry-contract` | `active` | `polisyos-tools validation check-production-data-substrate-registry-contract` | Validate the production-data substrate registry contract artifact. | - | - | - |
 | `validation` | `check-production-invariant-registry` | `active` | `polisyos-tools validation check-production-invariant-registry` | Validate the Production Invariant Registry against runtime reader catalogs. | - | - | - |
 | `validation` | `check-production-invocation` | `active` | `polisyos-tools validation check-production-invocation` | Check static invocation deltas and disclose unresolved framework boundaries. | - | - | - |
+| `validation` | `check-resource-limit-ownership` | `active` | `polisyos-tools validation check-resource-limit-ownership` | Check canonical ownership and downstream signals for selected resource limits. | - | - | - |
 | `validation` | `check-runtime-quality-schema-compatibility` | `active` | `polisyos-tools validation check-runtime-quality-schema-compatibility` | Report runtime-quality schema compatibility and legacy quarantine decisions. | - | - | - |
 | `validation` | `check-substrate-drift` | `active` | `polisyos-tools validation check-substrate-drift` | Audit Wave 0 Honest Diagnostics substrate drift guards. | - | - | - |
 | `validation` | `check-trust-claim-posture` | `active` | `polisyos-tools validation check-trust-claim-posture` | Independent tokenizer, reconciliation, and checker for DS11 claim posture. | - | - | - |

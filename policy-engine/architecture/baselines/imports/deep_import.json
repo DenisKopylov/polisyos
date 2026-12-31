@@ -12022,13 +12022,6 @@
       "target_root": "ir"
     },
     {
-      "source_module": "polisyos.scientist.agent.code_verifier",
-      "source_root": "scientist",
-      "source_file": "src/polisyos/scientist/agent/code_verifier.py",
-      "target_module": "polisyos.common.logger",
-      "target_root": "common"
-    },
-    {
       "source_module": "polisyos.scientist.agent.constitution",
       "source_root": "scientist",
       "source_file": "src/polisyos/scientist/agent/constitution.py",

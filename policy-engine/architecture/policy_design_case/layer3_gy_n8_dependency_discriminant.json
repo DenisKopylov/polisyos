@@ -1,5 +1,5 @@
 {
-  "artifact_content_hash": "sha256:30fce99ea7f344870d42cf185c8bd717989fd4824a8683657ffd7787b30f55ef",
+  "artifact_content_hash": "sha256:9eafa1532758be0a6c1b6b5c2fb48e75d2f8f8ee90f4028602344886bde19472",
   "authority_boundary": {
     "authoritative_for": [
       "dependency_environment_diagnosis"
@@ -25,20 +25,20 @@
   "produced_by": "tools.quality.validation.check_layer3_gy_value_gate_contract",
   "profile_discriminant": {
     "declaration_ref": {
-      "artifact_id": "sha256:d90f625ec3355be59fdfc8b118c5ace0ca069229bf1ffc305d94e9029ecaf6e2",
+      "artifact_id": "sha256:791ee65498fe2af3f87e6e9b3f5cc9c446b048e5b7258fb855f3e43ec99fe294",
       "schema_version": "polisyos.foundry.dependency-profile.v1",
       "semantic_hash": {
         "domain": "dependency-profile-declaration",
-        "value": "sha256:a5a581c786b9bd8c58ec2805437ca3c602f14cf8b801161d2099b729a26cd5e9"
+        "value": "sha256:91e4a50229d9fc52c00233b45ea3dc5746d75fa1b967eafc1b92d17f86fcb516"
       }
     },
     "discriminant_ref": {
       "domain": "dependency-discriminant",
-      "value": "sha256:e22f804e3a0eaa6fcb56a8909415d1fe2ca47806e96ec570dc11d54a30edabb9"
+      "value": "sha256:7385ceb30a69ae837860d658617250611933ccc06ca040d312afc41d7f0a2279"
     },
     "distribution_set": {
       "domain": "distribution-set",
-      "value": "sha256:b1a0a84300dace4c8bb455f7279544c53c123ceb795504780a94b7412e2a538a"
+      "value": "sha256:402d0847880f18f2fe5aa89e32dbdbf8714f9974a1d05fb20e2c4f6839472c40"
     },
     "extras": [
       "analytics",
@@ -49,7 +49,7 @@
     ],
     "lockfile_ref": {
       "domain": "uv-lock-blob",
-      "value": "sha256:6639d80cc3d444a5146686c65b5ffe0ded5e8c5dfa993e7fe29220116bb5f8d8"
+      "value": "sha256:7f75277608cb0c227900c555f9a3b3c0b1c8ee928d1a8dbee54ddda33f873770"
     },
     "marker_environment": [
       [
@@ -72,7 +72,7 @@
     "profile_id": "n8-method-catalog-reconstruction-py314-uv0921-v1",
     "pyproject_ref": {
       "domain": "pyproject-blob",
-      "value": "sha256:8124861d95a7dec2895eb283bd1b7719068a33c94dc23c796575a5e895b30e3f"
+      "value": "sha256:c9ba46649ebad04e06150d3f9fdf309403d2c4e31766ebddb95241e65168aef2"
     },
     "python_constraint": ">=3.14,<3.15",
     "resolved_distributions": [
@@ -908,7 +908,7 @@
         "name": "policy-engine",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:aeef4036be3e6af34d314cc8795df821f387a6d9c8847d90af3c9a4b7b7d0791"
+          "value": "sha256:7f07f9c4c5f84b0e30728f6f0e4c043bf0d2631b9d0aaec5bd571c496c2c76d9"
         },
         "source_kind": "editable",
         "version": "0.1.0"
@@ -1282,5 +1282,5 @@
   },
   "rule_version": "polisyos.foundry.dependency_discriminant.v1",
   "schema_version": "polisyos.foundry.n8_dependency_discriminant.v1",
-  "source_freeze": "2e3e5fd6f9ebef3560648871c90123b04a528f0e"
+  "source_freeze": "60ddf01b36f3e425b5aa2aa277162aad25a56676"
 }

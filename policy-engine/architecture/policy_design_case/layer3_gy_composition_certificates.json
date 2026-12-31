@@ -254,7 +254,7 @@
       "src/polisyos/runtime/http/services/control/generation_cycle.py:3770:call:build_default_recursive_generation_cycle_controller"
     ],
     "production_fixture_callers": [],
-    "source_content_hash": "sha256:c965638cf8114598f10293d5a2fb43975859c708b500fbf12ad555ebf07238b6",
+    "source_content_hash": "sha256:b228348ffdef3fe177e34191a2249de812a8dc07f71bc2525ea15a11be014937",
     "source_state": "available",
     "status": "strangled",
     "verified_by": "polisyos.runtime.quality.recursive_generation_cycle.recompute_depth_n_strangle_receipt"
@@ -501,7 +501,7 @@
   "recursive_runs": [
     {
       "authority_scope": "contract_testing",
-      "content_hash": "sha256:ccc5c6ae8cd196ade421cde7dfbc1b83c0344c8f18932179e2581a6be8d8fc33",
+      "content_hash": "sha256:44035281a6b260bfd8b607bc86d4f0b67ba655f7f47864181b8f79f2a0f3cb62",
       "controller_ref": "polisyos.runtime.quality.recursive_generation_cycle.RecursiveGenerationCycleController",
       "nodes": [
         {
@@ -659,17 +659,17 @@
                 {
                   "budget_source_basis_digest": null,
                   "budget_status": "not_established",
-                  "completed_at": "2026-12-30T14:11:20.401672Z",
-                  "duration_seconds": 1.9462970839813352,
+                  "completed_at": "2026-12-31T00:57:39.324086Z",
+                  "duration_seconds": 0.5434668749803677,
                   "effective_seed": 0,
                   "error_type": null,
-                  "event_id": "c91b74bd7b304dec805917e5079153aa",
-                  "invocation_id": "49cd9902172a4eac9d84af89201c6a4d",
+                  "event_id": "300f87c2c39e455ba3d98d6695a403f2",
+                  "invocation_id": "1e5af08b883e4ab2a7d73faeb3623817",
                   "observation_basis": "in_process_call_boundary",
                   "physical_spec_ref": "9a5d74ee763b9aa42e856ecde0de3522a1f79da65ab2ea2c60c44d3de93c38ab",
                   "schema_version": "policyos.runtime.physical_simulation_work.v1",
                   "scientific_authenticity": "not_established",
-                  "started_at": "2026-12-30T14:11:18.455382Z",
+                  "started_at": "2026-12-31T00:57:38.780623Z",
                   "status": "completed",
                   "usd_cost": null,
                   "usd_cost_status": "not_established",
@@ -679,17 +679,17 @@
                 {
                   "budget_source_basis_digest": null,
                   "budget_status": "not_established",
-                  "completed_at": "2026-12-30T14:11:20.424029Z",
-                  "duration_seconds": 0.01886475004721433,
+                  "completed_at": "2026-12-31T00:57:39.335869Z",
+                  "duration_seconds": 0.010050290962681174,
                   "effective_seed": 0,
                   "error_type": null,
-                  "event_id": "a433679ee62f47da8521c64d89cfd6cb",
-                  "invocation_id": "49cd9902172a4eac9d84af89201c6a4d",
+                  "event_id": "5dec9374bbf141fc8dca9db2a40a895b",
+                  "invocation_id": "1e5af08b883e4ab2a7d73faeb3623817",
                   "observation_basis": "in_process_call_boundary",
                   "physical_spec_ref": "c65b1175fceb1704d881065c3d0b8f16f22d3ea213e815de6405038d3bffbf82",
                   "schema_version": "policyos.runtime.physical_simulation_work.v1",
                   "scientific_authenticity": "not_established",
-                  "started_at": "2026-12-30T14:11:20.405170Z",
+                  "started_at": "2026-12-31T00:57:39.325823Z",
                   "status": "completed",
                   "usd_cost": null,
                   "usd_cost_status": "not_established",
@@ -699,17 +699,17 @@
                 {
                   "budget_source_basis_digest": null,
                   "budget_status": "not_established",
-                  "completed_at": "2026-12-30T14:11:20.496740Z",
-                  "duration_seconds": 0.06904683297034353,
+                  "completed_at": "2026-12-31T00:57:39.345742Z",
+                  "duration_seconds": 0.008314291946589947,
                   "effective_seed": 0,
                   "error_type": null,
-                  "event_id": "3105a199c73543bb9157bffa5f592f3c",
-                  "invocation_id": "49cd9902172a4eac9d84af89201c6a4d",
+                  "event_id": "408d5e954d1648b4a7d90b98c66bb618",
+                  "invocation_id": "1e5af08b883e4ab2a7d73faeb3623817",
                   "observation_basis": "in_process_call_boundary",
                   "physical_spec_ref": "3b4217b6696e93c25265d8c3bcd629a6c03e55424b5868bc7eac09a4b364f8e7",
                   "schema_version": "policyos.runtime.physical_simulation_work.v1",
                   "scientific_authenticity": "not_established",
-                  "started_at": "2026-12-30T14:11:20.427699Z",
+                  "started_at": "2026-12-31T00:57:39.337432Z",
                   "status": "completed",
                   "usd_cost": null,
                   "usd_cost_status": "not_established",
@@ -1143,18 +1143,18 @@
               ],
               "calibration_status": "content_bound_run_receipt",
               "diagnostics_attached": true,
-              "diagnostics_hash": "sha256:05b8e4bf6798d0cf54498c309df75173ba091ec76d7bfc98a2261566c3865aef",
+              "diagnostics_hash": "sha256:d62a07db04abc9bcef41a77c9e4415f5b008890967e9ea1870c535ff2bd9da23",
               "engine_kind": "coupled_des_abm",
               "may_not_use_for": [
                 "world_credal_state_shrinkage",
                 "promotion"
               ],
               "metrics_hash": "sha256:7a2f545d43ee18fe5157df4faf1b195756cb2a90afe060fa4162262e525b38ff",
-              "payload_hash": "sha256:d70329b2679b180499e31794404338af6dae1197849cfc672e7248bc014098d8",
-              "receipt_id": "joint_sim_receipt_d70329b2679b1804",
+              "payload_hash": "sha256:5dedc1d8588d7013130c6d26f884cc56c41e722523b1e379d135c92c7428c7db",
+              "receipt_id": "joint_sim_receipt_5dedc1d8588d7013",
               "schema_version": "policyos.runtime.joint_simulation_horizon.v5",
               "trajectory_count": 4,
-              "trajectory_hash": "sha256:db57e83094ea1876a528f4fccd9c55e4b030184c6e178e16fd7dc55ccad8c5c6",
+              "trajectory_hash": "sha256:503bf765be9c340afd0efec37f70f6c72c598bd48542ef774c36b2ae2f2a1509",
               "uncertainty_kind": "K_sim"
             },
             "refinement_decisions": [],
@@ -1186,7 +1186,7 @@
                   "physical_run_ref": "sha256:9a5d74ee763b9aa42e856ecde0de3522a1f79da65ab2ea2c60c44d3de93c38ab",
                   "physical_run_reused": false,
                   "physical_work_event_ids": [
-                    "c91b74bd7b304dec805917e5079153aa"
+                    "300f87c2c39e455ba3d98d6695a403f2"
                   ],
                   "replication_seeds": [
                     0
@@ -1574,7 +1574,7 @@
                   "physical_run_ref": "sha256:c65b1175fceb1704d881065c3d0b8f16f22d3ea213e815de6405038d3bffbf82",
                   "physical_run_reused": false,
                   "physical_work_event_ids": [
-                    "a433679ee62f47da8521c64d89cfd6cb"
+                    "5dec9374bbf141fc8dca9db2a40a895b"
                   ],
                   "replication_seeds": [
                     0
@@ -1963,7 +1963,7 @@
                   "physical_run_ref": "sha256:3b4217b6696e93c25265d8c3bcd629a6c03e55424b5868bc7eac09a4b364f8e7",
                   "physical_run_reused": false,
                   "physical_work_event_ids": [
-                    "3105a199c73543bb9157bffa5f592f3c"
+                    "408d5e954d1648b4a7d90b98c66bb618"
                   ],
                   "replication_seeds": [
                     0
@@ -2352,7 +2352,7 @@
                   "physical_run_ref": "sha256:3b4217b6696e93c25265d8c3bcd629a6c03e55424b5868bc7eac09a4b364f8e7",
                   "physical_run_reused": true,
                   "physical_work_event_ids": [
-                    "3105a199c73543bb9157bffa5f592f3c"
+                    "408d5e954d1648b4a7d90b98c66bb618"
                   ],
                   "replication_seeds": [
                     0
@@ -2735,7 +2735,7 @@
             "world_model_record_ref": "world_model_record_bd512d780e3e2ab5"
           },
           "joint_simulation_ref": {
-            "artifact_id": "sha256:9aebd6b46af2fc9505e23a97eb94b297fcec8558b727c99fc068773ca2d0341a",
+            "artifact_id": "sha256:328925124c82bc5e42b54ba6fdba02b0404aec1736acbe4832f0d3177f288aa0",
             "kind": "polisyos.runtime.joint_simulation_result",
             "manifest_profile_sha256": "sha256:ecfffc50172acbef4a175f8d0d964175616875661a6e609a79c9bdf61b36b3de",
             "media_type": "application/json"
@@ -3134,7 +3134,7 @@
               "authority_status": "bound",
               "branch_mode": "observed",
               "content_hash": "sha256:bd512d780e3e2ab57432584ef9e173e8aacd0c91d2cd23c9e445de312a31413f",
-              "created_at": "2026-12-30T14:11:17.610065+00:00",
+              "created_at": "2026-12-31T00:57:38.125555+00:00",
               "data_forge_binding_ref": {
                 "binding_path": null,
                 "claim_requirement_bindings": [],
@@ -3649,9 +3649,9 @@
                 }
               }
             ],
-            "deployment_identity": null,
-            "deployment_identity_reason": "canonical_loaded_runtime_mismatch",
-            "deployment_identity_status": "not_established",
+            "deployment_identity": "policy-engine-deployment:sha256:64fb1895a635b03cb00f5a41d7f303a65be86954c50d518299b5ca9d9da7a8c5",
+            "deployment_identity_reason": null,
+            "deployment_identity_status": "established",
             "design_problem_ref": "sha256:0aacb953eb7f600cd189ae7c3a6cfcfb5ce609dda807df5f8c6b9360e858c82b",
             "engine_owner_ref": "polisyos.scientist.orchestration.workflows.engine_simple.SimpleLoopEngine",
             "fronts": {
@@ -3680,7 +3680,7 @@
             },
             "promotion_port": {
               "certified_candidate_ids": [],
-              "reason": "generation_cycle_n6_census_not_established:loaded_deployment_identity_not_established",
+              "reason": "generation_cycle_n6_census_not_established:n6_census_issuer_not_appointed",
               "receipts": [],
               "status": "not_promoted",
               "strangle_receipt": null
@@ -3710,7 +3710,7 @@
               "census_rule": "direct_ast_symbol_census_v1",
               "default_cycle_controller": "polisyos.runtime.quality.generation_cycle.GenerationCycleController",
               "limitation_refs": [
-                "loaded_deployment_identity_not_established",
+                "n6_census_issuer_not_appointed",
                 "n6_census_issuer_not_appointed",
                 "deployment_authority_issuer_not_appointed",
                 "source_census_is_tooling_evidence_only"
@@ -4164,9 +4164,9 @@
                 }
               }
             ],
-            "deployment_identity": null,
-            "deployment_identity_reason": "canonical_loaded_runtime_mismatch",
-            "deployment_identity_status": "not_established",
+            "deployment_identity": "policy-engine-deployment:sha256:64fb1895a635b03cb00f5a41d7f303a65be86954c50d518299b5ca9d9da7a8c5",
+            "deployment_identity_reason": null,
+            "deployment_identity_status": "established",
             "design_problem_ref": "sha256:16e846d1632f7bd57603249a37abfa96e3883e85429215f2d87f1b185115eb19",
             "engine_owner_ref": "polisyos.scientist.orchestration.workflows.engine_simple.SimpleLoopEngine",
             "fronts": {
@@ -4195,7 +4195,7 @@
             },
             "promotion_port": {
               "certified_candidate_ids": [],
-              "reason": "generation_cycle_n6_census_not_established:loaded_deployment_identity_not_established",
+              "reason": "generation_cycle_n6_census_not_established:n6_census_issuer_not_appointed",
               "receipts": [],
               "status": "not_promoted",
               "strangle_receipt": null
@@ -4225,7 +4225,7 @@
               "census_rule": "direct_ast_symbol_census_v1",
               "default_cycle_controller": "polisyos.runtime.quality.generation_cycle.GenerationCycleController",
               "limitation_refs": [
-                "loaded_deployment_identity_not_established",
+                "n6_census_issuer_not_appointed",
                 "n6_census_issuer_not_appointed",
                 "deployment_authority_issuer_not_appointed",
                 "source_census_is_tooling_evidence_only"

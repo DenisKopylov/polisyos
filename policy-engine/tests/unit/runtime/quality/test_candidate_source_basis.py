@@ -586,6 +586,7 @@ def test_v2_numerical_rules_separate_provenance_from_consumed_values(
         for field, value in (
             ("transforms", [{"op": "scale", "params": {"factor": 2.0}}]),
             ("source_path", "different.input.value"),
+            ("entity_id_source_path", "different.entity"),
             ("target_slot_id", "different.target"),
             ("binding_id", "different.binding"),
             ("default_value", 123.0),
@@ -599,6 +600,45 @@ def test_v2_numerical_rules_separate_provenance_from_consumed_values(
                 tuple(_foundry_binding_numerical_values(rule) for rule in changed)
             ) != (exact_n5_content_bytes(first[2].effective_values["applied_rules"]))
             assert ordinary(changed) != ordinary(rules)
+
+
+def test_entity_selector_changes_both_owner_and_retained_numerical_inputs() -> None:
+    """An omitted selector keeps old bytes. An explicit selector binds the row identity."""
+    from polisyos.core.contracts import FoundryInputBindingRule
+
+    plain = FoundryInputBindingRule(
+        binding_id="row-value", source_path="panel.value", target_slot_id="global.gdp"
+    )
+    wire = plain.model_dump(mode="json")
+    assert "entity_id_source_path" not in wire
+    assert _foundry_binding_numerical_values(wire) == {
+        key: value for key, value in wire.items() if key != "notes"
+    }
+    selected = [
+        FoundryInputBindingRule.model_validate({**wire, "entity_id_source_path": path})
+        for path in ("panel.origin", "panel.destination")
+    ]
+    for owned_slot, role in (
+        ("global.gdp", "acquired_owner_values"),
+        ("global.cpi", "retained_rule"),
+    ):
+        projected = [
+            _ordinary_numerical_binding_rules([rule], owned_target_slot=owned_slot)
+            for rule in (plain, *selected)
+        ]
+        assert all(set(entry[0]) == {role} for entry in projected)
+        assert len({exact_n5_content_bytes(entry) for entry in projected}) == 3
+    for bad in (None, "", True, 1):
+        with pytest.raises(
+            ValueError, match="acquisition_numerical_rule_entity_selector_not_established"
+        ):
+            _foundry_binding_numerical_values({**wire, "entity_id_source_path": bad})
+    for bad_rule in (
+        {**wire, "unclassified": 1},
+        {k: v for k, v in wire.items() if k != "transforms"},
+    ):
+        with pytest.raises(ValueError, match="acquisition_numerical_rule_census_not_established"):
+            _foundry_binding_numerical_values(bad_rule)
 
 
 def test_candidate_source_basis_distinguishes_model_coefficient_from_fixed_n5_request(

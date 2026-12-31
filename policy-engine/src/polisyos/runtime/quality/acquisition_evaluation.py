@@ -6845,16 +6845,23 @@ def _foundry_binding_numerical_values(rule: object) -> dict[str, object]:
         "transforms",
         "notes",
     }
+    # Foundry omits an absent entity selector on the wire. Preserve that
+    # historical shape, but a keyed binding changes which observation is used.
+    keyed = expected | {"entity_id_source_path"}
     if (
-        set(FoundryInputBindingRule.model_fields) != expected
+        set(FoundryInputBindingRule.model_fields) != keyed
         or not isinstance(rule, dict)
-        or set(rule) != expected
+        or set(rule) not in (expected, keyed)
     ):
         raise ValueError("acquisition_numerical_rule_census_not_established")
+    if "entity_id_source_path" in rule:
+        selector = rule["entity_id_source_path"]
+        if type(selector) is not str or not selector:
+            raise ValueError("acquisition_numerical_rule_entity_selector_not_established")
     notes = rule["notes"]
     if not isinstance(notes, list) or any(not isinstance(note, str) for note in notes):
         raise ValueError("acquisition_numerical_rule_notes_not_established")
-    return {name: rule[name] for name in expected - {"notes"}}
+    return {name: value for name, value in rule.items() if name != "notes"}
 
 
 def _ordinary_numerical_binding_rules(

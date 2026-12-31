@@ -1,0 +1,36 @@
+id = "2026-12-31-s2-ordinary-deployment-identity"
+title = "Keep ordinary source identity stable across lazy imports"
+type = "fixed"
+component = "runtime-quality"
+owner = "team-polisyos"
+summary = "The ordinary_source_routes_v1 rule binds the selected source routes. A lazy export already present in one process no longer changes the deployment identity for the same calculation."
+evidence = [
+  "src/polisyos/runtime/quality/confidence_ledger.py",
+  "tests/unit/runtime/quality/test_confidence_ledger_ordinary_identity.py",
+  "tests/unit/runtime/quality/test_confidence_ledger.py",
+  "architecture/policy_design_case/layer3_gy_composition_certificates.json",
+]
+compatibility = "Existing readers and serialized fields are unchanged. Previous identity values can become stale under the new rule. The hosted execution still binds its retained history."
+change_class = "internal"
+surface_classification = "internal: ordinary source identity and live provider checks"
+migration = "Preserve historical evidence. Recompute the affected composition with its owner before using it as current. A historical identity mismatch remains visible as stale."
+api = "No endpoint or schema changes."
+limitations = "Ordinary verification cannot authorize promotion. Build evidence remains tied to its full initial snapshot. Equal ordinary identities alone do not establish equal snapshots."
+generated_client_compatibility = "not_applicable"
+public_surface_inventory_reviewed = false
+migration_docs = []
+runbook_docs = []
+
+[[compatibility_change]]
+id = "s2-ordinary-deployment-identity"
+change_class = "internal"
+impact = "internal"
+surface = "internal: confidence-ledger source binding"
+owner = "team-polisyos"
+version_owner = "team-polisyos"
+deprecation_window = "not_applicable"
+release_note = "Revalidate cached providers on use and keep the full snapshot for build evidence. Recompute stale ordinary witnesses through the owner."
+generated_client_compatibility = "not_applicable"
+public_surface_inventory_reviewed = false
+migration_docs = []
+runbook_docs = []

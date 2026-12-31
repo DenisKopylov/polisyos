@@ -58,6 +58,10 @@ def source_grant_env(tmp_path, monkeypatch):
 
 @pytest.fixture
 def keyed_source_grant_env(tmp_path, monkeypatch):
+    # The removal control deliberately inserts a full two-pass CAS inventory
+    # into a Debug GET. Use the retained-history integration profile for this
+    # fixture only. Normal GETs must still prove no inventory was requested.
+    monkeypatch.setenv("POLISYOS_RUNTIME_CAS_TIMEOUT_SECONDS", "10")
     yield from _source_grant_env(tmp_path, monkeypatch, keyed=True)
 
 
@@ -1418,7 +1422,7 @@ def test_selected_sql_graph_input_uses_actual_compiled_candidate_and_worker_leas
 
 
 def test_real_sql_workflows_recheck_current_use_on_every_debug_get(
-    keyed_source_grant_env, tmp_path, monkeypatch
+    keyed_source_grant_env, tmp_path, monkeypatch, record_property
 ):
     """Keyed SQL rows feed both vectors; withdrawal affects fresh use only."""
     import numpy as np
@@ -2221,7 +2225,9 @@ def test_real_sql_workflows_recheck_current_use_on_every_debug_get(
             elif observed["inject_unbounded"] == "manifest_inventory":
                 # This real public API reads manifest bytes directly, bypassing
                 # the get/read/open/verify name family entirely.
+                started = time.monotonic()
                 store.manifest_inventory_snapshot(kind="foundry.program_graph")
+                observed["inventory_seconds"] = time.monotonic() - started
             return result
         finally:
             observed["active"] = False
@@ -2334,6 +2340,7 @@ def test_real_sql_workflows_recheck_current_use_on_every_debug_get(
         observed["inject_unbounded"] = "manifest_inventory"
         assert get_result(run_a, selection_a)["exante_source_use"]["status"] == "current"
         assert "manifest_inventory_snapshot" in observed["unbounded"]
+        record_property("injected_full_inventory_seconds", observed["inventory_seconds"])
 
     real_budget_init = metrics._ProjectionReadBudget.__init__
 

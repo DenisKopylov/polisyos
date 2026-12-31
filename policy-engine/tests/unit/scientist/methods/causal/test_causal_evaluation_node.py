@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import logging
+import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -373,6 +374,79 @@ def test_causal_evaluation_node_supports_graph_causal_data_v2(admit_causal_evalu
     outcome = RunCausalEvaluationNode().execute(ctx, state)
     assert outcome.status == "ok"
     assert ARTIFACT_CAUSAL_REPORT_REF in outcome.state.artifacts_index
+
+
+def test_selected_worker_refuses_legacy_graph_without_authority(admit_causal_evaluation) -> None:
+    """The GML profile has no worker contract and cannot issue an estimate."""
+    rng = np.random.default_rng(8)
+    data = GraphCausalDataV1(
+        data=rng.normal(size=(100, 3)),
+        column_names=["X", "Y", "Z"],
+        treatment="X",
+        outcome="Y",
+        graph_gml="digraph { Z -> X; Z -> Y; }",
+        graph_ref="cas:graph:legacy-workflow",
+    )
+    ctx, source = admit_causal_evaluation(data)
+    outcome = RunCausalEvaluationNode().execute(
+        ctx,
+        ExperimentState(
+            run_id=ctx.run.run_manifest.run_id,
+            observational_data_ref=source,
+            causal_method_fqn="causal.inference.dowhy_identify_estimate@1.0.0",
+            causal_method_params={"execution_profile": "dowhy-014"},
+            params={"random_seed": 11, "enable_causal_refutation": False},
+        ),
+    )
+    assert outcome.status == "ok", outcome.error
+    ref = outcome.state.artifacts_index[ARTIFACT_CAUSAL_REPORT_REF]
+    report = CausalEffectReport.model_validate(from_canonical_bytes(ctx.store.get_bytes(ref)))
+    assert report.status == EstimationStatus.INPUT_INVALID
+    assert report.point_estimate is None
+    assert report.metadata["capability"] == "unsupported_worker_profile"
+    assert "worker" not in report.metadata
+
+
+def test_selected_worker_replays_graph_with_observation_source(
+    admit_causal_evaluation, monkeypatch
+) -> None:
+    """Compare a real source-bound graph estimate with the independent OLS fit."""
+    worker = os.environ.get("E02_TEST_DOWHY_WORKER_PYTHON")
+    if not worker:
+        pytest.skip("requires the isolated dowhy-014 Python 3.12 worker")
+    assert Path(worker).is_file()
+    monkeypatch.setenv("POLISYOS_DOWHY_WORKER_PYTHON", worker)
+    rng = np.random.default_rng(9)
+    z = rng.normal(size=300)
+    x = 0.8 * z + rng.normal(0.0, 0.2, size=300)
+    y = 1.1 * x + z + rng.normal(0.0, 0.2, size=300)
+    data = GraphCausalData(
+        data=np.column_stack([x, y, z]),
+        column_names=["X", "Y", "Z"],
+        treatment="X",
+        outcome="Y",
+        covariates=["Z"],
+        graph_dot="digraph { Z -> X; Z -> Y; X -> Y; }",
+        graph_ref="cas:graph:worker-workflow",
+    )
+    ctx, source = admit_causal_evaluation(data)
+    outcome = RunCausalEvaluationNode().execute(
+        ctx,
+        ExperimentState(
+            run_id=ctx.run.run_manifest.run_id,
+            observational_data_ref=source,
+            causal_method_fqn="causal.inference.dowhy_identify_estimate@2.0.0",
+            causal_method_params={"execution_profile": "dowhy-014"},
+            params={"random_seed": 13, "enable_causal_refutation": False},
+        ),
+    )
+    assert outcome.status == "ok", outcome.error
+    ref = outcome.state.artifacts_index[ARTIFACT_CAUSAL_REPORT_REF]
+    report = CausalEffectReport.model_validate(from_canonical_bytes(ctx.store.get_bytes(ref)))
+    assert report.status == EstimationStatus.SUCCESS, report.status_reason
+    beta = np.linalg.lstsq(np.column_stack([np.ones(len(x)), x, z]), y, rcond=None)[0]
+    assert report.point_estimate == pytest.approx(beta[1], abs=1e-10)
+    assert report.metadata["worker"]["source"]["artifact_ref"] == source.model_dump(mode="json")
 
 
 def test_causal_evaluation_node_wires_query_treatment_and_sutva_risk(

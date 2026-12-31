@@ -835,16 +835,30 @@ def test_actual_default_factory_sanitizer_and_settlement_survive_source_issuance
         from polisyos.scientist.orchestration.llm import factory
 
         actual_sanitizer = PromptSanitizer(
-            rules=(SanitizationRule("digits", re.compile(r"([0-9]+)")),)
+            rules=(SanitizationRule("digits", re.compile(r"POLISYOS-TEST-DIGITS-([0-9]+)")),)
         )
         monkeypatch.setattr(factory, "PromptSanitizer", lambda: actual_sanitizer)
-    recording, problem, profile = _inputs(tmp_path)
+    recording = load_served_wdi_generation_recording()
+    problem = _declared_fiscal_tax_problem(_current_compiler_problem(recording))
+    from tests._helpers.controlled_candidate_profile import _controlled_procurement_recording
+
+    controlled = _controlled_procurement_recording(
+        recording,
+        outcome_variable=problem.outcome_of_interest.target_variable,
+        new_scope_review=True,
+    )
+    profile = synthetic_controlled_candidate_provider_profile(
+        recording,
+        controlled,
+        problem=problem,
+        evidence_root=tmp_path / "exchanges",
+    )
     ledger = FileBudgetLedger(tmp_path / "default-factory-ledger.json")
     middleware = BudgetMiddleware(
         BudgetState(limits={"run": BudgetLimit(key="run", max_usd=Decimal("10"))}), ledger=ledger
     )
     with ControlledCandidateGateway() as gateway:
-        gateway.set_fixture(recording, problem=problem, provider_profile=profile)
+        gateway.set_fixture(controlled, problem=problem, provider_profile=profile)
         gateway.admit_compiled_problem(problem)
 
         async def run():
@@ -869,7 +883,7 @@ def test_actual_default_factory_sanitizer_and_settlement_survive_source_issuance
                         data_context={
                             "contact": "analyst@example.org",
                             "note": "password=fixturepassword123",
-                            "custom_digits_probe": "123",
+                            "custom_digits_probe": "POLISYOS-TEST-DIGITS-123",
                         },
                     )
                 return result, capture
@@ -877,7 +891,10 @@ def test_actual_default_factory_sanitizer_and_settlement_survive_source_issuance
                 await client.aclose()
 
         result, captured = asyncio.run(run())
-    assert isinstance(result, N4CandidateScenarioProposalRun)
+    assert isinstance(result, N4CandidateScenarioProposalRun), (
+        result.result.status,
+        [(item.organ, item.reason) for item in result.result.degraded_artifacts],
+    )
     assert any(
         row.producer_context["source_input_sha256"] != row.producer_context["prepared_input_sha256"]
         for row in captured.evidence
@@ -895,8 +912,8 @@ def test_actual_default_factory_sanitizer_and_settlement_survive_source_issuance
         assert any(b"POLISYOS_SECRET_PASSWORD_ASSIGNMENT" in raw for raw in requests)
     else:
         assert any(b"POLISYOS_SECRET_DIGITS" in raw for raw in requests)
-        # The actual provider admitted every complete context despite digits in
-        # schema, hashes and attempts: those owned bytes were never rescanned.
+        assert all(b"POLISYOS-TEST-DIGITS-123" not in raw for raw in requests)
+        # Sanitizing the probe does not rewrite producer-owned subject bindings.
         assert all(
             json.loads(raw)["metadata"]["polisyos_producer_request"]["subject_ref"]
             == gy_content_hash(problem.model_dump(mode="json"))
@@ -931,6 +948,192 @@ def test_actual_default_factory_sanitizer_and_settlement_survive_source_issuance
                 )
             )
             assert Decimal(event.amount) == expected
+
+
+def test_broad_digit_redaction_refuses_unavailable_critic(tmp_path, monkeypatch):
+    import re
+    from decimal import Decimal
+
+    from polisyos.core.llm import PromptSanitizer, SanitizationRule
+    from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
+    from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
+    from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
+    from polisyos.scientist.orchestration.llm import factory
+    from tests._helpers.controlled_candidate_profile import _controlled_procurement_recording
+
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "0")
+    actual_sanitizer = PromptSanitizer(rules=(SanitizationRule("digits", re.compile(r"([0-9]+)")),))
+    monkeypatch.setattr(factory, "PromptSanitizer", lambda: actual_sanitizer)
+    recording = load_served_wdi_generation_recording()
+    problem = _declared_fiscal_tax_problem(_current_compiler_problem(recording))
+    controlled = _controlled_procurement_recording(
+        recording,
+        outcome_variable=problem.outcome_of_interest.target_variable,
+        new_scope_review=True,
+    )
+    profile = synthetic_controlled_candidate_provider_profile(
+        recording,
+        controlled,
+        problem=problem,
+        evidence_root=tmp_path / "exchanges",
+    )
+    ledger = FileBudgetLedger(tmp_path / "broad-sanitizer-ledger.json")
+    middleware = BudgetMiddleware(
+        BudgetState(limits={"run": BudgetLimit(key="run", max_usd=Decimal("10"))}),
+        ledger=ledger,
+    )
+    with ControlledCandidateGateway() as gateway:
+        gateway.set_fixture(controlled, problem=problem, provider_profile=profile)
+        gateway.admit_compiled_problem(problem)
+
+        async def run():
+            client = factory.create_traced_gateway_client(
+                model_name=profile.model_id,
+                config=factory.GatewayLLMConfig(
+                    base_url=gateway.base_url,
+                    api_key="local-fixture-key",
+                    timeout_s=10,
+                    max_retries=0,
+                ),
+                producer_settlement_store=middleware,
+            )
+            assert client is not None
+            try:
+                with capture_call_usage() as capture:
+                    result = await generate_design_candidate_scenario_proposal_under_a(
+                        problem,
+                        model_id=profile.model_id,
+                        llm_client=client,
+                        repo_root=Path(__file__).resolve().parents[4],
+                        data_context={"custom_digits_probe": "POLISYOS-TEST-DIGITS-123"},
+                    )
+                return result, capture
+            finally:
+                await client.aclose()
+
+        result, captured = asyncio.run(run())
+
+    assert isinstance(result, DesignGenerationOrganRun)
+    assert result.result.status == "generation_unavailable"
+    assert [(item.organ, item.reason) for item in result.result.degraded_artifacts] == [
+        ("critic", "critic_degraded_mock_fallback")
+    ]
+    assert result.critique is not None
+    assert result.critique.metadata["degraded_reason"] == "llm_call_failed"
+    assert any(issue.issue_id == "critic_unavailable" for issue in result.critique.issues)
+    requests = [
+        gzip.decompress(path.read_bytes())
+        for path in profile.evidence_root.glob("*/request.json.gz")
+    ]
+    assert requests and any(b"POLISYOS_SECRET_DIGITS" in raw for raw in requests)
+    events = [row.observation.settlement for row in captured.evidence]
+    assert events and any(event is not None and event.ack_status == "committed" for event in events)
+
+
+def test_custom_sanitizer_keeps_wrong_bundle_critique_inadmissible(tmp_path, monkeypatch):
+    import re
+    from dataclasses import replace
+    from decimal import Decimal
+
+    from polisyos.core.llm import PromptSanitizer, SanitizationRule
+    from polisyos.scientist.agent.critic import _reviewed_bundle_ref
+    from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
+    from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
+    from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
+    from polisyos.scientist.orchestration.llm import factory
+    from tests._helpers.controlled_candidate_profile import _controlled_procurement_recording
+    from tests._helpers.generic_n4_served_replay import _reviewed_formalizer_payload_ref
+
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "0")
+    recording = load_served_wdi_generation_recording()
+    problem = _declared_fiscal_tax_problem(_current_compiler_problem(recording))
+    controlled = _controlled_procurement_recording(
+        recording,
+        outcome_variable=problem.outcome_of_interest.target_variable,
+        new_scope_review=True,
+    )
+    profile = synthetic_controlled_candidate_provider_profile(
+        recording,
+        controlled,
+        problem=problem,
+        evidence_root=tmp_path / "exchanges",
+    )
+    formalizer_row = json.loads(dict(profile.response_rows)["formalizer"])
+    formalizer_payload = json.loads(formalizer_row["raw_response"])
+    reviewed_ref = _reviewed_formalizer_payload_ref(formalizer_payload)
+    wrong_ref = "sha256:" + "a" * 64
+    assert wrong_ref != reviewed_ref
+    changed_rows = []
+    for stage, encoded in profile.response_rows:
+        row = json.loads(encoded)
+        if stage == "critic":
+            critic_payload = json.loads(row["raw_response"])
+            critic_payload["ir_ref"] = wrong_ref
+            row["raw_response"] = json.dumps(critic_payload, sort_keys=True, separators=(",", ":"))
+            row["raw_response_hash"] = gy_content_hash(row["raw_response"])
+        changed_rows.append((stage, json.dumps(row, sort_keys=True, separators=(",", ":"))))
+    profile = replace(profile, response_rows=tuple(changed_rows))
+    actual_sanitizer = PromptSanitizer(
+        rules=(SanitizationRule("critic_context", re.compile(r"(POLISYOS-TEST-CRITIC-CONTEXT)")),)
+    )
+    monkeypatch.setattr(factory, "PromptSanitizer", lambda: actual_sanitizer)
+    ledger = FileBudgetLedger(tmp_path / "review-ref-sanitizer-ledger.json")
+    middleware = BudgetMiddleware(
+        BudgetState(limits={"run": BudgetLimit(key="run", max_usd=Decimal("10"))}),
+        ledger=ledger,
+    )
+    with ControlledCandidateGateway() as gateway:
+        gateway.set_fixture(controlled, problem=problem, provider_profile=profile)
+        gateway.admit_compiled_problem(problem)
+
+        async def run():
+            client = factory.create_traced_gateway_client(
+                model_name=profile.model_id,
+                config=factory.GatewayLLMConfig(
+                    base_url=gateway.base_url,
+                    api_key="local-fixture-key",
+                    timeout_s=10,
+                    max_retries=0,
+                ),
+                producer_settlement_store=middleware,
+            )
+            assert client is not None
+            try:
+                with capture_call_usage() as capture:
+                    result = await generate_design_candidate_scenario_proposal_under_a(
+                        problem,
+                        model_id=profile.model_id,
+                        llm_client=client,
+                        repo_root=Path(__file__).resolve().parents[4],
+                        data_context={"review_ref_probe": "POLISYOS-TEST-CRITIC-CONTEXT"},
+                    )
+                return result, capture
+            finally:
+                await client.aclose()
+
+        result, captured = asyncio.run(run())
+
+    assert isinstance(result, DesignGenerationOrganRun)
+    assert result.result.status == "generation_unavailable"
+    assert [(item.organ, item.reason) for item in result.result.degraded_artifacts] == [
+        ("critic", "critic_degraded_mock_fallback")
+    ]
+    assert result.critique is not None
+    assert result.critique.metadata["degraded_reason"] == "llm_parse_failed"
+    assert result.critique.metadata["error"] == "critique_subject_mismatch"
+    assert result.critique.issues[0].issue_id == "parse_error"
+    assert result.critique.ir_ref == _reviewed_bundle_ref(result.trinity_bundle)
+    raw_review = json.loads(result.critique.metadata["raw_llm_response"])
+    assert raw_review["ir_ref"] == wrong_ref
+    assert raw_review["ir_ref"] != result.critique.ir_ref
+    requests = [
+        gzip.decompress(path.read_bytes())
+        for path in profile.evidence_root.glob("*/request.json.gz")
+    ]
+    assert requests and any(b"POLISYOS_SECRET_CRITIC_CONTEXT" in raw for raw in requests)
+    assert all(b"POLISYOS-TEST-CRITIC-CONTEXT" not in raw for raw in requests)
+    events = [row.observation.settlement for row in captured.evidence]
+    assert events and all(event is not None and event.ack_status == "committed" for event in events)
 
 
 def test_actual_factory_new_raw_issued_marker_keeps_normal_privacy_scan(tmp_path, monkeypatch):

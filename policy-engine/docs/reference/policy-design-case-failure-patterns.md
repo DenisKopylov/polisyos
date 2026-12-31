@@ -948,12 +948,18 @@ continues to reject blank array members where required.
 
 **Diagnostic question.** Would a formalizer payload pass as a clean review or a revision?
 Does a label naming a population change the participants reached by the actual selector?
+When replaying a parent, child or revision, which problem frame and exact bundle did the
+critic see? Can an earlier failure or a grammar fallback hide a stale review?
 
 **Repair.** Require an explicit finding list and a stage-specific revision. Preserve omitted
 fields and distinguish an explicit removal from a parse failure. Charge every attempted call.
 Compare declared terms with the resulting action and retain the exact refusal in history.
 Keep unresolved populations pending. Test the actual included and excluded people before
 claiming a mapping. Project only known diagnostic coordinates to terminal consumers.
+Keep historical replies immutable. Bind a new synthetic review to the actual frame and
+bundle in the request and retain its candidate status. Test an unavailable critic and a
+well-formed review of a different bundle separately. Verify that the positive case reaches
+the intended consumer with the selected observation and without an extra fetch.
 
 ### P35/P38 · Distinct records can describe the same action
 

@@ -247,8 +247,12 @@ def test_terminal_verification_timing_is_bounded_and_preserves_operation(
     assert "preserve exact failure" not in output
 
 
+@pytest.mark.parametrize("guarded", [False, True])
 def test_delivery_timing_includes_head_write_after_catalog_return(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    guarded: bool,
+    request: pytest.FixtureRequest,
 ) -> None:
     """Exercise installation on real owner methods and the delivery boundary."""
     import json
@@ -263,14 +267,21 @@ def test_delivery_timing_includes_head_write_after_catalog_return(
             return 1
 
         def advance_acquisition_action_head(self) -> int:
+            self.executed_on = threading.get_ident()
             assert self.get_acquisition_action_head() == 17
             self._execute("INSERT INTO runtime_acquisition_action_heads", ())
             return self.get_acquisition_action_head()
 
-    store = ProbeStore()
+    from polisyos.runtime.http.resilience import guard_runtime_control_store
+
+    target = ProbeStore()
+    store = guard_runtime_control_store(target) if guarded else target
     original = ProbeStore.advance_acquisition_action_head
+    if guarded:
+        request.addfinalizer(store.close)
 
     def dispatch() -> str:
+        assert ProbeStore().advance_acquisition_action_head() == 17
         assert store.advance_acquisition_action_head() == 17
         return "retained"
 
@@ -280,6 +291,7 @@ def test_delivery_timing_includes_head_write_after_catalog_return(
             == "retained"
         )
     assert ProbeStore.advance_acquisition_action_head is original
+    assert (target.executed_on != threading.get_ident()) is guarded
     payload = json.loads(
         capsys.readouterr().out.split("CANDIDATE_TERMINAL_VERIFICATION_TIMING ")[-1]
     )

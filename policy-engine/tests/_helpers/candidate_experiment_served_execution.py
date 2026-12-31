@@ -409,6 +409,12 @@ def _install_candidate_terminal_verification_observers(
             _observe_candidate_terminal_verification_stage(stage, original, stats),
         )
 
+    from polisyos.runtime.http.resilience import GuardedDependencyProxy
+
+    # Locate the SQL owner for instrumentation only. The actual dispatch
+    # still enters through all runtime guards and observes their deadlines.
+    while type(control_store) is GuardedDependencyProxy:
+        control_store = control_store._target
     store_type = type(control_store)
     original_advance = store_type.advance_acquisition_action_head
     original_head_read = store_type.get_acquisition_action_head

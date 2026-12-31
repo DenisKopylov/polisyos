@@ -669,9 +669,7 @@ def _consume_capacity_frontier_run(state: dict[str, Any]) -> None:
         served_candidate_semantics,
     )
     assert set(actual_candidate_semantics) == set(expected_child_atoms_by_group)
-    provider_receipts = tuple(
-        sorted((tmp_path / "synthetic-stage-exchanges").glob("*/receipt.json"))
-    )
+    provider_receipts = state["provider_receipts"]
     assert provider_receipts
     receipt_rows = tuple(
         json.loads(receipt_path.read_text(encoding="utf-8")) for receipt_path in provider_receipts
@@ -1387,6 +1385,7 @@ async def test_original_two_child_run_stops_after_first_child_on_standard_n5_cap
             await prepare_generic_n4_served_replay(**options)
         return
     prepared = await prepare_generic_n4_served_replay(**options)
+    new_receipts = prepared.track_provider_receipts()
     assert prepared.source_recording_id == _ORIGINAL_SECOND_CAPTURE_RECORDING_ID
     assert prepared.source_recording_content_hash == _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH
     assert prepared.recording["recording_source"] == "synthetic_n5_explicit_scope_second_capture"
@@ -1750,4 +1749,4 @@ async def test_original_two_child_run_stops_after_first_child_on_standard_n5_cap
         compiled = CompiledRecursiveGenerationCycleRun.model_validate(
             owner_call(read_core_json_artifact, service._artifact_store, compiled_ref).value
         )
-        _consume_capacity_frontier_run(locals())
+        _consume_capacity_frontier_run({**locals(), "provider_receipts": new_receipts()})

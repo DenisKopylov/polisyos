@@ -713,8 +713,12 @@ class ControlledCandidateGateway:
 
     def admit_actual_child_family(
         self, *, parent_problem: object, root_result: object, children: object
-    ) -> None:
-        """Recompute exact source children before accepting their producer subjects."""
+    ) -> bool:
+        """Validate every read, returning true only for a newly installed family.
+
+        Reopening the profile set does not supersede an owner-reissued child.
+        A fresh compiler admission or a different result replaces the subjects.
+        """
         from polisyos.runtime.quality.cycle_substrate import generic_n4_child_profile_selection_ref
         from polisyos.runtime.quality.design_generation import (
             GenerationUnderAResult,
@@ -768,8 +772,17 @@ class ControlledCandidateGateway:
                 or configured != self._configured_child_selections
             ):
                 raise ValueError("synthetic_provider_child_root_changed")
+            if self._active_root_result_ref == result_ref:
+                # Subject keys may have advanced. Parent, result and the exact
+                # selected profile set must still be the same.
+                if len(self._derived_subjects) != len(entries) or set(
+                    self._derived_subjects.values()
+                ) != set(entries.values()):
+                    raise ValueError("synthetic_provider_reissued_family_incomplete")
+                return False
             self._active_root_result_ref = result_ref
             self._derived_subjects = entries
+            return True
 
     def admit_reissued_child_selection(
         self,

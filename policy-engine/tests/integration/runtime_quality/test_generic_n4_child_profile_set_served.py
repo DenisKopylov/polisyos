@@ -878,13 +878,13 @@ async def test_synthetic_second_capture_empty_l6_variable_only_blocks_n4_binding
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_original_second_capture_serves_two_meaningful_children_through_fresh_get(
+async def test_synthetic_n5_reissue_of_second_capture_serves_children_through_fresh_get(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     controlled_candidate_gateway: Any,
     served_worker_phase_probe: Any,
 ) -> None:
-    """Replay the unchanged three-proposal capture through ordinary POST and fresh GET."""
+    """Serve a candidate-only reissue of the capture through POST and fresh GET."""
     pytest.importorskip("fastapi.testclient")
     from fastapi.testclient import TestClient
 
@@ -938,7 +938,7 @@ async def test_original_second_capture_serves_two_meaningful_children_through_fr
         monkeypatch=monkeypatch,
         tenant_id=tenant_id,
         cell_id=cell_id,
-        recording_mode="original_second_capture",
+        recording_mode="synthetic_n5_explicit_scope_capture",
         child_count=2,
         materialize_source_parameters=True,
         synthetic_settled_provider=True,
@@ -950,8 +950,15 @@ async def test_original_second_capture_serves_two_meaningful_children_through_fr
     )
     assert prepared.source_recording_id == _ORIGINAL_SECOND_CAPTURE_RECORDING_ID
     assert prepared.source_recording_content_hash == _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH
-    assert prepared.recording["recording_id"] == _ORIGINAL_SECOND_CAPTURE_RECORDING_ID
-    assert prepared.recording["recording_content_hash"] == _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH
+    assert prepared.recording["recording_source"] == "synthetic_n5_explicit_scope_second_capture"
+    assert prepared.recording["derived_from_recording_id"] == prepared.source_recording_id
+    assert prepared.recording["derived_from_content_hash"] == prepared.source_recording_content_hash
+    assert prepared.recording["fixture_authority"] == "candidate_only_not_external_evidence"
+    assert prepared.recording["scope_disclosure"]
+    assert prepared.recording["recording_content_hash"] == gy_content_hash(
+        {key: value for key, value in prepared.recording.items() if key != "recording_content_hash"}
+    )
+    prepared_recording_snapshot = copy.deepcopy(prepared.recording)
     prepared = replace(prepared, request_json={**prepared.request_json, "max_iterations": 1})
     source_witness = prepared.source_root_witness
     assert prepared.source_root == source_inputs.root
@@ -1032,9 +1039,11 @@ async def test_original_second_capture_serves_two_meaningful_children_through_fr
         for item in n4_contract._load_recordings(REPO_ROOT)
         if item.get("recording_id") == _ORIGINAL_SECOND_CAPTURE_RECORDING_ID
     )
-    assert prepared.recording == canonical_recording
     assert prepared.source_recording_id == _ORIGINAL_SECOND_CAPTURE_RECORDING_ID
     assert prepared.source_recording_content_hash == _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH
+    assert canonical_recording["recording_id"] == prepared.source_recording_id
+    assert canonical_recording["recording_content_hash"] == (prepared.source_recording_content_hash)
+    assert prepared.recording == prepared_recording_snapshot
     assert prepared.recorded_problem.design_problem_id.startswith("controlled_n4_parent_")
     controlled_scope = prepared.recorded_problem.runtime_hints["n4_controlled_parent_scope"]
     assert controlled_scope["historical_scope_status"] == "not_established"
@@ -1412,7 +1421,7 @@ async def test_original_second_capture_serves_two_meaningful_children_through_fr
             "gy_n4.msme_working_capital_guarantee": "unknown_blocked",
         }
         assert prepared.recorded_problem.model_dump(mode="json") == prepared_problem_snapshot
-        assert prepared.recording == canonical_recording
+        assert prepared.recording == prepared_recording_snapshot
 
         assert projection["artifact_status"] == "resolved"
         assert projection["publication_authority"] is False
@@ -1598,6 +1607,7 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
     from polisyos.runtime.http.services.control import (
         generation_cycle as generation_cycle_service,
     )
+    from polisyos.runtime.http.services.control import nl_fixture_bridge
     from polisyos.runtime.quality.credal_reference import (
         build_credal_reference,
         credal_reference_l2_source_profile,
@@ -1616,7 +1626,6 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
         parse_generic_cycle_simulation_n5_execution,
     )
     from polisyos.runtime.quality.recursive_generation_cycle import RecursiveCycleNode
-    from polisyos.scientist.orchestration.llm import factory as llm_factory
     from tests._helpers.controlled_candidate_profile import (
         _validate_controlled_skg_source,
     )
@@ -1865,7 +1874,7 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
         "build_design_problem_from_nl_request",
         run_real_compiler,
     )
-    gateway_factory = llm_factory.create_traced_gateway_client
+    gateway_factory = nl_fixture_bridge.create_traced_gateway_client
     gateway_clients: list[Any] = []
 
     def observe_gateway(**kwargs: Any):
@@ -1873,7 +1882,7 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
         gateway_clients.append(client)
         return client
 
-    monkeypatch.setattr(llm_factory, "create_traced_gateway_client", observe_gateway)
+    monkeypatch.setattr(nl_fixture_bridge, "create_traced_gateway_client", observe_gateway)
     failure_code = "v6_controlled_second_n4_child_failure"
     profile_handoff_receipts: list[tuple[str, ArtifactRef, ArtifactRef]] = []
     original_persist_handoff = GenericCycleSimulationAdmissionOwner.persist_handoff
@@ -2008,6 +2017,7 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
             expected_failure_code=failure_code,
             exercise_projection_controls=True,
             phase_callback=served_worker_phase_probe,
+            controlled_candidate_gateway=controlled_candidate_gateway,
         )
         accepted = receipt.accepted_payload
         assert accepted["status"] == "accepted"
@@ -2483,6 +2493,7 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
             client=client,
             app=app,
             prepared=prepared,
+            controlled_candidate_gateway=controlled_candidate_gateway,
             phase_callback=served_worker_phase_probe,
         )
         assert budget_receipt.accepted_payload["status"] == "accepted"
@@ -3043,8 +3054,11 @@ async def test_actual_n5_writer_removal_keeps_refs_and_fresh_get_limits(
         cell_id="cell-a",
         recording_mode="synthetic_n5_explicit_scope_capture",
         child_count=2,
+        materialize_source_parameters=True,
         synthetic_settled_provider=True,
+        condition_synthetic_provider_on_child_sources=True,
         preapprove_compiler_scope_before_request=True,
+        raw_request_override=_original_second_capture_candidate_only_raw_request(),
         source_root=_build_candidate_n4_source_root(
             tmp_path, recording_mode="original_second_capture"
         ),
@@ -3241,12 +3255,13 @@ async def _run_served_n6_uses_later_real_n4_spend_and_keeps_first_n5(
     )
     response_rows = dict(provider_profile.response_rows)
     assert tuple(stage for stage, _encoded in provider_profile.response_rows) == stage_order
-    # Multipass has two distinct calls with the same configured response.
+    # These two clean review passes do not request consolidation. The
+    # prerequisite N4 materialization has its own exchanges outside this job.
+    new_receipts = prepared.track_provider_receipts()
     invocations = (
         ("draft", "draft_policy"),
         ("drafter_multipass", "side_effects_check"),
         ("drafter_multipass", "constraint_verify"),
-        ("drafter_consolidation", "consolidation"),
         ("formalizer", "formalize"),
         ("critic", "critique"),
     )
@@ -3299,19 +3314,24 @@ async def _run_served_n6_uses_later_real_n4_spend_and_keeps_first_n5(
             client=client,
             app=app,
             prepared=prepared,
+            controlled_candidate_gateway=controlled_candidate_gateway,
             run_budget_usd=run_budget_usd,
             phase_callback=served_worker_phase_probe,
         )
-        provider_receipts = tuple(
-            sorted((tmp_path / "synthetic-stage-exchanges").glob("*/receipt.json"))
-        )
+        provider_receipts = new_receipts()
         expected_profiles = {
             provider_profile.profile_selection_ref: source,
             **dict.fromkeys(prepared.child_keys[:2], prepared.recording),
         }
         assert len(expected_profiles) == 3
         expected_calls = len(expected_profiles) * n4_call_count
-        assert len(provider_receipts) == expected_calls
+        assert len(provider_receipts) == expected_calls, (
+            len(provider_receipts),
+            Counter(
+                json.loads(path.read_text())["producer_context"]["stage"]
+                for path in provider_receipts
+            ),
+        )
         actual_calls: Counter[tuple[str, str, str]] = Counter()
         for receipt_path in provider_receipts:
             receipt_payload = json.loads(receipt_path.read_text())
@@ -3768,7 +3788,10 @@ async def test_served_selected_ncm_refusal_preserves_successful_n4_sibling(
     )
     from polisyos.runtime.quality.recursive_generation_cycle import RecursiveGenerationCycleRun
     from tests._helpers.control_worker import dispatch_one_control_job
-    from tests._helpers.generic_n4_served_replay import prepare_generic_n4_served_replay
+    from tests._helpers.generic_n4_served_replay import (
+        _selected_generic_n4_request_json,
+        prepare_generic_n4_served_replay,
+    )
 
     tenant_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     cell_id = "cell-a"
@@ -3828,15 +3851,20 @@ async def test_served_selected_ncm_refusal_preserves_successful_n4_sibling(
     served_worker_phase_probe("app_create.complete")
 
     with TestClient(app) as client:
+        service = app.state._control_service
+        request_json = _selected_generic_n4_request_json(
+            service=service,
+            prepared=prepared,
+            controlled_candidate_gateway=controlled_candidate_gateway,
+        )
         response = client.post(
             "/api/v1/control/runs/nl",
             headers={"Idempotency-Key": uuid.uuid4().hex},
-            json=prepared.request_json,
+            json=request_json,
         )
         assert response.status_code == 200, response.text
         accepted = response.json()
         assert accepted.get("status") == "accepted"
-        service = app.state._control_service
         dispatched = dispatch_one_control_job(
             store=service._control_store,
             handler=service._process_control_job,
@@ -4247,6 +4275,7 @@ async def _exercise_served_child_revision(
     app = create_runtime_api_app(**prepared.app_kwargs)
     with TestClient(app) as client:
         receipt = await run_n4_control_worker_and_get(
+            expect_first_child_revision=not remove_owner,
             client=client,
             app=app,
             prepared=prepared,
@@ -4254,6 +4283,7 @@ async def _exercise_served_child_revision(
             expected_failure_code="v6_controlled_second_n4_child_failure",
             exercise_projection_controls=False,
             phase_callback=served_worker_phase_probe,
+            controlled_candidate_gateway=controlled_candidate_gateway,
         )
         assert receipt.job_state == "completed"
         projection = receipt.projection
@@ -4265,7 +4295,12 @@ async def _exercise_served_child_revision(
         joint_rows = tuple(
             row for row in projection["n5_observations"] if row["status"] == "joint_simulated"
         )
-        assert len(joint_rows) == (1 if remove_owner else 2)
+        assert len(joint_rows) == (1 if remove_owner else 2), (
+            projection["n5_observations"],
+            projection.get("n5_limitation_code"),
+            projection.get("child_profile_status"),
+            projection.get("terminal_reason"),
+        )
         service = app.state._control_service
         job = service._control_store.get_job(receipt.job_id)
         assert job is not None
@@ -4518,15 +4553,52 @@ def _serve_runtime_api_over_tcp(app: Any, *, port: int) -> Iterator[Any]:
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_original_second_capture_tcp_reopens_partial_n5_after_sibling_failure(
+async def test_original_second_capture_refuses_duration_conflict_before_n5(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     controlled_candidate_gateway: Any,
 ) -> None:
-    """Keep the historical source requirement open when its recorded action is incomplete."""
-    with pytest.raises(
-        AssertionError, match="formalizer_call_failed:FormalizerSchemaValidationError"
-    ):
+    """The original recording fails closed before producing an N5 execution."""
+    from polisyos.runtime.quality.generation_cycle import JointSimulationPort
+    from polisyos.scientist.agent import formalizer as formalizer_owner
+    from polisyos.scientist.agent.formalizer import FormalizerSchemaValidationError
+    from tools.quality.validation import (
+        check_layer3_gy_design_generation_contract as n4_contract,
+    )
+
+    fixture_path = REPO_ROOT / n4_contract.RECORDING_FIXTURE_PATH
+    original_fixture_bytes = fixture_path.read_bytes()
+    source_recording = next(
+        item
+        for item in n4_contract._load_recordings(REPO_ROOT)
+        if item.get("recording_id") == _ORIGINAL_SECOND_CAPTURE_RECORDING_ID
+    )
+    source_recording_snapshot = copy.deepcopy(source_recording)
+    assert source_recording["recording_content_hash"] == _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH
+
+    observed_formalizer_failures: list[FormalizerSchemaValidationError] = []
+    original_check_draft_interventions = formalizer_owner._check_draft_interventions
+
+    def observe_real_draft_interventions(draft: Any, bundle: Any) -> None:
+        try:
+            original_check_draft_interventions(draft, bundle)
+        except FormalizerSchemaValidationError as exc:
+            observed_formalizer_failures.append(exc)
+            raise
+
+    monkeypatch.setattr(
+        formalizer_owner, "_check_draft_interventions", observe_real_draft_interventions
+    )
+    n5_attempts = 0
+    original_n5_call = JointSimulationPort.__call__
+
+    def observe_n5_call(*args: Any, **kwargs: Any) -> Any:
+        nonlocal n5_attempts
+        n5_attempts += 1
+        return original_n5_call(*args, **kwargs)
+
+    monkeypatch.setattr(JointSimulationPort, "__call__", observe_n5_call)
+    with pytest.raises(AssertionError) as refusal:
         await prepare_generic_n4_served_replay(
             tmp_path=tmp_path,
             controlled_candidate_gateway=controlled_candidate_gateway,
@@ -4540,7 +4612,30 @@ async def test_original_second_capture_tcp_reopens_partial_n5_after_sibling_fail
             condition_synthetic_provider_on_child_sources=True,
             raw_request_override=_original_second_capture_candidate_only_raw_request(),
         )
-    pytest.xfail("The historical recording drops a draft parameter; TCP replay is not established.")
+
+    assert "FormalizerSchemaValidationError" in str(refusal.value)
+    assert observed_formalizer_failures
+    assert all(
+        failure.failure["phase"] == "draft_interventions"
+        and failure.field_errors
+        == [
+            {
+                "path": "policy_spec.interventions[0].params.duration_months",
+                "error": "draft_conflict",
+            }
+        ]
+        for failure in observed_formalizer_failures
+    )
+    assert n5_attempts == 0
+    assert fixture_path.read_bytes() == original_fixture_bytes
+    assert (
+        next(
+            item
+            for item in n4_contract._load_recordings(REPO_ROOT)
+            if item.get("recording_id") == _ORIGINAL_SECOND_CAPTURE_RECORDING_ID
+        )
+        == source_recording_snapshot
+    )
 
 
 @pytest.mark.integration
@@ -4711,6 +4806,7 @@ async def test_synthetic_second_capture_tcp_reopens_partial_n5_after_sibling_fai
             client=client,
             app=app,
             prepared=prepared,
+            controlled_candidate_gateway=controlled_candidate_gateway,
         )
         # Read the original indexed roots while their owning store is open.
         first_source_n6_rows = persisted_n6_rows(receipt.run_id)
@@ -5294,14 +5390,15 @@ async def test_actual_child_provider_refuses_stale_subject_after_same_root_readm
     gateway = controlled_candidate_gateway
     gateway.admit_compiled_problem(prepared.recorded_problem)
 
-    def bind_family() -> None:
-        gateway.admit_actual_child_family(
+    def bind_family() -> bool:
+        return gateway.admit_actual_child_family(
             parent_problem=prepared.recorded_problem,
             root_result=prepared.organ_run.result,
             children=prepared.children,
         )
 
-    bind_family()
+    assert bind_family() is True
+    assert bind_family() is False
     child_ref = gy_content_hash(prepared.children[0].problem.model_dump(mode="json"))
     client = factory.create_traced_gateway_client(
         model_name=prepared.model_id,
@@ -5338,7 +5435,7 @@ async def test_actual_child_provider_refuses_stale_subject_after_same_root_readm
         assert "synthetic_provider_compiled_problem_not_bound" in " ".join(chain)
         assert recorder.calls[-1].status == "error"
         assert recorder.calls[-1].error_status == 409
-        bind_family()
+        assert bind_family() is True
         assert (await actual_child_call()).content
         assert [row.status for row in recorder.calls] == ["success", "error", "success"]
     finally:
@@ -5356,7 +5453,7 @@ async def test_actual_child_provider_refuses_stale_subject_after_same_root_readm
         "candidate_sidecar_failure",
     ),
     [
-        ("original_second_capture", 2, False, None, "none"),
+        ("synthetic_n5_explicit_scope_capture", 2, False, None, "none"),
         ("served_tax_global_scalar", 1, False, None, "none"),
         ("served_tax_global_scalar", 1, True, None, "none"),
         ("served_tax_global_scalar", 1, False, "declared_first", "none"),
@@ -5365,7 +5462,7 @@ async def test_actual_child_provider_refuses_stale_subject_after_same_root_readm
         ("served_tax_global_scalar", 1, False, None, "owner_publication_indeterminate"),
     ],
     ids=[
-        "employment-singleton",
+        "employment-singleton-synthetic-scope",
         "fiscal-singleton",
         "fiscal-cyclic-fallback",
         "fiscal-supported-models-declared-first",
@@ -5449,6 +5546,7 @@ async def test_ordinary_generic_questions_preserve_numerics_and_all_model_choice
         BudgetInvocationQuotaPolicy,
     )
     from tests._helpers.control_worker import dispatch_one_control_job
+    from tests._helpers.generic_n4_served_replay import _selected_generic_n4_request_json
     from tests.unit.runtime.http.test_nl_pipeline_materialization import (
         _DeterministicSpanSupportClient,
     )
@@ -5465,17 +5563,21 @@ async def test_ordinary_generic_questions_preserve_numerics_and_all_model_choice
         recording_mode=recording_mode,
         child_count=child_count,
         phase_callback=served_worker_phase_probe,
+        preapprove_compiler_scope_before_request=recording_mode
+        == "synthetic_n5_explicit_scope_capture",
         include_cyclic_ncm_alternative=ordered_alternatives,
         supported_ncm_alternative_order=supported_model_order,
         materialize_source_parameters=True,
         synthetic_settled_provider=True,
-        condition_synthetic_provider_on_child_sources=(recording_mode == "original_second_capture"),
+        condition_synthetic_provider_on_child_sources=(
+            recording_mode in {"original_second_capture", "synthetic_n5_explicit_scope_capture"}
+        ),
     )
     quota_policy: BudgetInvocationQuotaPolicy | None = None
     expected_standard_units = 0
     expected_protected_units = 0
     configured_profiles: tuple[Any, ...] | None = None
-    if recording_mode == "original_second_capture":
+    if recording_mode == "synthetic_n5_explicit_scope_capture":
         assert child_count == 2 and not ordered_alternatives
         assert all(
             type(profile.n5) is GenericCycleN5RequestProfileV3
@@ -5536,7 +5638,16 @@ async def test_ordinary_generic_questions_preserve_numerics_and_all_model_choice
             )
             == expected_standard_units
         )
-        prepared.app_kwargs["generic_cycle_simulation_profiles"] = configured_profiles
+        prepared = replace(
+            prepared,
+            app_kwargs={
+                **prepared.app_kwargs,
+                "generic_cycle_simulation_profiles": configured_profiles,
+            },
+            generic_profiles=configured_profiles,
+            root_profile=configured_profiles[0],
+            generic_child_profiles=configured_profiles[1:],
+        )
     original_compiler = service_owner.build_design_problem_from_nl_request
 
     async def run_real_compiler(**kwargs: Any) -> Any:
@@ -5568,14 +5679,19 @@ async def test_ordinary_generic_questions_preserve_numerics_and_all_model_choice
         )
     app = create_runtime_api_app(**prepared.app_kwargs)
     with TestClient(app) as client:
+        service = app.state._control_service
+        request_json = _selected_generic_n4_request_json(
+            service=service,
+            prepared=prepared,
+            controlled_candidate_gateway=controlled_candidate_gateway,
+        )
         response = client.post(
             "/api/v1/control/runs/nl",
             headers={"Idempotency-Key": "ordinary-question-native"},
-            json={**prepared.request_json, "max_iterations": 1},
+            json={**request_json, "max_iterations": 1},
         )
         assert response.status_code == 200, response.text
         accepted = response.json()
-        service = app.state._control_service
         candidate_sidecar_put_calls = 0
         if candidate_sidecar_failure != "none":
             from polisyos.core.artifacts import (
@@ -5905,8 +6021,19 @@ async def test_ordinary_generic_questions_preserve_numerics_and_all_model_choice
                     "manifest_profile_sha256": candidate_projection_ref.manifest_profile_sha256
                 },
             )
-            assert candidate_content_response.status_code == 403, candidate_content_response.text
-            assert candidate_content_response.json()["code"] == "artifact_tenant_unscoped"
+            # The composed authority gate precedes raw delivery. A verified
+            # candidate artifact cannot be read as runtime closeout authority.
+            assert candidate_content_response.status_code == 409, candidate_content_response.text
+            denial = candidate_content_response.json()
+            assert denial["code"] == "authority_surface_admission_blocked"
+            decision = denial["extensions"]["authority_surface_decision"]
+            assert decision["surface"] == "artifact"
+            assert decision["purpose"] == "runtime_closeout_authority"
+            assert decision["reason"] == "authority_surface_signal_missing"
+            assert decision["status"] == "blocked" and decision["blocking"] is True
+            assert decision["integrity_status"] == "verified"
+            assert "candidate_firewall" in decision["composed_gate_inputs"]
+            assert "content" not in denial
 
             with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
                 served_candidate_content = read_core_json_artifact(
@@ -6432,7 +6559,7 @@ async def test_ordinary_generic_questions_preserve_numerics_and_all_model_choice
                 }
             )
         assert observed_profiles == set(profiles_by_id)
-        if recording_mode == "original_second_capture":
+        if recording_mode == "synthetic_n5_explicit_scope_capture":
             assert observed_child_semantics == {child.semantic_ref for child in served_children}
             assert observed_source_atom_refs == {
                 str(ref) for child in served_children for ref in child.source_atom_refs

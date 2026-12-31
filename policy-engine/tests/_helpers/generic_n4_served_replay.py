@@ -350,6 +350,20 @@ class PreparedGenericN4ServedReplay:
     source_root: Path | None = None
     source_root_witness: dict[str, Any] = dataclasses.field(default_factory=dict)
 
+    def track_provider_receipts(self) -> Callable[[], tuple[Path, ...]]:
+        """Select only exchanges after this cut in an isolated serving directory."""
+        root = self.tmp_path / "synthetic-stage-exchanges"
+        previous = {path: path.read_bytes() for path in root.glob("*/receipt.json")}
+        if not previous:
+            raise AssertionError("n4_preparation_receipts_missing")
+
+        def new_receipts() -> tuple[Path, ...]:
+            if any(path.read_bytes() != saved for path, saved in previous.items()):
+                raise AssertionError("n4_preparation_receipt_changed")
+            return tuple(sorted(set(root.glob("*/receipt.json")) - previous.keys()))
+
+        return new_receipts
+
 
 @dataclass(frozen=True)
 class PreparedGenericN4GroundingProbe:
@@ -405,6 +419,78 @@ class N4BudgetStopRunReceipt:
     projection: dict[str, Any]
     checkpoint: dict[str, Any]
     child_node_refs: tuple[str, ...]
+
+
+def _safe_n5_diagnostic_code(value: object) -> str | None:
+    """Keep diagnostic output to bounded lower-case machine codes only."""
+    if value is None:
+        return None
+    if type(value) is not str or not 1 <= len(value) <= 96:
+        return "unclassified"
+    if not ("a" <= value[0] <= "z") or any(
+        not ("a" <= char <= "z" or "0" <= char <= "9" or char == "_") for char in value
+    ):
+        return "unclassified"
+    return value
+
+
+def _selected_generic_n4_request_json(
+    *,
+    service: Any,
+    prepared: PreparedGenericN4ServedReplay,
+    controlled_candidate_gateway: Any,
+    expected_partial_child_stages: int | None = None,
+    partial_sibling_failure_check: Callable[[], bool] | None = None,
+    partial_budget_check: Callable[[Any], bool] | None = None,
+    expect_first_child_revision: bool = False,
+) -> dict[str, Any]:
+    """Select the exact controlled local model profile for one served N4 request."""
+    from polisyos.runtime.http.services.control.nl_fixture_bridge import LocalNLFixtureIssuer
+    from tests._helpers.control_worker import stop_embedded_control_worker
+    from tests._helpers.local_nl_fixture import install_local_nl_fixture
+
+    candidate_intent = (
+        "n4_unique_parent_source_members.v1" if len(prepared.generic_child_profiles) > 1 else None
+    )
+    question = prepared.request_json["request"]
+    questions = (question,)
+    profile_hashes = tuple(profile.content_hash for profile in prepared.generic_profiles)
+    stop_embedded_control_worker(service)
+    issuer = getattr(service, "_local_nl_fixture", None)
+    if issuer is None:
+        profile_id = install_local_nl_fixture(
+            service,
+            controlled_candidate_gateway,
+            prepared.tmp_path,
+            model_id=prepared.model_id,
+            questions=questions,
+            simulation_profiles=prepared.generic_profiles,
+            simulation_candidate_intent=candidate_intent,
+            expected_partial_child_stages=expected_partial_child_stages,
+            partial_sibling_failure_check=partial_sibling_failure_check,
+            partial_budget_check=partial_budget_check,
+            expect_first_child_revision=expect_first_child_revision,
+        )
+    else:
+        if (
+            type(issuer) is not LocalNLFixtureIssuer
+            or issuer.profile_id != "nl_local_fixture"
+            or issuer.model_id != prepared.model_id
+            or issuer.endpoint != controlled_candidate_gateway.base_url
+            or issuer.questions != questions
+            or issuer.simulation_profile_hashes != profile_hashes
+            or issuer.simulation_candidate_intent != candidate_intent
+            or expected_partial_child_stages is not None
+            or partial_sibling_failure_check is not None
+            or partial_budget_check is not None
+            or expect_first_child_revision
+        ):
+            raise AssertionError("n4_controlled_local_profile_scope_mismatch")
+        profile_id = issuer.profile_id
+    selected = {**prepared.request_json, "llm_profile_ids": [profile_id]}
+    if candidate_intent is not None:
+        selected["joint_interaction_candidate_intent"] = candidate_intent
+    return selected
 
 
 def _emit_served_phase(
@@ -2913,6 +2999,44 @@ def _declared_fiscal_tax_problem(
     return type(problem).model_validate(payload)
 
 
+def _fiscal_candidate_recording(recording: dict[str, Any]) -> dict[str, Any]:
+    """Keep the full proposal set for N4 and select the fiscal lever downstream.
+
+    The historical draft specifies eligibility and duration which its
+    formalizer omitted. The global one-point experiment cannot inherit
+    those claims, or the critic's verdict on the historical proposal.
+    """
+    n4_contract._validate_recording_fixture(recording)
+    controlled = copy.deepcopy(recording)
+    _declare_controlled_draft(recording, controlled, overrides={}, new_scope_review=True)
+    _, draft, selected = _source_role_shape_pair(
+        recording, controlled, role="draft", payload_key="interventions", payload_type=list
+    )
+    selected["derived_from_response_hash"] = draft["raw_response_hash"]
+    controlled["response"] = copy.deepcopy(selected)
+    controlled.update(
+        derived_from_recording_id=recording["recording_id"],
+        derived_from_content_hash=recording["recording_content_hash"],
+        recording_source="synthetic_fiscal_candidates_of_recorded_capture",
+        fixture_authority="candidate_only_not_external_evidence",
+        critic_provenance="new_synthetic_review_not_historical_critique",
+        historical_population_correspondence="not_established",
+        historical_duration_correspondence="not_established",
+    )
+    basis = {
+        "parent": recording["recording_content_hash"],
+        "source": controlled["recording_source"],
+        "responses": [row.get("raw_response_hash") for row in controlled["responses"]],
+    }
+    fixture_id = "synthetic_fiscal_" + gy_content_hash(basis).removeprefix("sha256:")[:20]
+    controlled.update(recording_id=fixture_id, fixture_id=fixture_id)
+    controlled["recording_content_hash"] = gy_content_hash(
+        {key: value for key, value in controlled.items() if key != "recording_content_hash"}
+    )
+    n4_contract._validate_recording_fixture(controlled)
+    return controlled
+
+
 def _n7_project_source_action_recording(
     recording: dict[str, Any],
     *,
@@ -2920,6 +3044,7 @@ def _n7_project_source_action_recording(
     operator_kind: str,
     target_world_slot: str,
     include_declared_bounds: bool = False,
+    bind_review_at_request: bool = False,
 ) -> dict[str, Any]:
     """Derive a synthetic single-lever replay input, optionally varying its rate.
 
@@ -3097,6 +3222,7 @@ def _n7_project_source_action_recording(
         if row["mechanism_type"] == operator_kind
         and row["parameters"].get("target_world_slot") == target_world_slot
     )
+    draft_payload["problem_frame_ref"] = problem.design_problem_id
     draft_payload["interventions"] = [
         {
             "name": f"declared_{operator_kind}_{index + 1}",
@@ -3188,6 +3314,55 @@ def _n7_project_source_action_recording(
         "operator_kind": operator_kind,
         "target_world_slot": target_world_slot,
     }
+    # The scope and the action count changed. Bind a new objection to
+    # the final projected bundle, even for direct recorded replay.
+    formalizer_idx, _, _ = _source_role_shape_pair(
+        recording, projected, role="formalizer", payload_key="policy_spec", payload_type=dict
+    )
+    _, reviewed = _recording_response_payload(
+        projected["responses"], formalizer_idx, expected_role="formalizer"
+    )
+    critic_idx, old_critic, critic = _source_role_shape_pair(
+        recording, projected, role="critic", payload_key="issues", payload_type=list
+    )
+    critic["derived_from_response_hash"] = old_critic["raw_response_hash"]
+    warning = "Historical eligibility and duration are unverified for this global experiment."
+    # A direct replay has one known frame. The served child has its own
+    # frame and bundle, verified by the synthetic provider at request time.
+    review_subject = (
+        {"report_id": _SYNTHETIC_SCOPE_REVIEW_ID}
+        if bind_review_at_request
+        else {
+            "report_id": "synthetic-n7-fiscal-review",
+            "ir_ref": _reviewed_formalizer_payload_ref(reviewed),
+            "problem_frame_ref": problem.design_problem_id,
+        }
+    )
+    projection_basis["synthetic_critic_hash"] = _replace_recording_response_payload(
+        projected,
+        response_index=critic_idx,
+        payload={
+            **review_subject,
+            "verdict": "NEEDS_REVISION",
+            "issues": [
+                {
+                    "issue_id": "unverified_fiscal_scope",
+                    "category": "alignment",
+                    "severity": "warning",
+                    "message": warning,
+                    "location": "policy_spec.interventions",
+                    "suggestion": "Resolve the scope independently before use.",
+                }
+            ],
+            "reflexion_hint": warning,
+        },
+    )
+    projected.update(
+        fixture_authority="candidate_only_not_external_evidence",
+        critic_provenance="new_synthetic_review_not_historical_critique",
+        historical_population_correspondence="not_established",
+        historical_duration_correspondence="not_established",
+    )
     projection_ref = gy_content_hash(projection_basis)
     fixture_id = "synthetic_n7_action_projection_" + projection_ref.removeprefix("sha256:")[:20]
     projected.update(
@@ -3607,15 +3782,16 @@ async def prepare_generic_n4_served_replay(
         else recording
     )
     if (
-        preapprove_compiler_scope_before_request
+        (preapprove_compiler_scope_before_request or recording_mode == "controlled_overlay")
         and synthetic_settled_provider
         and recording_mode
         in {
             "original_second_capture",
             "scoped_second_capture",
             "synthetic_n5_explicit_scope_capture",
+            "controlled_overlay",
         }
-        and child_count == 2
+        and (child_count == 2 or (recording_mode == "controlled_overlay" and child_count == 3))
         and raw_request_override is None
     ):
         # Derive only the controlled reply. Keep the recording and request unchanged.
@@ -3784,7 +3960,7 @@ async def prepare_generic_n4_served_replay(
             f"{problem_payload['problem_statement']} {_SYNTHETIC_N5_SCOPE_DISCLOSURE}"
         )
         recorded_problem = type(recorded_problem).model_validate(problem_payload)
-    if source_action_projection == "declared_tax_rate_action":
+    if recording_mode == "served_tax_global_scalar" and synthetic_settled_provider:
         # New requests can only ground constraints in the actual source
         # words. Retain the recorded proposal and change the fixture sent
         # through the compiler, not its accepted product or selection key.
@@ -3818,10 +3994,19 @@ async def prepare_generic_n4_served_replay(
             operator_kind="tax_relief_rate",
             target_world_slot="global.tax_rate",
             include_declared_bounds=True,
+            bind_review_at_request=True,
         )
         if source_action_projection == "declared_tax_rate_action"
         else None
     )
+    if (
+        recording_mode == "served_tax_global_scalar"
+        and synthetic_settled_provider
+        and source_action_projection is None
+    ):
+        recording = _fiscal_candidate_recording(source_recording)
+        if source_recording != source_recording_snapshot:
+            raise AssertionError("fiscal_projection_changed_historical_source")
     provider_profile = None
     declared_recording: dict[str, Any] | None = None
     if synthetic_settled_provider:
@@ -3830,10 +4015,7 @@ async def prepare_generic_n4_served_replay(
             if projected_source_recording is not None
             else copy.deepcopy(recording)
         )
-        if source_action_projection is None and recording_mode in {
-            "original_second_capture",
-            "served_tax_global_scalar",
-        }:
+        if recording_mode == "original_second_capture":
             # Returned stage bodies remain exact selected source bodies. This
             # new profile declares successful stage functions and new test usage;
             # it never reprices the capture's genuinely unknown failed calls.
@@ -4601,12 +4783,12 @@ async def prepare_generic_n4_served_replay(
             nonlocal live_parent_result
             actual_children = canonical_derive(problem, result, model_id=model_id)
             if controlled_candidate_gateway.has_compiled_root(problem):
-                controlled_candidate_gateway.admit_actual_child_family(
+                family_changed = controlled_candidate_gateway.admit_actual_child_family(
                     parent_problem=problem,
                     root_result=result,
                     children=actual_children,
                 )
-                if condition_synthetic_provider_on_child_sources:
+                if family_changed and condition_synthetic_provider_on_child_sources:
                     actual_bindings = _child_conditioned_provider_profile_bindings(
                         parent_problem=problem,
                         children=actual_children,
@@ -4754,14 +4936,15 @@ async def run_n4_control_worker_and_get(
     expected_failure_code: str,
     exercise_projection_controls: bool = True,
     remove_n5_writer: bool = False,
+    expect_first_child_revision: bool = False,
     phase_callback: Any | None = None,
-    controlled_candidate_gateway: Any | None = None,
+    controlled_candidate_gateway: Any,
 ) -> N4ServedRunReceipt:
     """POST, execute the actual control worker, and replay persisted history through GET.
 
     The clean GET is captured first. Negative control bytes and run-index overrides are
     restored before returning so a separate serving app can read the same run. The optional
-    writer-removal control deletes N5 payload bytes inside the real writer call while retaining
+    writer-removal control deletes N5 payload bytes after worker completion while retaining
     the returned reference and enclosing compiled-run markers. The optional local provider
     admits an incomplete child sequence only after the actual sibling failure is observed.
     """
@@ -4780,6 +4963,7 @@ async def run_n4_control_worker_and_get(
     failed_child_profile_ids: list[str] = []
     successful_child_runs: list[Any] = []
     writer_removed_refs: list[ArtifactRef] = []
+    written_blob_paths: set[Path] = set()
     actual_failure_code = "v6_controlled_second_n4_child_failure"
 
     async def fail_second_child(self: Any, *args: Any, **kwargs: Any) -> Any:
@@ -4815,7 +4999,7 @@ async def run_n4_control_worker_and_get(
             store_type = type(store)
             original_put_json = store_type.put_json
 
-            def put_json_without_n5_payload(
+            def put_json_record_n5_payload(
                 store_self: Any,
                 obj: object,
                 opts: Any,
@@ -4836,43 +5020,34 @@ async def run_n4_control_worker_and_get(
                     )
                     if not blob_path.is_file():
                         raise AssertionError("n5_writer_removal_target_not_written")
-                    blob_path.unlink()
+                    written_blob_paths.add(blob_path)
                     writer_removed_refs.append(ArtifactRef.model_validate(ref))
                 return ref
 
-            scoped.setattr(store_type, "put_json", put_json_without_n5_payload)
+            scoped.setattr(store_type, "put_json", put_json_record_n5_payload)
         service = app.state._control_service
-        request_json = prepared.request_json
-        if controlled_candidate_gateway is not None:
-            from tests._helpers.control_worker import stop_embedded_control_worker
-            from tests._helpers.local_nl_fixture import install_local_nl_fixture
 
-            stop_embedded_control_worker(service)
-
-            def observed_sibling_failure() -> bool:
-                return (
-                    len(child_attempts) == 2
-                    and completed_child_profile_ids == child_attempts[:1]
-                    and failed_child_profile_ids == child_attempts[1:]
-                )
-
-            candidate_intent = "n4_unique_parent_source_members.v1"
-            profile_id = install_local_nl_fixture(
-                service,
-                controlled_candidate_gateway,
-                prepared.tmp_path,
-                model_id=prepared.model_id,
-                questions=(prepared.request_json["request"],),
-                simulation_profiles=prepared.generic_profiles,
-                simulation_candidate_intent=candidate_intent,
-                expected_partial_child_stages=1,
-                partial_sibling_failure_check=observed_sibling_failure,
+        def observed_sibling_failure() -> bool:
+            return (
+                len(child_attempts) == 2
+                and completed_child_profile_ids == child_attempts[:1]
+                and failed_child_profile_ids == child_attempts[1:]
             )
-            request_json = {
-                **prepared.request_json,
-                "llm_profile_ids": [profile_id],
-                "joint_interaction_candidate_intent": candidate_intent,
-            }
+
+        # Scope this issuer to the sibling failure. A later budget run must
+        # present its own stopping evidence, even for the same question.
+        if getattr(service, "_local_nl_fixture", None) is not None:
+            raise AssertionError("n4_sibling_fixture_already_installed")
+        scoped.setattr(service, "_registry_providers", service._registry_providers)
+        scoped.setattr(service, "_local_nl_fixture", None, raising=False)
+        request_json = _selected_generic_n4_request_json(
+            service=service,
+            prepared=prepared,
+            controlled_candidate_gateway=controlled_candidate_gateway,
+            expected_partial_child_stages=1,
+            expect_first_child_revision=expect_first_child_revision,
+            partial_sibling_failure_check=observed_sibling_failure,
+        )
         _emit_served_phase(phase_callback, "sibling.post.start")
         response = client.post(
             "/api/v1/control/runs/nl",
@@ -4907,6 +5082,10 @@ async def run_n4_control_worker_and_get(
         run_id = str(job.progress["core_run_id"])
         if not control_run_id or not run_id:
             raise AssertionError("n4_control_and_core_run_ids_not_established")
+        # Lose the persisted payload only after the producer and the
+        # checkpoint have finished. Earlier removal tests a different gate.
+        for written_blob in written_blob_paths:
+            written_blob.unlink()
         _emit_served_phase(
             phase_callback, "sibling.fresh_run_get.start", job_id=job_id, run_id=run_id
         )
@@ -4936,7 +5115,27 @@ async def run_n4_control_worker_and_get(
         checkpoint = projection["recursive_cycle_checkpoint"]
         if remove_n5_writer:
             if not writer_removed_refs:
-                raise AssertionError("n4_actual_n5_writer_was_not_removed")
+                # Preserve the actual pre-write refusal without exposing
+                # model text, artifact IDs or exception messages.
+                diagnostics = [
+                    (
+                        cycle.simulation.status,
+                        tuple(
+                            _safe_n5_diagnostic_code(code)
+                            for code in cycle.simulation.authority_blockers
+                        ),
+                        cycle.simulation.generic_n5_input_ref is not None,
+                        cycle.simulation.generic_n5_execution_ref is not None,
+                    )
+                    for child in successful_child_runs
+                    for cycle in child.cycles
+                ]
+                raise AssertionError(
+                    "n4_actual_n5_writer_was_not_removed:"
+                    f"checkpoint={_safe_n5_diagnostic_code(checkpoint.get('status'))};"
+                    f"limitation={_safe_n5_diagnostic_code(projection.get('n5_limitation_code'))};"
+                    f"cycles={diagnostics!r}"
+                )
             if observations or projection.get("n5_limitation_code") != (
                 "generic_n5_persisted_lineage_not_established"
             ):
@@ -5487,6 +5686,7 @@ async def run_n4_budget_stop_worker_and_get(
     client: Any,
     app: Any,
     prepared: PreparedGenericN4ServedReplay,
+    controlled_candidate_gateway: Any,
     run_budget_usd: float = 0.0,
     phase_callback: Any | None = None,
 ) -> N4BudgetStopRunReceipt:
@@ -5497,9 +5697,66 @@ async def run_n4_budget_stop_worker_and_get(
     scheduler and recursive controller produce the terminal; this helper does
     not patch the controller or fabricate checkpoint fields.
     """
+    from polisyos.runtime.quality.cycle_substrate import VerifiedNLJobBudgetScope
+    from polisyos.runtime.quality.recursive_generation_cycle import (
+        RecursiveGenerationCycleController,
+        RecursiveGenerationCyclePartialRunV2,
+    )
     from tests._helpers.control_worker import dispatch_one_control_job
 
-    request_json = {**prepared.request_json, "run_budget_usd": run_budget_usd}
+    service = app.state._control_service
+    expected_stages = 1 if run_budget_usd == 0 else 2
+    budget_stops: list[tuple[VerifiedNLJobBudgetScope, RecursiveGenerationCyclePartialRunV2]] = []
+    budget_checks: list[Any] = []
+    run_controller = RecursiveGenerationCycleController.run
+
+    async def observe_budget_stop(controller: Any, *args: Any, **kwargs: Any) -> Any:
+        result = await run_controller(controller, *args, **kwargs)
+        scope = kwargs.get("physical_n5_budget_scope")
+        if (
+            type(result) is RecursiveGenerationCyclePartialRunV2
+            and type(scope) is VerifiedNLJobBudgetScope
+        ):
+            # Recursive runs have their own graph-derived ID, distinct from
+            # the control job ID and the physical budget owner.
+            from polisyos.runtime.quality.cycle_substrate import cycle_job_design_problem_ref
+
+            graph = args[0]
+            assert result.recursive_graph == graph
+            assert result.run_id == f"recursive:{graph.graph_id}"
+            assert result.root_node_ref == graph.root_design_ref
+            assert result.root_design_problem_ref == cycle_job_design_problem_ref(
+                kwargs["problems_by_node"][graph.root_design_ref]
+            )
+            budget_stops.append((scope, result))
+        return result
+
+    def verified_budget_stop(job: Any) -> bool:
+        budget_checks.append(job)
+        if len(budget_stops) != 1:
+            return False
+        scope, partial = budget_stops[0]
+        return (
+            (scope.job_id, scope.run_id, scope.tenant_id, scope.cell_id)
+            == (job.job_id, job.run_id, job.tenant_id, job.cell_id)
+            and scope.run_budget_usd == Decimal(str(run_budget_usd))
+            and partial.traversal_status == "budget_stopped"
+            and partial.traversal_stop_reason == "child_budget_exhausted"
+            and partial.budget_stop_node_ref not in partial.frontier_node_refs
+            and len(partial.leaf_nodes) == expected_stages
+            and len(partial.frontier_node_refs) == len(prepared.children) - expected_stages
+        )
+
+    request_json = {
+        **_selected_generic_n4_request_json(
+            service=service,
+            prepared=prepared,
+            controlled_candidate_gateway=controlled_candidate_gateway,
+            expected_partial_child_stages=expected_stages,
+            partial_budget_check=verified_budget_stop,
+        ),
+        "run_budget_usd": run_budget_usd,
+    }
     _emit_served_phase(phase_callback, "budget.post.start")
     response = client.post(
         "/api/v1/control/runs/nl",
@@ -5513,19 +5770,41 @@ async def run_n4_budget_stop_worker_and_get(
         raise AssertionError("n4_budget_post_not_accepted")
     job_id = str(accepted["job_id"])
     _emit_served_phase(phase_callback, "budget.post.accepted", job_id=job_id)
-    service = app.state._control_service
     _emit_served_phase(phase_callback, "budget.dispatch.start", job_id=job_id)
-    dispatched = dispatch_one_control_job(
-        store=service._control_store,
-        handler=service._process_control_job,
-        expected_job_id=accepted["job_id"],
-    )
+    with pytest.MonkeyPatch.context() as scoped:
+        scoped.setattr(RecursiveGenerationCycleController, "run", observe_budget_stop)
+        dispatched = dispatch_one_control_job(
+            store=service._control_store,
+            handler=service._process_control_job,
+            expected_job_id=accepted["job_id"],
+        )
     _emit_served_phase(phase_callback, "budget.dispatch.complete", job_id=job_id)
     if dispatched != accepted["job_id"]:
         raise AssertionError("n4_budget_control_job_not_dispatched")
     job = service._control_store.get_job(accepted["job_id"])
     if job is None or job.state != "completed":
-        raise AssertionError("n4_budget_control_job_not_completed")
+        raise AssertionError(
+            "n4_budget_control_job_not_completed:"
+            f"checks={len(budget_checks)}; stops={[(a.run_budget_usd, len(b.leaf_nodes), len(b.frontier_node_refs)) for a, b in budget_stops]!r}; "
+            f"state={getattr(job, 'state', None)!r}; error={getattr(job, 'error_message', None)!r}"
+        )
+    # The same completed provider sequence without the actual budget
+    # terminal must fail, even when all operation receipts are intact.
+    from polisyos.core.llm import LLMSettlementOwnershipError
+
+    (authenticated,) = budget_checks
+    verify = service._local_nl_fixture.verify_complete
+    assert verify is not None and authenticated.job_id == job_id
+    (saved_stop,) = budget_stops
+    budget_stops.clear()
+    try:
+        with pytest.raises(
+            LLMSettlementOwnershipError, match="nl_local_fixture_simulation_incomplete"
+        ):
+            verify(authenticated)
+    finally:
+        budget_stops.append(saved_stop)
+    verify(authenticated)
     _emit_served_phase(phase_callback, "budget.job_status_get.start", job_id=job_id)
     job_status_response = client.get(f"/api/v1/control/jobs/{accepted['job_id']}")
     _emit_served_phase(phase_callback, "budget.job_status_get.complete", job_id=job_id)

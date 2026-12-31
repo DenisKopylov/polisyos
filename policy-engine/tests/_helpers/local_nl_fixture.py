@@ -114,6 +114,8 @@ def install_local_nl_fixture(
     expected_partial_child_stages: int | None = None,
     partial_capacity_check: Callable[[], bool] | None = None,
     partial_sibling_failure_check: Callable[[], bool] | None = None,
+    partial_budget_check: Callable[[LocalNLAuthenticatedJob], bool] | None = None,
+    expect_first_child_revision: bool = False,
 ) -> str:
     """Install one local provider restricted to declared questions and N4 calls.
 
@@ -121,7 +123,8 @@ def install_local_nl_fixture(
     The fixture uses the actual tenant-scoped CAS and one durable budget ledger
     per run; model output remains candidate-only.
     An explicitly partial child sequence requires exactly one caller-supplied
-    check of the actual capacity stop or the controlled sibling failure.
+    check of the actual capacity stop, budget stop or controlled sibling failure.
+    A revision requires new operations and a new subject under the same child profile.
     """
     if type(gateway) is not ControlledCandidateGateway:
         raise TypeError("local_nl_fixture_gateway_type_invalid")
@@ -145,7 +148,7 @@ def install_local_nl_fixture(
     profile_hashes = None
     partial_checks = tuple(
         check
-        for check in (partial_capacity_check, partial_sibling_failure_check)
+        for check in (partial_capacity_check, partial_sibling_failure_check, partial_budget_check)
         if check is not None
     )
     if (expected_partial_child_stages is None and partial_checks) or (
@@ -154,6 +157,11 @@ def install_local_nl_fixture(
         raise ValueError("nl_local_fixture_partial_termination_proof_required")
     if any(not callable(check) for check in partial_checks):
         raise TypeError("nl_local_fixture_partial_termination_proof_invalid")
+    if type(expect_first_child_revision) is not bool or (
+        expect_first_child_revision
+        and (expected_partial_child_stages != 1 or partial_sibling_failure_check is None)
+    ):
+        raise ValueError("nl_local_fixture_revision_scope_invalid")
     candidate_profile_config_ref = None
     candidate_profile_content_hash = None
     candidate_profile_selection_ref = None
@@ -298,9 +306,10 @@ def install_local_nl_fixture(
         if profile_hashes is not None
         else 0
     )
-    if child_count:
-        sequence += sequence[1:] * child_count
-    if child_count > 1:
+    child_passes = child_count + int(expect_first_child_revision)
+    if child_passes:
+        sequence += sequence[1:] * child_passes
+    if child_passes > 1:
         request_cap = min(_PAIR_REQUEST_CAP_USD, _JOINT_REQUEST_CAP_USD / Decimal(len(sequence)))
     else:
         request_cap = _PAIR_REQUEST_CAP_USD if child_count else _REQUEST_CAP_USD
@@ -444,9 +453,14 @@ def install_local_nl_fixture(
                     simulation_index = 0
                 else:
                     simulation_index = 1 + (sequence_index - child_offset) // sequence_segment_size
+                # A reissued first child uses its original server-owned profile
+                # while requiring a distinct subject and fresh operations.
+                profile_index = (
+                    1 if expect_first_child_revision and simulation_index == 2 else simulation_index
+                )
                 if (
-                    simulation_index >= len(profile_hashes)
-                    or simulation_profile_content_hash != profile_hashes[simulation_index]
+                    profile_index >= len(profile_hashes)
+                    or simulation_profile_content_hash != profile_hashes[profile_index]
                     or operation_candidate_intent != simulation_candidate_intent
                 ):
                     raise LLMSettlementOwnershipError(
@@ -563,10 +577,15 @@ def install_local_nl_fixture(
                 )
                 or (
                     profile_hashes is not None
-                    and set(current.subjects) != set(range(child_count + 1))
+                    and set(current.subjects) != set(range(child_passes + 1))
                 )
                 or (candidate_profile_is_current is not None and set(current.subjects) != {0})
-                or (partial_checks and partial_checks[0]() is not True)
+                or (partial_budget_check is not None and partial_budget_check(job) is not True)
+                or (
+                    partial_sibling_failure_check is not None
+                    and partial_sibling_failure_check() is not True
+                )
+                or (partial_capacity_check is not None and partial_capacity_check() is not True)
             ):
                 raise LLMSettlementOwnershipError("nl_local_fixture_simulation_incomplete")
 

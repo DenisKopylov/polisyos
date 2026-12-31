@@ -320,6 +320,7 @@ async def test_served_n7_reopens_selected_fiscal_capture_without_refetch(
             operator_kind="tax_relief_rate",
             target_world_slot="global.tax_rate",
             include_declared_bounds=True,
+            bind_review_at_request=True,
         )
         assert projection["derived_from_content_hash"] == prepared.source_recording_content_hash
         consumed = {

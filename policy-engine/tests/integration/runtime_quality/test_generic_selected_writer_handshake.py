@@ -72,7 +72,10 @@ async def test_real_generic_worker_refuses_suppressed_selected_writer_replies(
         JointSimulationHorizonController,
     )
     from tests._helpers.control_worker import dispatch_one_control_job
-    from tests._helpers.generic_n4_served_replay import prepare_generic_n4_served_replay
+    from tests._helpers.generic_n4_served_replay import (
+        _selected_generic_n4_request_json,
+        prepare_generic_n4_served_replay,
+    )
     from tests.unit.runtime.http.test_nl_pipeline_materialization import (
         _DeterministicSpanSupportClient,
     )
@@ -165,14 +168,19 @@ async def test_real_generic_worker_refuses_suppressed_selected_writer_replies(
 
     monkeypatch.setattr(JointSimulationHorizonController, "run", observe_n5)
     with TestClient(create_runtime_api_app(**prepared.app_kwargs)) as client:
+        service = client.app.state._control_service
+        request_json = _selected_generic_n4_request_json(
+            service=service,
+            prepared=prepared,
+            controlled_candidate_gateway=controlled_candidate_gateway,
+        )
         response = client.post(
             "/api/v1/control/runs/nl",
             headers={"Idempotency-Key": "generic-selected-writer-handshakes"},
-            json={**prepared.request_json, "max_iterations": 1},
+            json={**request_json, "max_iterations": 1},
         )
         assert response.status_code == 200, response.text
         accepted = response.json()
-        service = client.app.state._control_service
         assert (
             dispatch_one_control_job(
                 store=service._control_store,

@@ -1403,8 +1403,7 @@ def _assert_constructor_contract(
         (
             "polisyos.runtime.quality.acquisition_world_growth",
             "src/polisyos/runtime/quality/acquisition_world_growth.py",
-            "AcquisitionWorldGrowthBridge."
-            "_prepare_candidate_source_reentry_with_evaluation",
+            "AcquisitionWorldGrowthBridge._prepare_candidate_source_reentry_with_evaluation",
             "polisyos.runtime.quality.generation_cycle.GenerationCycleController",
             frozenset(
                 {
@@ -2126,11 +2125,7 @@ async def test_non_simulation_leaf_requires_current_eval_safety_head(
     assert currentness.census_verdict == "UNRUN"
     assert currentness.reason_code == "n6_census_issuer_not_appointed"
     assert current_run.deployment_identity == currentness.loaded_deployment_identity
-    assert (
-        current_run.deployment_identity_reason
-        == currentness.loaded_identity_reason_code
-        is None
-    )
+    assert current_run.deployment_identity_reason == currentness.loaded_identity_reason_code is None
     stale_context = fixture.execution_context.model_copy(
         update={
             "eval_safety_revision_head_ref": c02_test._ref(  # noqa: SLF001

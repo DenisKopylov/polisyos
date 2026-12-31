@@ -2492,9 +2492,7 @@ async def test_served_nl_job_persists_real_candidate_proposal_without_n6_or_s8(
         compiled_problems.append(problem)
         # The synthetic critic must bind to the served compiler's actual frame,
         # not the stale frame from the source capture.
-        generation_replay._expected_problem_frame_id = (
-            problem.to_scientist_problem_frame().frame_id
-        )
+        generation_replay._expected_problem_frame_id = problem.to_scientist_problem_frame().frame_id
         return problem
 
     monkeypatch.setattr(
@@ -2538,9 +2536,7 @@ async def test_served_nl_job_persists_real_candidate_proposal_without_n6_or_s8(
         )
         record = service._control_store.get_job(launch.job_id)
         assert record is not None
-        admitted_scope, _ = service._control_store._reconcile_control_job_creation_envelope(
-            record
-        )
+        admitted_scope, _ = service._control_store._reconcile_control_job_creation_envelope(record)
         if missing_scope_field == "cell_id":
             assert admitted_scope.status == "not_established"
             assert admitted_scope.tenant_id is None
@@ -2670,9 +2666,7 @@ async def test_served_nl_job_persists_real_candidate_proposal_without_n6_or_s8(
             ]
             assert not proposals
             return
-        assert observed_completion_scopes == [
-            (launch.job_id, admitted_scope, admitted_scope)
-        ]
+        assert observed_completion_scopes == [(launch.job_id, admitted_scope, admitted_scope)]
         assert completed.progress["status"] == "candidate_limited"
         assert completed.progress["execution_band"] == "candidate"
         assert completed.progress["n5_status"] == "not_run"

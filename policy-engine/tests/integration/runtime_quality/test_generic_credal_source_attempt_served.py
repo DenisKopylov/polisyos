@@ -132,7 +132,11 @@ def test_terminal_n4_attempt_stays_candidate_only_through_fresh_get(
         }
     )
     controlled_recording["recording_content_hash"] = gy_content_hash(
-        {key: value for key, value in controlled_recording.items() if key != "recording_content_hash"}
+        {
+            key: value
+            for key, value in controlled_recording.items()
+            if key != "recording_content_hash"
+        }
     )
     provider_profile = synthetic_controlled_candidate_provider_profile(
         recording,
@@ -141,9 +145,10 @@ def test_terminal_n4_attempt_stays_candidate_only_through_fresh_get(
         evidence_root=tmp_path / "synthetic-stage-exchanges",
     )
     assert provider_profile.source_recording_id == recording["recording_id"]
-    assert provider_profile.controlled_recording_content_hash == controlled_recording[
-        "recording_content_hash"
-    ]
+    assert (
+        provider_profile.controlled_recording_content_hash
+        == controlled_recording["recording_content_hash"]
+    )
     assert provider_profile.profile_selection_ref == cycle_job_profile_selection_ref(problem)
     assert provider_profile.bound_subject_ref is None
     assert provider_profile.expected_compiled_profile_selection_ref is None
@@ -153,8 +158,7 @@ def test_terminal_n4_attempt_stays_candidate_only_through_fresh_get(
         if row.get("status") == "error" and isinstance(row.get("raw_response_hash"), str)
     }
     selected_parent_hashes = {
-        json.loads(encoded)["parent_response_hash"]
-        for _, encoded in provider_profile.response_rows
+        json.loads(encoded)["parent_response_hash"] for _, encoded in provider_profile.response_rows
     }
     assert source_error_hashes
     assert source_error_hashes.isdisjoint(selected_parent_hashes)
@@ -280,16 +284,15 @@ def test_terminal_n4_attempt_stays_candidate_only_through_fresh_get(
                 str(queued_job.payload_ref),
                 kind="runtime.control_job_payload.natural_language_run",
             )
-            created_event = service._control_store.get_job_created_event_payload(
-                accepted["job_id"]
-            )
+            created_event = service._control_store.get_job_created_event_payload(accepted["job_id"])
         selected_job_profile = queued_payload["selected_llm_profile"]
         assert selected_job_profile["profile_id"] == profile_id
         assert selected_job_profile["model_id"] == model_id
         assert selected_job_profile["base_url"] == candidate_gateway.base_url
-        assert created_event["nl_queue_profile_fingerprint"] == selected_job_profile[
-            "profile_fingerprint"
-        ]
+        assert (
+            created_event["nl_queue_profile_fingerprint"]
+            == selected_job_profile["profile_fingerprint"]
+        )
         compiler_route_observations: list[dict[str, Any]] = []
         original_compile_route = service.compile_and_run_recursive_generation_cycle
 
@@ -319,9 +322,7 @@ def test_terminal_n4_attempt_stays_candidate_only_through_fresh_get(
             == accepted["job_id"]
         )
         job = service._control_store.get_job(accepted["job_id"])
-        assert job is not None and job.state == "completed", getattr(
-            job, "error_message", None
-        )
+        assert job is not None and job.state == "completed", getattr(job, "error_message", None)
         assert len(compiler_route_observations) == 1
         route = compiler_route_observations[0]
         assert route["n4_proposal_only"] is False

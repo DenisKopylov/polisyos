@@ -4,26 +4,26 @@
     "assignment_census": {
       "inputs": [
         {
-          "files_read": 3146,
+          "files_read": 3151,
           "files_with_flag_names": {
-            "src/polisyos/scientist/nodes/builtins/planning/run_hierarchical_policy_search.py": "sha256:97ac6656969f6bce8b68587221aa8bc22c42f346b3806054b1feb47d10229860",
+            "src/polisyos/scientist/nodes/builtins/planning/run_hierarchical_policy_search.py": "sha256:3cd523f970ea1b74f21b9a8ba08fed70a4b0c344468b92dc236ef50a0a2742f7",
             "src/polisyos/scientist/policy_design/search.py": "sha256:bc1846bdb84105fd938de2ff1b1ccd0e2b5f8cd0f0f18bf528c45aaa44ad1f4b"
           },
-          "files_without_flag_names": 3144,
-          "read_set_sha256": "sha256:b4aa4630836768ae23a52ec7318a6202f9517e90397a8af44cc1d0d563a12465",
+          "files_without_flag_names": 3149,
+          "read_set_sha256": "sha256:f6a6d2dae0a2643e4e472546b781ca955f9d085d3289c9ed2bd7343f71d0f06c",
           "root": "src",
           "selector": "**/*.py"
         },
         {
-          "files_read": 4425,
+          "files_read": 4473,
           "files_with_flag_names": {
             "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py": "sha256:0c8dcbd8f7ca95119c5def279fb5275f923249779e129f469a276d61964dffe7",
             "tests/repo_quality/tools/test_layer3_gy_phase2_collection.py": "sha256:0c9625cf31265a5fb999f703450a572e45e72a2d70f12e1402a4a6989c6f0a3b",
-            "tests/unit/scientist/nodes/builtins/planning/test_run_hierarchical_policy_search.py": "sha256:a672669490c3fa8321cddaae6cb51fb97ab297573ba07ec064b8d716646d5ae4",
+            "tests/unit/scientist/nodes/builtins/planning/test_run_hierarchical_policy_search.py": "sha256:61a429b423a5d705a40ad9d79b5659c8b8e302864e07bc16d9fc262036f8db88",
             "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py": "sha256:1ccbbea25da1744bcd069ef79a248a7024f43830c8edf685315f34b60f5c95ed"
           },
-          "files_without_flag_names": 4421,
-          "read_set_sha256": "sha256:81ce0c9c2b930e9670056d4de870346010f90731539e6bc6a9a5a6aacc01ea07",
+          "files_without_flag_names": 4469,
+          "read_set_sha256": "sha256:565051e107c373a1623bad3b5a8c06b8a43c031e13ee43aa6ce6570439feff55",
           "root": "tests",
           "selector": "**/*.py"
         }

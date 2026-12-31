@@ -27848,7 +27848,7 @@ def _value_method_route_constraint(
 def _selector_problem_for_value_profile(
     problem: DesignProblem,
     profile: ValueDataProfile,
-) -> Mapping[str, object]:
+) -> DesignProblem:
     """Bind method selection to the exact owner-derived data profile."""
 
     return _selector_problem_with_owner_context(

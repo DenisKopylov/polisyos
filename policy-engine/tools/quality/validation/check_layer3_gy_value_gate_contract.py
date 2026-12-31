@@ -4682,6 +4682,48 @@ def _governed_value_gate_projection(payload: Mapping[str, Any]) -> dict[str, Any
     return projection
 
 
+def _governed_value_gate_drift(actual: Mapping[str, Any], expected: Mapping[str, Any]) -> bool:
+    """Compare validated authority inputs without making ambient findings decisive."""
+    try:
+        return _governed_value_gate_projection(actual) != _governed_value_gate_projection(expected)
+    except (RuntimeError, TypeError, ValueError):
+        return True
+
+
+def _audit_rederived_value_gate(
+    repo_root: Path, expected: Mapping[str, Any], *, expected_source_freeze: str
+) -> ValueGateValidationResult:
+    """Verify the measured bytes and their reproduction before comparing decision inputs."""
+    expected_result = validate_payload_result(
+        expected,
+        expected_source_freeze=expected_source_freeze,
+    )
+    issues = list(expected_result.governing_issues)
+    ambient_findings = list(expected_result.ambient_findings)
+    path = repo_root / OUTPUT_PATH
+    if not path.exists():
+        issues.append({"code": "artifact_missing", "path": OUTPUT_PATH})
+    else:
+        actual = _load_json(path)
+        actual_result = validate_payload_result(
+            actual,
+            expected_source_freeze=expected_source_freeze,
+        )
+        issues.extend(actual_result.governing_issues)
+        ambient_findings.extend(actual_result.ambient_findings)
+        if _governed_value_gate_drift(actual, expected):
+            issues.append(
+                {
+                    "code": "live_rederive_section_drift",
+                    "section": "catalog_dependency_authority",
+                }
+            )
+    return ValueGateValidationResult(
+        governing_issues=_deduplicate_findings(issues),
+        ambient_findings=_deduplicate_findings(ambient_findings),
+    )
+
+
 def run_rederive_audit_result(
     repo_root: Path,
     *,
@@ -4700,30 +4742,9 @@ def run_rederive_audit_result(
         repo_root,
         expected_source_freeze=expected_source_freeze,
     )
-    expected_result = validate_payload_result(
-        expected,
-        expected_source_freeze=expected_source_freeze,
+    result = _audit_rederived_value_gate(
+        repo_root, expected, expected_source_freeze=expected_source_freeze
     )
-    issues = list(expected_result.governing_issues)
-    ambient_findings = list(expected_result.ambient_findings)
-    path = repo_root / OUTPUT_PATH
-    if not path.exists():
-        issues.append({"code": "artifact_missing", "path": OUTPUT_PATH})
-    else:
-        actual = _load_json(path)
-        actual_result = validate_payload_result(
-            actual,
-            expected_source_freeze=expected_source_freeze,
-        )
-        issues.extend(actual_result.governing_issues)
-        ambient_findings.extend(actual_result.ambient_findings)
-        if actual != expected:
-            issues.append(
-                {
-                    "code": "live_rederive_section_drift",
-                    "section": "catalog_dependency_authority",
-                }
-            )
     authority = expected["catalog_dependency_authority"]
     if authority["result_kind"] == "runtime_cutoff_not_established":
         authority_failure = authority["preflight_refusal"]["failure"]
@@ -4732,19 +4753,16 @@ def run_rederive_audit_result(
     print(
         json.dumps(
             {
-                "status": "pass" if not issues else "fail",
+                "status": "pass" if not result.governing_issues else "fail",
                 "wall_time_ms": round((time.monotonic() - started) * 1000.0, 3),
                 "catalog_dependency_result_kind": authority["result_kind"],
                 "catalog_dependency_failure_code": authority_failure["failure_code"],
-                "ambient_findings": list(_deduplicate_findings(ambient_findings)),
+                "ambient_findings": list(result.ambient_findings),
             },
             sort_keys=True,
         )
     )
-    return ValueGateValidationResult(
-        governing_issues=_deduplicate_findings(issues),
-        ambient_findings=_deduplicate_findings(ambient_findings),
-    )
+    return result
 
 
 def run_rederive_audit(
@@ -6151,13 +6169,7 @@ def check_result(
         expected_source_freeze=expected_source_freeze,
     )
     issues = list(result.governing_issues)
-    try:
-        artifact_drift = _governed_value_gate_projection(actual) != _governed_value_gate_projection(
-            expected
-        )
-    except (RuntimeError, TypeError, ValueError):
-        artifact_drift = True
-    if artifact_drift:
+    if _governed_value_gate_drift(actual, expected):
         issues.append({"code": "artifact_drift", "path": OUTPUT_PATH})
     return ValueGateValidationResult(
         governing_issues=_deduplicate_findings(issues),

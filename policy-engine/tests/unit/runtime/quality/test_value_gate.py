@@ -6,7 +6,7 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -648,12 +648,76 @@ def test_n8_audit_world_uses_canonical_design_problem_contract() -> None:
     assert value_contract._audit_world_record().policy_domain == problem.domain
 
 
+def _controlled_first_vertical_lane() -> dict[str, Any]:
+    """Exercise downstream owners on a rebound test atom with no current N4 issuance."""
+    from polisyos.runtime.quality.world_model_record import resolve_intervention_atom_world_binding
+    from tests._helpers.controlled_candidate_profile import (
+        _GenerationResult,
+        _GroundingDisposition,
+        _Ranking,
+    )
+    from tests.unit.runtime.quality.test_generation_cycle import _canonical_strict_world_case
+    from tools.quality.validation import check_layer3_gy_design_generation_contract as n4
+
+    # This fixture checks the exact current N4 refusal and rehashes the atom
+    # against the current owner's world. Never modify an N4 result or its receipts.
+    problem, context, rebound = _canonical_strict_world_case()
+    world = context.world_model_record
+    history = json.loads((value_contract._repo_root() / n4.OUTPUT_PATH).read_bytes())
+    assert n4.validate_payload(history)["status"] == "pass"
+    old = n4.first_shadow_bound_recorded_candidate(history)
+    assert old["candidate_id"] == rebound.candidate_id
+    assert old["atom"]["content_hash"] != rebound.atom.content_hash
+    candidate = _Candidate(
+        candidate_id=rebound.candidate_id,
+        atom=rebound.atom,
+        diversity_key=tuple(old["diversity_key"]),
+    )
+    binding = resolve_intervention_atom_world_binding(candidate.atom, world)
+    simulation = JointSimulationPort(
+        repo_root=value_contract._repo_root(), cycle_substrate_context=context
+    )(candidate=candidate, problem=problem, cycle_index=0)
+    disposition = _GroundingDisposition(
+        proposal_id="controlled.n8.shadow",
+        candidate_id=candidate.candidate_id,
+        raw_candidate_hash=candidate.atom.content_hash,
+        disposition="shadow_bound",
+        selected_relation="exact",
+        shadow_atom_content_hash=candidate.atom.content_hash,
+    )
+    generation = _GenerationResult(
+        status="generated",
+        candidates=(candidate,),
+        surrogate_rankings=(_Ranking(candidate.candidate_id, score=0.5, voi_estimate=0.5),),
+        grounding_dispositions=(disposition,),
+        design_problem_ref=gy_content_hash(problem.model_dump(mode="json")),
+    )
+    return {
+        "problem": problem,
+        "candidate": candidate,
+        "world_binding": binding,
+        "simulation": simulation,
+        "cycle_substrate_context": context,
+        "world_model_record": world,
+        "generation_result": generation,
+    }
+
+
+def test_n8_first_vertical_refuses_the_previous_owner_epoch() -> None:
+    """The historical candidate cannot serve as current N4 evidence."""
+    with pytest.raises(
+        RuntimeError,
+        match=r"^first_vertical_n4_artifact_invalid:current_wmr_reissue_receipt_owner_projection_drift$",
+    ):
+        value_contract._canonical_first_vertical_lane()
+
+
 def test_n8_first_vertical_resolves_world_identity_before_value(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The real N4 atom reaches N5 and a removed basis cannot reuse that lane."""
+    """The rebound atom reaches N5 and a removed basis cannot reuse that lane."""
 
-    lane = value_contract._canonical_first_vertical_lane()
+    lane = _controlled_first_vertical_lane()
 
     assert lane["problem"].domain == "ua_msme_cgf_decisive_capture"
     assert lane["world_model_record"].policy_domain == "fiscal_credit"
@@ -799,7 +863,7 @@ def test_n8_refuses_context_candidate_with_unresolved_world_slot() -> None:
         intervention_atom_content_hash,
     )
 
-    lane = value_contract._canonical_first_vertical_lane()
+    lane = _controlled_first_vertical_lane()
     estimand = lane["candidate"].atom.intended_downstream_estimand.model_copy(
         update={
             "metric_id": "avg_income",
@@ -821,7 +885,7 @@ def test_n8_refuses_context_candidate_with_unresolved_world_slot() -> None:
     )
     atom = draft.model_copy(update={"content_hash": intervention_atom_content_hash(draft)})
     atom = InterventionAtomBinding.model_validate(atom.model_dump(mode="python"))
-    candidate = lane["candidate"].model_copy(update={"atom": atom})
+    candidate = replace(lane["candidate"], atom=atom)
     simulation = _simulation(lane["world_model_record"], candidate_id=candidate.candidate_id)
 
     observation = FoundryValuePort(
@@ -851,13 +915,13 @@ def test_n8_resolves_bound_world_before_routing_owner_data_gap() -> None:
         intervention_atom_content_hash,
     )
 
-    lane = value_contract._canonical_first_vertical_lane()
+    lane = _controlled_first_vertical_lane()
     draft = lane["candidate"].atom.model_copy(
         update={"target_world_slots": ("missing.world_slot",)}
     )
     atom = draft.model_copy(update={"content_hash": intervention_atom_content_hash(draft)})
     atom = InterventionAtomBinding.model_validate(atom.model_dump(mode="python"))
-    candidate = lane["candidate"].model_copy(update={"atom": atom})
+    candidate = replace(lane["candidate"], atom=atom)
     simulation = _simulation(lane["world_model_record"], candidate_id=candidate.candidate_id)
 
     observation = FoundryValuePort(
@@ -880,25 +944,63 @@ def test_n8_resolves_bound_world_before_routing_owner_data_gap() -> None:
     assert observation.acquisition_requirement is None
 
 
-def test_n8_first_vertical_real_cycle_routes_owner_data_gap_through_n7() -> None:
-    """The real N4 candidate reaches a typed N7 plan without simulated re-entry."""
+def test_n8_first_vertical_real_cycle_routes_owner_data_gap_through_n7(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise pending N5, historical routing and the typed L1 join independently."""
+    from polisyos.runtime.quality import generation_cycle as gc
 
-    run = value_contract._run_real_first_vertical_cycle()
-    assert len(run.cycles) == 1
-    cycle = run.cycles[0]
-    owner_candidate = value_contract._canonical_first_vertical_lane()["candidate"]
+    lane = _controlled_first_vertical_lane()
+    monkeypatch.setattr(value_contract, "_canonical_first_vertical_lane", lambda: lane)
+    # Each routing setting needs its own controller; keep the process cache untouched.
+    run_cycle = value_contract._run_real_first_vertical_cycle.__wrapped__
+    (pending,) = run_cycle().cycles
+    assert pending.simulation.status == "simulation_pending_n5"
+    assert pending.value_port.authority_blockers == ("eval_safety_simulation_provenance_mismatch",)
+    assert pending.acquisition_routing_report is None
 
-    assert cycle.selected_candidate_ref == owner_candidate.candidate_id
-    assert cycle.value_port.authority_blockers == ("acquire_data:value_panel_data_missing",)
-    assert cycle.terminal_kind == "acquisition_required"
-    assert cycle.acquisition_receipt is None
-    assert cycle.acquisition_routing_report is not None
-    assert cycle.acquisition_routing_report.status == "pass"
-    assert len(cycle.acquisition_routing_report.acquisition_records) == 1
-    record = cycle.acquisition_routing_report.acquisition_records[0]
-    assert record.recommended_strategy.value == "production_snapshot_build"
-    assert record.terminal_disposition.value == "acquire"
-    assert record.claim_ref == f"value-claim:{cycle.selected_candidate_ref}"
+    controller = gc.GenerationCycleController
+
+    def simulated(
+        *, candidate: Any, problem: DesignProblem, cycle_index: int
+    ) -> SimulationPortObservation:
+        assert candidate == lane["candidate"] and problem == lane["problem"] and cycle_index == 0
+        return _simulation(lane["world_model_record"], candidate_id=candidate.candidate_id)
+
+    def with_simulation(**kwargs: Any) -> Any:
+        assert kwargs["authority_scope"] == "contract_testing"
+        return controller(simulation_port=simulated, **kwargs)
+
+    monkeypatch.setattr(gc, "GenerationCycleController", with_simulation)
+    for semantic in (False, True):
+        monkeypatch.setattr(gc, "_N7_SOURCE_SEMANTIC_EMISSION_ENABLED", semantic)
+        (cycle,) = run_cycle().cycles
+        assert cycle.selected_candidate_ref == lane["candidate"].candidate_id
+        assert cycle.simulation.status == "joint_simulated"
+        assert cycle.value_port.authority_blockers == ("acquire_data:value_panel_data_missing",)
+        assert cycle.terminal_kind == "acquisition_required"
+        assert cycle.acquisition_receipt is None
+        gap = cycle.value_port.acquisition_requirement
+        assert gap is not None and gap.gap_type == "data_snapshot_release"
+        assert gap.claim_ref == f"value-claim:{cycle.selected_candidate_ref}"
+        report = cycle.acquisition_routing_report
+        assert report is not None and report.requirement_basis_binding is not None
+        assert report.status == "warn"
+        assert report.basis_limitation_code == "consumer_declared_basis_candidate_only"
+        (record,) = report.acquisition_records
+        assert record.terminal_disposition.value == "acquire"
+        if semantic:
+            assert record.recommended_strategy.value == "production_snapshot_build"
+            assert record.claim_ref == gap.claim_ref
+            assert record.requirement_gap_ref == record.gap_id == gap.requirement_gap_id
+            assert record.gap_type == gap.gap_type
+        else:
+            assert record.recommended_strategy.value == "public_registry"
+            assert (
+                record.claim_ref
+                == f"scenario:{lane['problem'].design_problem_id}:legacy-data-claim"
+            )
+            assert record.gap_id != gap.requirement_gap_id
 
 
 def test_n8_v2_frozen_payload_records_only_dependency_authority_nonreceipt() -> None:
@@ -1099,7 +1201,9 @@ def test_frozen_v1_contract_blocks_live_default_v2_and_keeps_ambient_drift_visib
     assert "catalog_builtin_discovery_manifest_mismatch" in governing_codes
     assert "catalog_provenance_schema_version_mismatch" in governing_codes
     assert {issue["code"] for issue in value_contract.validate_payload(payload)} == governing_codes
+    assert "catalog_ambient_component_manifest_mismatch" not in governing_codes
     assert {finding["code"] for finding in result.ambient_findings} == {
+        "catalog_ambient_component_manifest_mismatch",
         "catalog_ambient_discovery_manifest_mismatch",
         "catalog_entry_point_distribution_manifest_mismatch",
         "catalog_ambient_unbound_input_manifest_mismatch",
@@ -1172,23 +1276,26 @@ def test_n8_full_check_and_rederive_compare_the_governed_projection(
         root,
         expected_source_freeze=source_freeze,
     )
-    assert value_contract.check(
-        root,
-        expected_source_freeze=source_freeze,
-    ) == (
-        {
-            "code": "artifact_drift",
-            "path": value_contract.OUTPUT_PATH,
-        },
+    frozen = value_contract.validate_payload_result(
+        _frozen_value_contract_payload(), expected_source_freeze=source_freeze
+    )
+    assert {issue["code"] for issue in frozen.governing_issues} >= {
+        "catalog_builtin_discovery_manifest_mismatch",
+        "catalog_provenance_schema_version_mismatch",
+        "native_projector_owner_rederive_drift",
+        "source_flip_mutation_denominator_drift",
+    }
+    assert value_contract.check(root, expected_source_freeze=source_freeze) == (
+        *frozen.governing_issues,
+        {"code": "artifact_drift", "path": value_contract.OUTPUT_PATH},
     )
     assert result.governing_issues == (
-        {
-            "code": "live_rederive_section_drift",
-            "section": "catalog_dependency_authority",
-        },
+        *frozen.governing_issues,
+        {"code": "live_rederive_section_drift", "section": "catalog_dependency_authority"},
     )
     assert {(finding["code"], finding.get("predicate")) for finding in result.ambient_findings} == {
         ("catalog_ambient_discovery_manifest_mismatch", None),
+        ("catalog_ambient_component_manifest_mismatch", None),
         ("catalog_entry_point_distribution_manifest_mismatch", None),
         ("catalog_ambient_unbound_input_manifest_mismatch", None),
         (
@@ -1211,6 +1318,70 @@ def test_n8_full_check_and_rederive_compare_the_governed_projection(
         )
         == result.governing_issues
     )
+
+
+def test_n8_rederive_preserves_quarantine_without_losing_governed_or_integrity_failures(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Measure the catalog delta separately from unrelated historical refusals."""
+    from polisyos.foundry.methods.catalog.snapshot import method_catalog_provenance_id
+
+    expected = _frozen_value_contract_payload()
+    root = value_contract._repo_root()
+    source_freeze = _source_freeze()
+    # The v2 nonreceipt has no historical catalog. Use actual current provenance
+    # inside a private copy of the v1 shape, retaining every other refusal.
+    expected["denominators"]["catalog_provenance"] = copy.deepcopy(
+        value_contract._candidate_catalog_denominators_cached()["catalog_provenance"]
+    )
+    expected["contract_content_hash"] = value_contract._content_hash(expected)
+    baseline = value_contract.validate_payload_result(
+        expected, expected_source_freeze=source_freeze
+    )
+    assert not baseline.ambient_findings
+    path = tmp_path / "historical-catalog.json"
+    monkeypatch.setattr(value_contract, "OUTPUT_PATH", str(path))
+    monkeypatch.setattr(
+        value_contract, "build_payload", lambda _root, *, expected_source_freeze: expected
+    )
+
+    def compare(actual: dict[str, Any]) -> tuple[Any, Any]:
+        path.write_text(json.dumps(actual), encoding="utf-8")
+        return (
+            value_contract.check_result(root, expected_source_freeze=source_freeze),
+            value_contract._audit_rederived_value_gate(
+                root, expected, expected_source_freeze=source_freeze
+            ),
+        )
+
+    actual = copy.deepcopy(expected)
+    provenance = actual["denominators"]["catalog_provenance"]
+    provenance["ambient_discovery"]["component_count"] += 1
+    provenance["provenance_id"] = method_catalog_provenance_id(provenance)
+    for result in compare(actual):
+        assert "contract_content_hash_mismatch" in {r["code"] for r in result.governing_issues}
+    actual["contract_content_hash"] = value_contract._content_hash(actual)
+    for result in compare(actual):
+        assert result.governing_issues == baseline.governing_issues
+        assert result.ambient_findings == ({"code": "catalog_ambient_component_manifest_mismatch"},)
+
+    for remove_admission, expected_code in (
+        (True, "catalog_ambient_input_not_quarantined"),
+        (False, "catalog_builtin_discovery_manifest_mismatch"),
+    ):
+        changed = copy.deepcopy(actual)
+        manifest = changed["denominators"]["catalog_provenance"]
+        if remove_admission:
+            del manifest["ambient_discovery"]["admission"]
+        else:
+            manifest["governed_discovery"]["registry_binding_sha256"] = "sha256:" + "f" * 64
+        manifest["provenance_id"] = method_catalog_provenance_id(manifest)
+        changed["contract_content_hash"] = value_contract._content_hash(changed)
+        for result, code in zip(
+            compare(changed), ("artifact_drift", "live_rederive_section_drift"), strict=True
+        ):
+            assert {code, expected_code} <= {r["code"] for r in result.governing_issues}
 
 
 def test_n8_catalog_provenance_accepts_same_editable_source_from_two_paths(
@@ -1935,11 +2106,36 @@ def test_n8_catalog_provenance_fails_decisive_untrusted_predicates_closed(
     assert "catalog_predicate_provenance_not_admissible" in codes
 
 
-def test_n8_transport_component_proofs_are_live_and_data_derived() -> None:
+@pytest.fixture
+def current_transport_proofs(
+    monkeypatch: pytest.MonkeyPatch,
+    current_education_inputs: tuple[DesignProblem, CycleSubstrateContext],
+    education_unbound_candidate: SimpleNamespace,
+) -> dict[str, Any]:
+    """Use a current refused lever and retain the unrelated water and fiscal controls."""
+    lane = _controlled_first_vertical_lane()
+    problem, context = current_education_inputs
+    candidate = SimpleNamespace(
+        **vars(education_unbound_candidate),
+        candidate_entry_content_hash=education_unbound_candidate.lever_resolution.candidate_entry_content_hash,
+    )
+    monkeypatch.setattr(value_contract, "_canonical_first_vertical_lane", lambda: lane)
+    monkeypatch.setattr(value_contract, "_education_lane", lambda: (problem, candidate, context))
+    return value_contract._transport_component_proofs()
+
+
+def test_n8_transport_component_proofs_are_live_and_data_derived(
+    current_transport_proofs: dict[str, Any],
+) -> None:
     """A1 freezes owner executions, including an honest missing-context terminal."""
 
-    proofs = value_contract._transport_component_proofs()
+    proofs = current_transport_proofs
 
+    assert value_contract._validate_transport_component_proofs(proofs) == []
+    assert set(proofs) == {"first_vertical", "education", "unseen_pack_shape"}
+    for proof in proofs.values():
+        assert proof["component_scope_only"] is True
+        assert proof["production_value_eligible"] is False
     first = proofs["first_vertical"]
     assert first["outcome_kind"] == "typed_refusal"
     assert first["typed_refusal"]["code"] == ("acquire_data:transport_context_unresolved")
@@ -1962,9 +2158,17 @@ def test_n8_transport_component_proofs_are_live_and_data_derived() -> None:
     assert water["query_outcome"] == "nitrate_load"
 
 
-def test_n8_transport_component_validator_rejects_static_or_malformed_receipts() -> None:
-    proofs = value_contract._transport_component_proofs()
+def test_n8_transport_component_validator_rejects_static_or_malformed_receipts(
+    current_transport_proofs: dict[str, Any],
+) -> None:
+    proofs = current_transport_proofs
     malformed = copy.deepcopy(proofs)
+    missing = malformed["first_vertical"]
+    missing["outcome_kind"] = "transport_receipt"
+    missing["typed_refusal"] = None
+    missing["proof_content_hash"] = value_contract.gy_content_hash(
+        {key: value for key, value in missing.items() if key != "proof_content_hash"}
+    )
     malformed["education"]["typed_refusal"]["code"] = ""
     malformed["education"]["proof_content_hash"] = value_contract.gy_content_hash(
         {key: value for key, value in malformed["education"].items() if key != "proof_content_hash"}
@@ -1975,12 +2179,15 @@ def test_n8_transport_component_validator_rejects_static_or_malformed_receipts()
         {key: value for key, value in static.items() if key != "proof_content_hash"}
     )
 
-    codes = {
-        issue["code"] for issue in value_contract._validate_transport_component_proofs(malformed)
+    failures = {
+        (issue["role"], issue["code"])
+        for issue in value_contract._validate_transport_component_proofs(malformed)
     }
-
-    assert "transport_component_receipt_invalid" in codes
-    assert "transport_component_outcome_kind_invalid" in codes
+    assert failures == {
+        ("first_vertical", "transport_component_receipt_invalid"),
+        ("education", "transport_component_refusal_invalid"),
+        ("unseen_pack_shape", "transport_component_outcome_kind_invalid"),
+    }
 
 
 def test_n8_source_flip_runner_requires_semantic_red_and_restores_bytes(
@@ -3143,7 +3350,7 @@ def test_empty_hints_with_unresolved_candidate_wmr_ref_refuses_typed() -> None:
 
 
 def test_empty_hints_cycle_reaches_honest_value_acquisition_with_real_boundary_wmr() -> None:
-    lane = value_contract._canonical_first_vertical_lane()
+    lane = _controlled_first_vertical_lane()
     problem = lane["problem"]
     assert problem.runtime_hints == {}
     candidate = lane["candidate"]
@@ -3519,9 +3726,9 @@ def test_candidate_treatment_assignment_is_not_owner_world_knowledge(
     assert loaded_candidates == [base, candidate, base, candidate]
 
 
-def test_shaped_owner_assignment_attestation_is_not_authority(tmp_path: Path) -> None:
-    from dataclasses import replace
-
+@pytest.fixture
+def synthetic_income_gateway(tmp_path: Path) -> Iterator[RealValueOwnerGateway]:
+    """Supply a measured owner row set without asserting a unit for live WDI observations."""
     import duckdb
 
     from polisyos.data_forge.read_api.catalog import (
@@ -3531,27 +3738,6 @@ def test_shaped_owner_assignment_attestation_is_not_authority(tmp_path: Path) ->
     from polisyos.runtime.quality.substrate_registry import (
         catalog_serving_source_scope,
         default_substrate_catalog_paths,
-    )
-
-    problem = _avg_income_problem()
-    base = _avg_income_candidate()
-    shaped_atom = SimpleNamespace(
-        intervention_id=base.atom.intervention_id,
-        content_hash=base.atom.content_hash,
-        status=base.atom.status,
-        world_model_record_ref=base.atom.world_model_record_ref,
-        target_world_slots=base.atom.target_world_slots,
-        treated_unit_ids=("AM",),
-        treatment_period=2020,
-    )
-    candidate = SimpleNamespace(
-        candidate_id=base.candidate_id,
-        atom=shaped_atom,
-        treated_unit_ids=("AM",),
-        treatment_period=2020,
-        treatment_assignment_authority="owner_derived",
-        treatment_assignment_owner_ref="substrate_owner://invented",
-        treatment_assignment_content_hash=_hash("9"),
     )
 
     repo_root = tmp_path / "shaped-owner-source"
@@ -3595,16 +3781,44 @@ def test_shaped_owner_assignment_attestation_is_not_authority(tmp_path: Path) ->
         catalog_serving_source=catalog_source,
     )
     with catalog_serving_source_scope(catalog_source):
-        shaped = gateway.load_value_data_profile(
-            candidate=candidate,
-            problem=problem,
-            world_record=_world_record(),
-        )
-        canonical = gateway.load_value_data_profile(
-            candidate=_avg_income_candidate(),
-            problem=problem,
-            world_record=_world_record(),
-        )
+        yield gateway
+
+
+def test_shaped_owner_assignment_attestation_is_not_authority(
+    synthetic_income_gateway: RealValueOwnerGateway,
+) -> None:
+    gateway = synthetic_income_gateway
+    problem = _avg_income_problem()
+    base = _avg_income_candidate()
+    shaped_atom = SimpleNamespace(
+        intervention_id=base.atom.intervention_id,
+        content_hash=base.atom.content_hash,
+        status=base.atom.status,
+        world_model_record_ref=base.atom.world_model_record_ref,
+        target_world_slots=base.atom.target_world_slots,
+        treated_unit_ids=("AM",),
+        treatment_period=2020,
+    )
+    candidate = SimpleNamespace(
+        candidate_id=base.candidate_id,
+        atom=shaped_atom,
+        treated_unit_ids=("AM",),
+        treatment_period=2020,
+        treatment_assignment_authority="owner_derived",
+        treatment_assignment_owner_ref="substrate_owner://invented",
+        treatment_assignment_content_hash=_hash("9"),
+    )
+
+    shaped = gateway.load_value_data_profile(
+        candidate=candidate,
+        problem=problem,
+        world_record=_world_record(),
+    )
+    canonical = gateway.load_value_data_profile(
+        candidate=_avg_income_candidate(),
+        problem=problem,
+        world_record=_world_record(),
+    )
 
     assert shaped == canonical
     assert shaped.treatment_assignment_status == "owner_assignment_unresolved"
@@ -3618,13 +3832,12 @@ def test_shaped_owner_assignment_attestation_is_not_authority(tmp_path: Path) ->
         ),
         owner_gateway=gateway,
     )
-    with catalog_serving_source_scope(catalog_source):
-        observation = port(
-            candidate=candidate,
-            simulation=simulation,
-            problem=problem,
-            cycle_index=0,
-        )
+    observation = port(
+        candidate=candidate,
+        simulation=simulation,
+        problem=problem,
+        cycle_index=0,
+    )
 
     assert observation.authority_blockers == ("treatment_assignment_not_owner_derived",)
     assert observation.acquisition_requirement is not None
@@ -3644,11 +3857,7 @@ def test_simulation_context_refuses_candidate_simulation_mismatch() -> None:
 
 
 def test_value_data_profile_rejects_content_drift() -> None:
-    profile = RealValueOwnerGateway(repo_root=Path.cwd()).load_value_data_profile(
-        candidate=_avg_income_candidate(),
-        problem=_avg_income_problem(),
-        world_record=_world_record(),
-    )
+    profile = _controlled_avg_income_owner_profile()
     payload = profile.model_dump(mode="json")
     payload["owner_row_count"] -= 1
 
@@ -3726,20 +3935,22 @@ def test_value_owner_shape_uses_canonical_four_period_panel_floor(
 def test_value_advisor_projection_preserves_typed_design_problem_authority() -> None:
     """Owner data context must not turn a real DesignProblem into a shaped dict."""
 
-    problem = _avg_income_problem()
-    profile = RealValueOwnerGateway(repo_root=Path.cwd()).load_value_data_profile(
-        problem=problem,
-        candidate=_avg_income_candidate(),
-        world_record=_world_record(),
+    required = ("time_series",)
+    problem = _avg_income_problem().model_copy(
+        update={"runtime_hints": {"value_required_data_modalities": required}}
     )
+    profile = _controlled_avg_income_owner_profile()
 
     projected = _selector_problem_for_value_profile(problem, profile)
 
     assert isinstance(projected, DesignProblem)
     assert projected.design_problem_id == problem.design_problem_id
     assert projected.nl_provenance == problem.nl_provenance
+    assert problem.runtime_hints == {"value_required_data_modalities": required}
+    assert required != profile.available_data_modalities
     assert projected.runtime_hints == {
-        "value_required_data_modalities": profile.available_data_modalities,
+        "value_required_data_modalities": required,
+        "value_available_data_modalities": profile.available_data_modalities,
         "value_data_characteristics": {
             "n_obs": profile.owner_row_count,
             "n_units": profile.unit_count,
@@ -4186,7 +4397,9 @@ def test_value_port_rejects_selection_receipt_replayed_from_other_owner_profile(
     assert observation.acquisition_requirement is None
 
 
-def test_shaped_relation_certificate_cannot_open_missing_value_input_lane() -> None:
+def test_shaped_relation_certificate_cannot_open_missing_value_input_lane(
+    synthetic_income_gateway: RealValueOwnerGateway,
+) -> None:
     problem = _avg_income_problem()
     base = _avg_income_candidate()
     candidate = SimpleNamespace(
@@ -4199,7 +4412,7 @@ def test_shaped_relation_certificate_cannot_open_missing_value_input_lane() -> N
         },
     )
 
-    gateway = RealValueOwnerGateway(repo_root=Path.cwd())
+    gateway = synthetic_income_gateway
     forged_profile = gateway.load_value_data_profile(
         candidate=candidate,
         problem=problem,
@@ -4220,7 +4433,7 @@ def test_shaped_relation_certificate_cannot_open_missing_value_input_lane() -> N
             simulation=simulation,
             problem=problem,
         ),
-        repo_root=Path.cwd(),
+        owner_gateway=synthetic_income_gateway,
     )(
         candidate=candidate,
         simulation=simulation,
@@ -4523,7 +4736,9 @@ def test_value_world_knowledge_gap_must_match_blocker_and_candidate(
         ValuePortObservation.model_validate(payload)
 
 
-def test_missing_candidate_treatment_binding_blocks_without_fallback() -> None:
+def test_missing_candidate_treatment_binding_blocks_without_fallback(
+    synthetic_income_gateway: RealValueOwnerGateway,
+) -> None:
     @dataclass(frozen=True)
     class MissingTreatmentAtom:
         intervention_id: str
@@ -4547,7 +4762,7 @@ def test_missing_candidate_treatment_binding_blocks_without_fallback() -> None:
             simulation=simulation,
             problem=problem,
         ),
-        repo_root=Path.cwd(),
+        owner_gateway=synthetic_income_gateway,
     )(
         candidate=candidate,
         simulation=simulation,
@@ -7397,6 +7612,51 @@ def test_source_flip_output_root_rejects_paths_outside_local_raw(
         value_contract._source_flip_output_base(tmp_path.resolve(), tmp_path.resolve() / "outside")
 
 
+def _verified_positivity_input(
+    ir_store: Any, basis_ref: Any, method_fqn: str, selection_receipt: Any
+) -> tuple[Any, str, Any]:
+    """Bind the one expected diagnostic to its exact profile and replay it."""
+    from polisyos.runtime.quality import generation_cycle as gc
+
+    assert selection_receipt is not None
+    basis_manifest = ir_store.get_manifest_by_profile(
+        basis_ref.artifact_id,
+        basis_ref.manifest_profile_sha256,
+    )
+    precondition_edges = tuple(
+        edge
+        for edge in basis_manifest.inputs
+        if edge.role.startswith("method_precondition_resolution:")
+    )
+    assert len(precondition_edges) == 1
+    precondition_edge = precondition_edges[0]
+    (precondition_spec,) = selection_receipt.selected_method_preconditions
+    precondition_role = (
+        "method_precondition_resolution:"
+        f"{precondition_spec.requirement_id}@{precondition_spec.version}"
+    )
+    assert (
+        precondition_edge.role
+        == precondition_role
+        == ("method_precondition_resolution:causal.positivity@1.0.0")
+    )
+    assert precondition_edge.manifest_profile_sha256 is not None
+    precondition_ref = gc.ValueArtifactBindingRefV1(
+        artifact_id=str(precondition_edge.artifact_id),
+        kind="runtime.value_owner_method_precondition_resolution",
+        manifest_profile_sha256=precondition_edge.manifest_profile_sha256,
+    )
+    verified_precondition = gc._value_verify_method_precondition_resolution(
+        store=ir_store,
+        resolution_ref=precondition_ref,
+        expected_method_fqn=method_fqn,
+        expected_spec=precondition_spec,
+    )
+    assert verified_precondition.outcome.status == "satisfied"
+    assert verified_precondition.pre_screen_scope == "candidate_pre_screen_only"
+    return precondition_ref, precondition_role, verified_precondition
+
+
 def test_n8_source_projection_runs_real_method_and_fresh_candidate_bounds(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -7881,41 +8141,10 @@ def test_n8_source_projection_runs_real_method_and_fresh_candidate_bounds(
             (bounds_ref, "candidate_identification_bounds"),
         ),
     )
-    basis_manifest = ir_store.get_manifest_by_profile(
-        basis_refs[0].artifact_id,
-        basis_refs[0].manifest_profile_sha256,
+    precondition_ref, precondition_role, verified_precondition = _verified_positivity_input(
+        ir_store, basis_refs[0], method_fqn, selection_receipt
     )
-    precondition_edges = tuple(
-        edge
-        for edge in basis_manifest.inputs
-        if edge.role.startswith("method_precondition_resolution:")
-    )
-    assert len(precondition_edges) == 1
-    precondition_edge = precondition_edges[0]
-    precondition_spec = selection_receipt.selected_method_preconditions[0]
-    precondition_role = (
-        "method_precondition_resolution:"
-        f"{precondition_spec.requirement_id}@{precondition_spec.version}"
-    )
-    assert (
-        precondition_edge.role
-        == precondition_role
-        == ("method_precondition_resolution:causal.positivity@1.0.0")
-    )
-    assert precondition_edge.manifest_profile_sha256 is not None
-    precondition_ref = gc.ValueArtifactBindingRefV1(
-        artifact_id=str(precondition_edge.artifact_id),
-        kind="runtime.value_owner_method_precondition_resolution",
-        manifest_profile_sha256=precondition_edge.manifest_profile_sha256,
-    )
-    verified_precondition = gc._value_verify_method_precondition_resolution(
-        store=ir_store,
-        resolution_ref=precondition_ref,
-        expected_method_fqn=method_fqn,
-        expected_spec=precondition_spec,
-    )
-    assert verified_precondition.outcome.status == "satisfied"
-    assert verified_precondition.pre_screen_scope == "candidate_pre_screen_only"
+    (precondition_spec,) = selection_receipt.selected_method_preconditions
     assert verified_precondition.evidence_ref is not None
     assert verified_precondition.replay_provenance_ref is not None
     evidence = gc._ValueMethodPreconditionEvidenceV1.model_validate(
@@ -8766,7 +8995,10 @@ def test_n8_active_projection_rows_are_selected_before_large_owner_row_cap(
     projection = fixture.projections["avg_income"]
     selected_ids = {row.observation.observation_id for row in projection.observations}
     assert len(selected_ids) == 4
-    local_paths = SimpleNamespace(l1_dcat_path=fixture.baseline_path)
+    local_paths = replace(
+        default_substrate_catalog_paths(fixture.repo_root),
+        l1_dcat_path=fixture.baseline_path,
+    )
     monkeypatch.setattr(
         data_state_substrate,
         "default_substrate_catalog_paths",
@@ -8778,10 +9010,6 @@ def test_n8_active_projection_rows_are_selected_before_large_owner_row_cap(
         lambda _root: local_paths,
     )
 
-    substrate_paths = replace(
-        default_substrate_catalog_paths(fixture.repo_root),
-        l1_dcat_path=fixture.baseline_path,
-    )
     catalog_source = admit_fixture_catalog_source(
         repo_root=fixture.repo_root, database_path=fixture.baseline_path
     )
@@ -8898,6 +9126,7 @@ def test_n8_source_projection_preserves_synthetic_asymmetric_ci_through_fresh_ca
             gc._value_input_ref(
                 cross_bound_basis.execution_receipt_ref, role="method_execution_receipt"
             ),
+            gc._value_input_ref(meters["precondition_ref"], role=meters["precondition_role"]),
         ],
         canon_spec=IRCanonSpec(forbid_floats=True),
         return_selected_profile=True,
@@ -9251,6 +9480,9 @@ def _run_n8_source_projection_case(
             (bounds_ref, "candidate_identification_bounds"),
         ),
     )
+    precondition_ref, precondition_role, _ = _verified_positivity_input(
+        ir_store, basis_ref, method_fqn, observation.method_selection_receipt
+    )
     assert gc._value_manifest_has_exact_inputs(
         ir_store,
         basis_ref,
@@ -9262,6 +9494,7 @@ def _run_n8_source_projection_case(
             (basis.runner_request_ref, "selected_method_runner_request"),
             (basis.report_ref, "native_method_report"),
             (basis.execution_receipt_ref, "method_execution_receipt"),
+            (precondition_ref, precondition_role),
         ),
     )
 
@@ -9386,6 +9619,8 @@ def _run_n8_source_projection_case(
         "consumer_kwargs": consumer_kwargs,
         "basis": basis,
         "basis_ref": basis_ref,
+        "precondition_ref": precondition_ref,
+        "precondition_role": precondition_role,
         "catalog_source": catalog_source,
         "catalog_serving_source_scope": catalog_serving_source_scope,
         "outer": persisted_outer,

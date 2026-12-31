@@ -1155,13 +1155,13 @@ def _run_blocked_generation_source_refuses_before_eval_safety_n9_classifier(
             assert receipt.owner_projection.epoch_validity_projection is not None
             assert receipt.owner_projection.value_receipt.evaluation_mode == "field_pilot"
         else:
-            # Ordinary source identity is established, but it does not appoint
-            # this process as the controlled executor. N9 must refuse the
-            # protected ledger open and emit no receipt or signature check.
+            # A missing N6 identity stops N9 at intake. A current ordinary
+            # identity reaches the distinct protected execution check. The
+            # original N6 diagnostic stays on the source run in both cases.
             refusal_code = (
-                "canonical_loaded_runtime_mismatch"
-                if loaded.status == "established"
-                else loaded.reason_code or "deployment_identity_not_established"
+                "deployment_identity_not_established"
+                if deployment_identity is None
+                else "canonical_loaded_runtime_mismatch"
             )
             expected_refusal = f"confidence_ledger_refused:{refusal_code}"
             assert observation.reason == expected_refusal
@@ -1273,7 +1273,10 @@ def _run_blocked_generation_source_refuses_before_eval_safety_n9_classifier(
     process_job_with_worker(source.job_id)
     rejected = _within_owner(owner, service._control_store.get_job, source.job_id)
     assert rejected is not None and rejected.state == "failed"
-    assert rejected.error_message == "compiled_candidate_n5_output_binding_missing"
+    assert rejected.error_message == "compiled_candidate_n5_output_binding_missing", (
+        rejected.error_message,
+        tuple((row.status, row.reason) for row in n9_observations),
+    )
     assert "compiled_recursive_generation_cycle_ref" not in rejected.progress
     assert len(owned_handoffs) == 1
     assert owned_handoffs[0].job_id == rejected.job_id != prior_job.job_id

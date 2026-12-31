@@ -1050,8 +1050,11 @@ def test_n9_contract_persists_live_om01_authority_witness() -> None:
 
 
 def test_n9_contract_writer_is_byte_stable_without_canonical_ledger_namespace(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    """Distinguish a stable current write from migration of a different historical epoch."""
+    historical_path = POLICY_ENGINE_ROOT / checker.OUTPUT_PATH
+    historical_bytes = historical_path.read_bytes()
     actual_owner = checker.ConfidenceLedgerSession
     verification_calls: list[object] = []
 
@@ -1070,9 +1073,23 @@ def test_n9_contract_writer_is_byte_stable_without_canonical_ledger_namespace(
 
     monkeypatch.setattr(checker, "ConfidenceLedgerSession", ObservedCheckerIntake)
 
-    first = checker.build_contract_json_for_write(POLICY_ENGINE_ROOT)
-    second = checker.build_contract_json_for_write(POLICY_ENGINE_ROOT)
+    with pytest.raises(checker._PromotionContractReconciliationDriftError) as refusal:
+        checker.build_contract_json_for_write(POLICY_ENGINE_ROOT)
+    assert refusal.value.code == "promotion_legacy_comparison_semantic_mismatch"
+    assert refusal.value.details["stage"] == "governing_projection"
+    assert refusal.value.details["owner_refusal"] == "current_governing_projection_drift"
+    assert historical_path.read_bytes() == historical_bytes
 
+    current_path = tmp_path / "current.json"
+    monkeypatch.setattr(checker, "OUTPUT_PATH", str(current_path))
+    verification_calls.clear()
+    first = checker.build_contract_json_for_write(POLICY_ENGINE_ROOT)
+    assert verification_calls and checker.validate_payload(json.loads(first))["status"] == "pass"
+    current_path.write_bytes(first.encode("utf-8"))
+    verification_calls.clear()
+    second = checker.build_contract_json_for_write(POLICY_ENGINE_ROOT)
+    assert current_path.read_bytes() == first.encode("utf-8")
+    assert historical_path.read_bytes() == historical_bytes
     assert verification_calls
     assert first == second
     assert "capture_wall_time_seconds" not in first

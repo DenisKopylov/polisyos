@@ -6386,33 +6386,97 @@ def test_n8_dependency_discriminant_real_legacy_call_uses_appointed_git_environm
     source_freeze = value_contract._dependency_discriminant_source_freeze(appointment)
     canonical_toplevel = appointment.git_toplevel
     alternate = tmp_path / "hostile-repository"
+    original_head = value_contract._git_text(appointment, "rev-parse", "HEAD")
+    replacement_relative_path = Path(
+        "policy-engine/src/polisyos/foundry/methods/catalog/dependency_authority.py"
+    )
+    canonical_source = canonical_toplevel / replacement_relative_path
+    canonical_source_before = canonical_source.read_bytes()
+    canonical_index_path = Path(
+        value_contract._git_text(appointment, "rev-parse", "--git-path", "index")
+    )
+    if not canonical_index_path.is_absolute():
+        canonical_index_path = canonical_toplevel / canonical_index_path
+    canonical_index_path = canonical_index_path.resolve()
+    canonical_index_before = hashlib.sha256(
+        _run_git_test_command(canonical_toplevel, "ls-files", "--stage", "-z").stdout
+    ).digest()
+    canonical_replace_refs_before = _run_git_test_command(
+        canonical_toplevel,
+        "for-each-ref",
+        "--format=%(refname) %(objectname)",
+        "refs/replace",
+        text=True,
+    ).stdout
     _run_git_test_command(
         canonical_toplevel,
         "clone",
         "--quiet",
-        "--no-hardlinks",
+        "--shared",
         "--no-checkout",
         str(canonical_toplevel),
         str(alternate),
     )
-    original_head = value_contract._git_text(appointment, "rev-parse", "HEAD")
-    _run_git_test_command(alternate, "checkout", "--quiet", "--detach", original_head)
-    replacement_source = (
-        alternate
-        / "policy-engine"
-        / "src"
-        / "polisyos"
-        / "foundry"
-        / "methods"
-        / "catalog"
-        / "dependency_authority.py"
+
+    def resolved_git_path(toplevel: Path, *args: str) -> Path:
+        value = _run_git_test_command(toplevel, *args, text=True).stdout.strip()
+        path = Path(value)
+        return (path if path.is_absolute() else toplevel / path).resolve()
+
+    canonical_common_dir = resolved_git_path(
+        canonical_toplevel,
+        "rev-parse",
+        "--git-common-dir",
     )
+    alternate_common_dir = resolved_git_path(alternate, "rev-parse", "--git-common-dir")
+    alternate_index_path = resolved_git_path(alternate, "rev-parse", "--git-path", "index")
+    assert alternate_common_dir != canonical_common_dir
+    assert alternate_common_dir.is_relative_to(alternate.resolve())
+    assert alternate_index_path.is_relative_to(alternate_common_dir)
+    assert alternate_index_path != canonical_index_path
+
+    unrelated_checkout_witness = (
+        alternate / "policy-engine/tests/unit/runtime/quality/test_value_gate.py"
+    )
+    assert not unrelated_checkout_witness.exists()
+    _run_git_test_command(
+        alternate,
+        "update-ref",
+        "--no-deref",
+        "HEAD",
+        original_head,
+    )
+    symbolic_head = subprocess.run(
+        ["git", "symbolic-ref", "--quiet", "HEAD"],
+        cwd=alternate,
+        env=_git_test_environment(),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert symbolic_head.returncode == 1, symbolic_head.stderr
+    assert (
+        _run_git_test_command(alternate, "rev-parse", "HEAD", text=True).stdout.strip()
+        == original_head
+    )
+    _run_git_test_command(alternate, "read-tree", original_head)
+    replacement_source = alternate / replacement_relative_path
+    replacement_source.parent.mkdir(parents=True, exist_ok=True)
+    _run_git_test_command(
+        alternate,
+        "checkout-index",
+        "--force",
+        "--",
+        replacement_relative_path.as_posix(),
+    )
+    assert replacement_source.is_file()
+    assert not unrelated_checkout_witness.exists()
     replacement_source.write_bytes(replacement_source.read_bytes() + b"\n# hostile replacement\n")
     _run_git_test_command(
         alternate,
         "add",
         "--",
-        replacement_source.relative_to(alternate).as_posix(),
+        replacement_relative_path.as_posix(),
     )
     _run_git_test_command(
         alternate,
@@ -6431,15 +6495,63 @@ def test_n8_dependency_discriminant_real_legacy_call_uses_appointed_git_environm
         "HEAD",
         text=True,
     ).stdout.strip()
-    _run_git_test_command(alternate, "update-ref", "HEAD", original_head)
+    assert (
+        _run_git_test_command(
+            alternate, "rev-parse", f"{replacement_head}^", text=True
+        ).stdout.strip()
+        == original_head
+    )
+    assert _run_git_test_command(
+        alternate,
+        "diff-tree",
+        "--no-commit-id",
+        "--name-status",
+        "--no-renames",
+        "-r",
+        replacement_head,
+        text=True,
+    ).stdout.splitlines() == [f"M\t{replacement_relative_path.as_posix()}"]
+    assert (
+        _run_git_test_command(
+            alternate,
+            "rev-parse",
+            "HEAD",
+            text=True,
+        ).stdout.strip()
+        == replacement_head
+    )
+    _run_git_test_command(
+        alternate,
+        "update-ref",
+        "--no-deref",
+        "HEAD",
+        original_head,
+        replacement_head,
+    )
     _run_git_test_command(alternate, "replace", original_head, replacement_head)
     assert (
         b"hostile replacement"
         in _run_git_test_command(
             alternate,
             "show",
-            f"{original_head}:{replacement_source.relative_to(alternate).as_posix()}",
+            f"{original_head}:{replacement_relative_path.as_posix()}",
         ).stdout
+    )
+    assert value_contract._git_text(appointment, "rev-parse", "HEAD") == original_head
+    assert canonical_source.read_bytes() == canonical_source_before
+    canonical_index_after = hashlib.sha256(
+        _run_git_test_command(canonical_toplevel, "ls-files", "--stage", "-z").stdout
+    ).digest()
+    assert canonical_index_after == canonical_index_before
+    assert (
+        _run_git_test_command(
+            canonical_toplevel,
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/replace",
+            text=True,
+        ).stdout
+        == canonical_replace_refs_before
     )
 
     real_check_result = value_contract.check_result

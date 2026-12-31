@@ -9112,9 +9112,13 @@ class _N5LockedOptionalImports:
             return False
         self.capture.assert_retained(frozenset({module_name}))
         source = self.root / relative
+        selected = self.analysis.bind_source_path(source)
+        # Ordinary repository sources were selected without aliases at import.
+        # Matching bytes at a new symlink target cannot retain that selection.
         return (
-            self.analysis.bind_source_path(Path(execution.origin))
-            == self.analysis.bind_source_path(source)
+            selected == source
+            and selected.is_relative_to(self.root)
+            and self.analysis.bind_source_path(Path(execution.origin)) == selected
             and hashlib.sha256(self.analysis.source_bytes(source)).hexdigest()
             == execution.source_sha256
         )
@@ -25478,11 +25482,16 @@ def _source_retained_abc_typevar_origin(
             return _NO_EXECUTION_BINDING
     else:
         analysis = recorded.analysis
+        # The recorder owns repository-relative paths. Reject foreign origins
+        # before checking the completed module, its exact bytes and import edge.
+        origin = _passive_capture_lookup(vars(module), "__file__")
         if (
             analysis is not _active_integrity_analysis()
             or recorded.root != _loaded_policy_engine_root()
+            or type(origin) is not str
+            or not Path(origin).is_relative_to(recorded.root)
             or not recorded.retains_repository_source(
-                module, module.__name__, Path(module.__file__)
+                module, module.__name__, Path(origin).relative_to(recorded.root)
             )
         ):
             return _NO_EXECUTION_BINDING
@@ -32590,14 +32599,6 @@ class _SourceDecoratorSignature:
 
 
 @dataclass(frozen=True)
-class _SourceAnnotatedField:
-    """A source-declared discriminator Field, with identity-only provider binding."""
-
-    field_type: type
-    discriminator: str
-
-
-@dataclass(frozen=True)
 class _SourceAnnotatedMetadata:
     """One source-declared metadata value with passive, identity-bound fields."""
 
@@ -32995,19 +32996,15 @@ def _source_type_states_equal(left: _SourceTypeState, right: _SourceTypeState) -
     if left.kind == "annotated" and right.kind == "annotated":
         left_field = left.reference
         right_field = right.reference
-        if type(left_field) is tuple and type(right_field) is tuple:
-            if len(left_field) != len(right_field) or not all(
+        if not (
+            type(left_field) is tuple
+            and type(right_field) is tuple
+            and left_field
+            and len(left_field) == len(right_field)
+            and all(
                 _source_annotated_metadata_states_equal(a, b)
                 for a, b in zip(left_field, right_field, strict=True)
-            ):
-                return False
-        elif not (
-            type(left_field) is _SourceAnnotatedField
-            and type(right_field) is _SourceAnnotatedField
-            and left_field.field_type is right_field.field_type
-            and type(left_field.discriminator) is str
-            and type(right_field.discriminator) is str
-            and left_field.discriminator == right_field.discriminator
+            )
         ):
             return False
     elif left.reference is not right.reference:
@@ -33782,8 +33779,12 @@ def _source_annotated_metadata_matches(
     """Match only the finite metadata forms emitted by the direct source aliases."""
     if expected.kind == "field_discriminator":
         value = _passive_capture_lookup(dict(expected.values), "discriminator")
-        return type(value) is str and _source_pydantic_discriminator_field_matches(
-            actual, value, analysis, recorded_imports=recorded_imports
+        return (
+            type(actual) is expected.metadata_type
+            and type(value) is str
+            and _source_pydantic_discriminator_field_matches(
+                actual, value, analysis, recorded_imports=recorded_imports
+            )
         )
     if expected.kind in {"field_ge_zero", "field_pattern"}:
         pattern = None
@@ -35441,7 +35442,13 @@ def _source_type_expression_projection(
                     return _SOURCE_DERIVATION_FAILED
                 return _SourceTypeState(
                     "annotated",
-                    _SourceAnnotatedField(field_provider.field_type, call.keywords[0].value.value),
+                    (
+                        _SourceAnnotatedMetadata(
+                            "field_discriminator",
+                            field_provider.field_type,
+                            (("discriminator", call.keywords[0].value.value),),
+                        ),
+                    ),
                     (inner,),
                 )
             if (

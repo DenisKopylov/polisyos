@@ -1268,3 +1268,12 @@ replacement or removal of a pinned object. An N6 build receipt deliberately
 binds the full measured manifest and binding snapshot. Equal ordinary identity
 does not make receipts interchangeable across different measured snapshots.
 An N5 execution continues to bind its own retained history.
+
+**Representation control.** Can both readers interpret one admitted field with
+the same discriminator and provider identity? Do they compare origin paths in
+the namespace of the recorder? Produce a single passive metadata representation
+after checking the appropriate import evidence. Try the real export, an
+unchanged relative suffix under a foreign root, and a changed discriminator.
+For audit and full-check siblings, change quarantined evidence alone and then a
+governing input. Use one projection for the decision and retain the full
+observations and integrity checks in both readers.

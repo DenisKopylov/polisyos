@@ -206,6 +206,8 @@ from pathlib import Path, PosixPath
 import sys
 
 product, root = (Path(argument).resolve() for argument in sys.argv[1:])
+root = root / "checkout"
+root.mkdir()
 site = Path(sys.prefix) / "lib/python3.14/site-packages"
 sys.path[:0] = [str(root), str(product / "src"), str(site)]
 original_meta_path = sys.meta_path[:]
@@ -290,6 +292,17 @@ try:
     assert route("STOCK") == selected
 finally:
     ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+# A fresh analysis must bind the same physical repository file as the recorder.
+relative = Path(sources[name][0])
+assert observed.retains_repository_source(provider, name, relative)
+held = root / relative
+external = root.parent / "same-bytes.py"
+held.replace(external)
+held.symlink_to(external)
+assert held.read_bytes() == sources[name][1]
+fresh = ledger._N5LockedOptionalImports(root, ledger._IntegrityAnalysisContext(), capture, lambda _: None)
+assert not fresh.retains_repository_source(provider, name, relative)
 '''
     result = subprocess.run(
         [sys.executable, "-I", "-S", "-B", "-c", program, str(product), str(tmp_path)],
@@ -1389,7 +1402,7 @@ def test_retained_artifact_store_protocol_uses_captured_source(
 
 @pytest.mark.integration
 def test_retained_callable_foundry_method_replacement(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Reject a changed package method even if all 53 lazy targets are intact."""
+    """Reject a changed package method even if all declared lazy targets are intact."""
     host = sys.modules.get("_polisyos_early_host")
     if host is None:
         pytest.skip("requires the selected early authority launcher")
@@ -1403,7 +1416,11 @@ def test_retained_callable_foundry_method_replacement(monkeypatch: pytest.Monkey
     tree = analysis.source_tree(root / path)
     assert observed.callable_facade_effect_view(execute.__name__, path, tree) is not None
     before = dict(vars(execute)["_LAZY_IMPORTS"])
-    assert len(before) == 53
+    assert len(before) == 54
+    assert before["recompute_single_actuation_rows"] == (
+        "polisyos.foundry.execute.actuation",
+        "recompute_single_actuation_rows",
+    )
     original = vars(type(execute))["__call__"]
 
     def replacement(self: object, *args: object, **kwargs: object) -> None:
@@ -1550,7 +1567,17 @@ def test_retained_callable_foundry_facade_maps(monkeypatch: pytest.MonkeyPatch) 
         row["module"]: len(row["maps"]["_LAZY_IMPORTS"]["$dict"])
         for row in first["facades"]
         if row.get("callable_installation_sha256")
-    } == {compile_package.__name__: 7, execute.__name__: 53}
+    } == {compile_package.__name__: 9, execute.__name__: 54}
+    compile_map = vars(compile_package)["_LAZY_IMPORTS"]
+    assert set(compile_map) == set(compile_package.__all__)
+    assert compile_map["resolve_method_output_input_bindings"] == (
+        "polisyos.foundry.compile.method_dataflow",
+        "resolve_method_output_input_bindings",
+    )
+    assert compile_map["load_selected_preflight_report"] == (
+        "polisyos.foundry.compile.trinity_compiler",
+        "load_selected_preflight_report",
+    )
     for row in first["facades"]:
         entries = row["map_owners"]
         assert len(entries) == len(row["maps"]["_LAZY_IMPORTS"]["$dict"])

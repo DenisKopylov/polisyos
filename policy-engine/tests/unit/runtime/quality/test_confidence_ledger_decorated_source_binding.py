@@ -4335,6 +4335,25 @@ def test_retained_backend_exceptions_bind_the_actual_foundry_unavailable_route(
         expected_foundry = ("symbol", foundry.__name__, export)
         assert route(backends) == expected_core
         assert route(foundry) == expected_foundry
+        core_tree = analysis.source_tree(Path(core.__file__))
+        [(_, declaration, _)] = ledger._module_scope_direct_binding_sites(core_tree, "K")
+        assert isinstance(declaration, ast.Assign)
+        assert (
+            ledger._source_retained_abc_typevar_origin(
+                core, core_tree, declaration, "Hashable", "Hashable", observed
+            )
+            is core.Hashable
+        )
+        with monkeypatch.context() as mutation:
+            mutation.setattr(
+                core, "__file__", str(root.parent / Path(core.__file__).relative_to(root))
+            )
+            assert (
+                ledger._source_retained_abc_typevar_origin(
+                    core, core_tree, declaration, "Hashable", "Hashable", observed
+                )
+                is ledger._NO_EXECUTION_BINDING
+            )
 
         core_refusal = (
             r"decorated direct source binding is unresolved: "
@@ -9281,6 +9300,10 @@ def test_retained_registry_fragment_binds_real_builder_alias(
         assert type(expected) is ledger._SourceResolvedAnnotation
         state = expected.type_state
         assert state is not None and state.kind == "annotated"
+        [profile] = state.reference
+        assert profile.kind == "field_discriminator"
+        assert profile.metadata_type is type(vars(alias)["__metadata__"][0])
+        assert profile.values == (("discriminator", "kind"),)
         [inner] = state.arguments
         assert inner.kind == "union" and len(inner.arguments) == 14
         assert ledger._source_resolved_annotation_matches(

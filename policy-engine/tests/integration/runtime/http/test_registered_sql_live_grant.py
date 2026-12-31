@@ -2053,6 +2053,9 @@ def test_real_sql_workflows_recheck_current_use_on_every_debug_get(
         "basis.source.registered_sql_admission",
         "basis.source.actual_data_snapshot",
         "basis.source.base_state_snapshot",
+        "basis.edge.program_graph.preflight_report",
+        "basis.edge.trinity_bundle.model_input_port_declaration",
+        "basis.edge.input_bindings.input.resolved_binding_manifest_ref",
         "method.execution_input_identity",
     }
     source_roles = [
@@ -2121,6 +2124,7 @@ def test_real_sql_workflows_recheck_current_use_on_every_debug_get(
         expected_input("scenario", [101.0, 198.0, 404.0]),
     ]
     assert actual_i.value["inputs"] != actual.value["inputs"]
+    assert actual.rule_version == "restricted-exante-sql-state-vectors@1.0"
     assert actual.value["poverty_line"] is None
     assert actual.value["parameter_origin"] == "explicit_parameter"
     # Same registry bytes under a real, unknown selected manifest profile are
@@ -2245,7 +2249,35 @@ def test_real_sql_workflows_recheck_current_use_on_every_debug_get(
 
         return run
 
-    with monkeypatch.context() as io:
+    from contextlib import contextmanager
+
+    @contextmanager
+    def observe_inventory():
+        # The runtime checks the stock method by identity. Replacing its
+        # descriptor would block the very call this removal control measures.
+        import sys
+
+        monitor = sys.monitoring
+        event = monitor.events.PY_START
+        code = FileSystemCAS.manifest_inventory_snapshot.__code__
+        tool = next((i for i in range(6) if monitor.get_tool(i) is None), None)
+        assert tool is not None, "a local monitoring slot is required for CAS observation"
+
+        def record_inventory(active_code, _offset):
+            if active_code is code and observed["active"]:
+                observed["unbounded"].append("manifest_inventory_snapshot")
+
+        monitor.use_tool_id(tool, "sql-cas-inventory-observer")
+        try:
+            monitor.register_callback(tool, event, record_inventory)
+            monitor.set_local_events(tool, code, event)
+            yield
+        finally:
+            monitor.set_local_events(tool, code, 0)
+            monitor.register_callback(tool, event, None)
+            monitor.free_tool_id(tool)
+
+    with observe_inventory(), monkeypatch.context() as io:
         # C105 constructs scoped FileSystemCAS instances from the same installed
         # backend. Observe the class-owned public entrypoints, not only a proxy
         # instance, so those actual source-use reads cannot disappear from the
@@ -2275,7 +2307,7 @@ def test_real_sql_workflows_recheck_current_use_on_every_debug_get(
             "read_raw_manifest_bytes_bounded_for_input",
         ):
             io.setattr(FileSystemCAS, name, observe_manifest(getattr(FileSystemCAS, name)))
-        for name in names - measured_methods:
+        for name in names - measured_methods - {"manifest_inventory_snapshot"}:
             descriptor = inspect.getattr_static(FileSystemCAS, name)
             if isinstance(descriptor, classmethod):
                 wrapped = classmethod(observe_unbounded(name, descriptor.__func__))

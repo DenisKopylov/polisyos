@@ -28,7 +28,9 @@ if TYPE_CHECKING:
     from pydantic import BaseModel
 
     from polisyos.core.artifacts import ArtifactManifest
+    from polisyos.core.contracts import ExecutionPlan, ExecutionPlanRef
     from polisyos.runtime.http.services.control import ControlPlaneService
+    from polisyos.scientist.compute import BoundedMethodMetricSourceReader
     from polisyos.scientist.compute import MethodMetricSourceReadBudget as _ProjectionReadBudget
 
 EXECUTION_INPUT_IDENTITY_PURPOSE: Literal["execution_input_identity_only"] = (
@@ -36,6 +38,7 @@ EXECUTION_INPUT_IDENTITY_PURPOSE: Literal["execution_input_identity_only"] = (
 )
 _OWNER_ID = "polisyos.runtime.quality.owned_execution_identity"
 _LAW = "restricted-exante-sql-source@1.0"
+_KEYED_LAW = "restricted-exante-sql-state-vectors@1.0"
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +89,78 @@ def _manifest_member(
 def _edge_text(edge: InputRef) -> str:
     """Preserve this owner's ordered role-qualified selected edge without guessing."""
     return json.dumps(edge.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+
+
+def _validate_sql_candidate_plan(
+    reader: BoundedMethodMetricSourceReader,
+    plan_ref: ExecutionPlanRef,
+    candidate_ref: ArtifactRef,
+) -> ExecutionPlan:
+    """Reopen both forms emitted by persist_candidate_execution_plan."""
+    from polisyos.core.artifacts import SchemaInfo, input_ref_from_artifact_ref
+    from polisyos.core.contracts import ExecutionPlan
+
+    if (
+        plan_ref.kind != "scientist.execution_plan"
+        or plan_ref.media_type != "application/json"
+        or plan_ref.manifest_profile_sha256 is None
+        or candidate_ref.kind != "ir.trinity_bundle"
+        or candidate_ref.media_type != "application/json"
+        or candidate_ref.manifest_profile_sha256 is None
+    ):
+        _fail("debug_source_plan_selection_mismatch")
+    manifest, plan, _, _ = reader.read_typed_model(ExecutionPlan, plan_ref)
+    schema = SchemaInfo(name="polisyos.core.ExecutionPlan", version="1.2")
+    candidate_edge = input_ref_from_artifact_ref(candidate_ref, role="policy_candidate")
+    if (
+        plan.schema_version != "1.2"
+        or manifest.artifact_schema != schema
+        or manifest.inputs[-1:] != [candidate_edge]
+        or len(manifest.inputs) not in (1, 2)
+    ):
+        _fail("debug_source_plan_selection_mismatch")
+    if len(manifest.inputs) == 2:
+        edge = manifest.inputs[0]
+        if edge.role != "source_plan" or edge.manifest_profile_sha256 is None:
+            _fail("debug_source_plan_selection_mismatch")
+        ref, selected, _ = reader.read_edge_manifest(plan_ref, edge)
+        if (
+            ref.kind != plan_ref.kind
+            or ref.media_type != plan_ref.media_type
+            or selected.artifact_schema != schema
+            or input_ref_from_artifact_ref(ref, role="source_plan") != edge
+            or artifact_ref_identity_key(ref) == artifact_ref_identity_key(plan_ref)
+        ):
+            _fail("debug_source_plan_selection_mismatch")
+        checked, original, _, _ = reader.read_typed_model(ExecutionPlan, ref)
+        if checked != selected or original != plan:
+            _fail("debug_source_plan_selection_mismatch")
+    return plan
+
+
+def _sql_input_rule(
+    binding_version: str,
+    declaration_ref: ArtifactRef | None,
+    resolved_ref: ArtifactRef | None,
+) -> str:
+    """Select one replay rule before reconciling both parents and their children."""
+    from polisyos.core.contracts import ModelInputPortDeclaration, ResolvedInputBindingManifest
+
+    if binding_version == "1.1" and declaration_ref is None and resolved_ref is None:
+        return _LAW
+    if binding_version != "1.3" or declaration_ref is None or resolved_ref is None:
+        _fail("debug_source_input_profile_mismatch")
+    for ref, expected_kind in (
+        (declaration_ref, ModelInputPortDeclaration.ARTIFACT_KIND),
+        (resolved_ref, ResolvedInputBindingManifest.ARTIFACT_KIND),
+    ):
+        if (
+            ref.kind != expected_kind
+            or ref.media_type != "application/json"
+            or ref.manifest_profile_sha256 is None
+        ):
+            _fail("debug_source_input_profile_mismatch")
+    return _KEYED_LAW
 
 
 class _RestrictedExecutionIdentityOwner:
@@ -265,6 +340,7 @@ class _RestrictedExecutionIdentityOwner:
 
         from polisyos.core.artifacts import SchemaInfo, input_ref_from_artifact_ref
         from polisyos.core.contracts import (
+            RESOLVED_INPUT_BINDING_MANIFEST_ROLE,
             DataSnapshotOwnerBound,
             ExecPlan,
             ExecutionPlan,
@@ -274,8 +350,12 @@ class _RestrictedExecutionIdentityOwner:
             FoundryInputBindings,
             LoweredIR,
             MethodMetricBindingSet,
+            ModelInputPortDeclaration,
+            PreflightReport,
+            PreflightReportRef,
             RegisteredSQLAdmissionBinding,
             RegisteredSQLUseContract,
+            ResolvedInputBindingManifest,
             WarningsBundle,
             data_snapshot_manifest_inputs_match,
         )
@@ -283,6 +363,7 @@ class _RestrictedExecutionIdentityOwner:
             TreasuryPlan,
             build_treasury_plan,
             execution_plan_input_refs,
+            load_selected_preflight_report,
             program_graph_input_refs,
         )
         from polisyos.ir import LinkReport
@@ -307,6 +388,15 @@ class _RestrictedExecutionIdentityOwner:
             DataSnapshotOwnerBound, basis.data_snapshot_ref
         )
         _, bindings, _, _ = reader.read_typed_model(FoundryInputBindings, basis.input_bindings_ref)
+        _, trinity, _, _ = reader.read_typed_model(TrinityBundle, basis.trinity_bundle_ref)
+        declared = trinity.model_spec.model_input_port_declaration_ref
+        declaration_ref = (
+            ArtifactRef.model_validate(declared.model_dump(mode="python"))
+            if declared is not None
+            else None
+        )
+        resolved_ref = bindings.resolved_binding_manifest_ref
+        rule_version = _sql_input_rule(bindings.schema_version, declaration_ref, resolved_ref)
         _, sql_binding, _, _ = reader.read_typed_model(
             RegisteredSQLAdmissionBinding, basis.registered_sql_admission_ref
         )
@@ -458,7 +548,9 @@ class _RestrictedExecutionIdentityOwner:
             "foundry.program_graph": (
                 ProgramGraph,
                 "polisyos.core.ProgramGraph",
-                set(ProgramGraph.ARTIFACT_SCHEMA_VERSIONS),
+                {"0.3.0"}
+                if rule_version == _KEYED_LAW
+                else set(ProgramGraph.ARTIFACT_SCHEMA_VERSIONS),
             ),
             "ir.trinity_bundle": (TrinityBundle, "polisyos.ir.TrinityBundle", {"1.0"}),
             "scientist.policy_design.candidate": (
@@ -474,7 +566,17 @@ class _RestrictedExecutionIdentityOwner:
             "foundry.input_bindings": (
                 FoundryInputBindings,
                 "polisyos.core.FoundryInputBindings",
-                {"1.1"},
+                {"1.1", "1.3"},
+            ),
+            ModelInputPortDeclaration.ARTIFACT_KIND: (
+                ModelInputPortDeclaration,
+                ModelInputPortDeclaration.ARTIFACT_SCHEMA_NAME,
+                {"1.3"},
+            ),
+            ResolvedInputBindingManifest.ARTIFACT_KIND: (
+                ResolvedInputBindingManifest,
+                ResolvedInputBindingManifest.ARTIFACT_SCHEMA_NAME,
+                {"5.0"},
             ),
             "foundry.state_snapshot": (StateSnapshot, "polisyos.core.StateSnapshot", {"2.2.0"}),
             "foundry.lowered_ir": (LoweredIR, "polisyos.foundry.LoweredIR", {"0.2.0"}),
@@ -487,7 +589,12 @@ class _RestrictedExecutionIdentityOwner:
             "scientist.execution_plan": (
                 ExecutionPlan,
                 "polisyos.core.ExecutionPlan",
-                {"1.0", "1.5"},
+                {"1.2"} if rule_version == _KEYED_LAW else {"1.0", "1.5"},
+            ),
+            "scientist.preflight_report": (
+                PreflightReport,
+                "polisyos.core.PreflightReport",
+                {"1.1"},
             ),
             "compiler.link_report": (LinkReport, "polisyos.ir.LinkReport", {"1.0"}),
             "fabric.registered_sql_admission_binding": (
@@ -557,11 +664,14 @@ class _RestrictedExecutionIdentityOwner:
                             "ir.trinity_bundle",
                             "scientist.policy_design.candidate",
                             "foundry.input_bindings",
+                            ModelInputPortDeclaration.ARTIFACT_KIND,
+                            ResolvedInputBindingManifest.ARTIFACT_KIND,
                             "foundry.state_snapshot",
                             "foundry.lowered_ir",
                             "foundry.treasury_plan",
                             "foundry.method_metric_binding_set",
                             "scientist.execution_plan",
+                            "scientist.preflight_report",
                             "compiler.link_report",
                             "fabric.registered_sql_admission_binding",
                             "fabric.registered_sql_view",
@@ -705,8 +815,12 @@ class _RestrictedExecutionIdentityOwner:
                     "link_report": "compiler.link_report",
                     "lowered_ir": "foundry.lowered_ir",
                     "execution_plan_source": "scientist.execution_plan",
+                    "preflight_report": "scientist.preflight_report",
                 },
-                "trinity_bundle": {"policy_candidate": "scientist.policy_design.candidate"},
+                "trinity_bundle": {
+                    "policy_candidate": "scientist.policy_design.candidate",
+                    "model_input_port_declaration": ModelInputPortDeclaration.ARTIFACT_KIND,
+                },
                 "candidate": {
                     "world_model_data_snapshot": "fabric.data_snapshot",
                     "world_model_registry": "core.registry_bundle",
@@ -717,6 +831,9 @@ class _RestrictedExecutionIdentityOwner:
                     "input.data_snapshot_ref": "fabric.data_snapshot",
                     "input.registry_bundle_ref": "core.registry_bundle",
                     "artifact.bound_state_snapshot_ref": "foundry.state_snapshot",
+                    RESOLVED_INPUT_BINDING_MANIFEST_ROLE: (
+                        ResolvedInputBindingManifest.ARTIFACT_KIND
+                    ),
                     "input.registered_sql_admission_ref": "fabric.registered_sql_admission_binding",
                     "input.quality_report_ref": "fabric.quality_report",
                 },
@@ -817,20 +934,68 @@ class _RestrictedExecutionIdentityOwner:
                     or by_role["execution_plan_source"].kind != "scientist.execution_plan"
                 ):
                     _fail("debug_program_graph_input_kind_mismatch")
+                plan_ref = ExecutionPlanRef.model_validate(
+                    by_role["execution_plan_source"].model_dump(mode="python")
+                )
+                report_ref = None
+                if rule_version == _KEYED_LAW:
+                    if "preflight_report" not in by_role:
+                        _fail("debug_program_graph_preflight_missing")
+                    source_plan = _validate_sql_candidate_plan(
+                        reader, plan_ref, basis.trinity_bundle_ref
+                    )
+                    candidate_edge = input_ref_from_artifact_ref(
+                        basis.trinity_bundle_ref, role="policy_candidate"
+                    )
+                    report_ref = PreflightReportRef.model_validate(
+                        by_role["preflight_report"].model_dump(mode="python")
+                    )
+                    semantic_store = reader.semantic_input_reader()
+                    report, selected_report = load_selected_preflight_report(
+                        semantic_store,
+                        method_plan=source_plan,
+                        method_plan_ref=plan_ref,
+                        preflight_report_ref=report_ref,
+                    )
+                    if (
+                        selected_report != report_ref
+                        or report.schema_version != "1.1"
+                        or report.catalog_snapshot_ref is None
+                        or report.registry_bundle_ref is None
+                        or artifact_ref_identity_key(report.registry_bundle_ref)
+                        != artifact_ref_identity_key(basis.compile_registry_ref)
+                        or semantic_store.get_manifest(report_ref).inputs
+                        != [
+                            input_ref_from_artifact_ref(plan_ref, role="execution_plan"),
+                            input_ref_from_artifact_ref(
+                                report.catalog_snapshot_ref, role="method_catalog_snapshot"
+                            ),
+                            input_ref_from_artifact_ref(
+                                basis.compile_registry_ref, role="registry_bundle"
+                            ),
+                            candidate_edge,
+                        ]
+                    ):
+                        _fail("debug_program_graph_preflight_selection_mismatch")
                 expected = program_graph_input_refs(
                     policy_ref=basis.trinity_bundle_ref,
                     registry_bundle_ref=basis.compile_registry_ref,
                     link_report_ref=by_role["link_report"],
                     lowered_ir_ref=graph.lowered_ir_ref,
                     params_refs={},
-                    method_execution_plan_ref=ExecutionPlanRef.model_validate(
-                        by_role["execution_plan_source"].model_dump(mode="python")
-                    ),
+                    method_execution_plan_ref=plan_ref,
+                    preflight_report_ref=report_ref,
                 )
             elif role == "trinity_bundle":
                 expected = [
                     input_ref_from_artifact_ref(basis.candidate_ref, role="policy_candidate")
                 ]
+                if declaration_ref is not None:
+                    expected.append(
+                        input_ref_from_artifact_ref(
+                            declaration_ref, role="model_input_port_declaration"
+                        )
+                    )
             elif role == "candidate":
                 expected = [
                     input_ref_from_artifact_ref(
@@ -855,11 +1020,19 @@ class _RestrictedExecutionIdentityOwner:
                     input_ref_from_artifact_ref(
                         basis.bound_state_snapshot_ref, role="artifact.bound_state_snapshot_ref"
                     ),
+                ]
+                if resolved_ref is not None:
+                    expected.append(
+                        input_ref_from_artifact_ref(
+                            resolved_ref, role=RESOLVED_INPUT_BINDING_MANIFEST_ROLE
+                        )
+                    )
+                expected.append(
                     input_ref_from_artifact_ref(
                         basis.registered_sql_admission_ref,
                         role="input.registered_sql_admission_ref",
-                    ),
-                ]
+                    )
+                )
                 if bindings.quality_report_ref is not None:
                     expected.append(
                         input_ref_from_artifact_ref(
@@ -925,7 +1098,7 @@ class _RestrictedExecutionIdentityOwner:
                 name="restricted_execution",
                 role="method.execution_input_identity",
                 owner=_OWNER_ID,
-                rule_version=_LAW,
+                rule_version=rule_version,
                 value={
                     "profile_id": witness.profile_id,
                     "profile_revision_sha256": witness.profile_revision_sha256,
@@ -952,7 +1125,7 @@ class _RestrictedExecutionIdentityOwner:
         contract = SameInputClosureContract(
             owner=_OWNER_ID,
             purpose=EXECUTION_INPUT_IDENTITY_PURPOSE,
-            rule_version=_LAW,
+            rule_version=rule_version,
             members=tuple(
                 ClosureMemberContract(
                     name=member.name,

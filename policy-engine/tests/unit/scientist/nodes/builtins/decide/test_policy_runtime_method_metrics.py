@@ -3656,6 +3656,55 @@ def test_semantic_input_view_uses_genuine_bounded_receipts_for_json_and_verifica
     assert all(attempt.usage.payload_integrity_verified for attempt in owner.members)
 
 
+def test_catalog_snapshot_uses_bounded_source_profile_and_charges_shared_budget(
+    cas_store: ArtifactStore,
+) -> None:
+    """Compiler catalogs can exceed the semantic row cap without widening sibling reads."""
+    from polisyos.core.artifacts import CoreJsonReadBoundsRefusalError
+    from polisyos.core.contracts import MethodCatalogSnapshot
+    from polisyos.foundry.execute.api import ExecutionSourceBoundedReadRefusal
+
+    catalog = MethodCatalogSnapshot(snapshot_id="wide", notes=["x" * (4 * 1024 * 1024)])
+    payload = catalog.model_dump(mode="json")
+    schema = SchemaInfo(name="polisyos.core.MethodCatalogSnapshot", version=catalog.schema_version)
+    ref = cas_store.put_json(
+        payload,
+        PutOptions(
+            kind="foundry.method_catalog_snapshot", media_type="application/json", schema=schema
+        ),
+        return_selected_profile=True,
+    )
+    owner = _BoundedReceiptOnlyStore(cas_store)
+    budget = _ProjectionReadBudget()
+    view = _BoundedExecutionSourceReader(owner, budget).semantic_input_reader()
+    expected = cas_store.get_bytes(ref)
+    assert view.get_bytes(ref) == expected
+    assert len(expected) < budget.observed_bytes == owner.observed_bytes()
+    parent = _ProjectionReadBudget(max_bytes=len(expected) - 1)
+    small = _BoundedExecutionSourceReader(owner, _ProjectionReadBudget(parent=parent))
+    with pytest.raises((ExecutionSourceBoundedReadRefusal, CoreJsonReadBoundsRefusalError)):
+        small.semantic_input_reader().get_bytes(ref)
+    assert 0 < parent.observed_bytes < len(expected)
+    assert parent.observed_bytes + budget.observed_bytes == owner.observed_bytes()
+    for kind, name in (
+        ("test.selected_tabular_payload", schema.name),
+        ("foundry.method_catalog_snapshot", "test.OtherSchema"),
+    ):
+        other = cas_store.put_json(
+            {**payload, "snapshot_id": name},
+            PutOptions(
+                kind=kind,
+                media_type="application/json",
+                schema=SchemaInfo(name=name, version=schema.version),
+            ),
+            return_selected_profile=True,
+        )
+        with pytest.raises(CoreJsonReadBoundsRefusalError) as refused:
+            view.get_bytes(other)
+        assert refused.value.code == "canon_profile_bounded_bytes_exceeded"
+    assert budget.observed_bytes + parent.observed_bytes == owner.observed_bytes()
+
+
 def test_semantic_input_view_preserves_default_manifest_identity(
     cas_store: ArtifactStore,
 ) -> None:

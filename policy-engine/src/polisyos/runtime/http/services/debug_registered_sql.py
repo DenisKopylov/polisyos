@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Mapping
 from io import BytesIO
 from typing import TYPE_CHECKING, Any, cast
 
@@ -46,7 +47,7 @@ from polisyos.runtime.http.resilience import _require_runtime_ambient_ownership
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts.protocol import ArtifactStore
-    from polisyos.core.contracts import ResolvedInputBindingManifest
+    from polisyos.core.contracts import ModelInputPort, ResolvedInputBindingManifest
     from polisyos.core.contracts.foundry import FoundryExecutionInputBasis
     from polisyos.runtime.http.services.control import ControlPlaneService
     from polisyos.runtime.http.services.run_index import IndexedRunRecord
@@ -484,6 +485,31 @@ def _reconcile_selected_sql_inputs(
                 raise ValueError("registered_sql_replay_method_input_mismatch")
 
 
+def _selected_sql_method_inputs(
+    graph: ProgramGraph, node_id: str, ports: Mapping[str, ModelInputPort]
+) -> dict[str, str]:
+    """Bind each selected obligation to exactly one actual method input."""
+    method_nodes = [node for node in graph.nodes if node.node_kind == "method"]
+    if len(method_nodes) != 1 or method_nodes[0].node_id != node_id:
+        raise ValueError("registered_sql_state_vector_single_method_required")
+    input_ports = method_nodes[0].input_ports
+    if not isinstance(input_ports, Mapping) or not input_ports or len(input_ports) != len(ports):
+        raise ValueError("registered_sql_state_vector_graph_ports_not_established")
+    slots: dict[str, str] = {}
+    for binding_id, port in ports.items():
+        matches = [
+            slot_id
+            for slot_id, source in input_ports.items()
+            if source.source_kind == "registry_slot" and source.slot_id == port.slot_id
+        ]
+        if len(matches) != 1:
+            raise ValueError("registered_sql_state_vector_graph_binding_mismatch")
+        slots[binding_id] = matches[0]
+    if set(slots.values()) != set(input_ports):
+        raise ValueError("registered_sql_state_vector_graph_binding_mismatch")
+    return slots
+
+
 def _reconcile_selected_sql_state_vectors(
     *,
     reader: _BoundedExecutionSourceReader,
@@ -499,14 +525,13 @@ def _reconcile_selected_sql_state_vectors(
     encoded: bytes,
 ) -> None:
     """Reopen keyed SQL rows and prove they match the axis and actual method call."""
-    from collections.abc import Mapping
-
     import numpy as np
 
     from polisyos.core.contracts import (
         ResolvedInputBindingManifest,
         SelectedEntityAxis,
         load_model_input_obligation_set,
+        load_program_graph_input_interface,
     )
     from polisyos.foundry.data_plane import (
         align_registered_sql_state_vector_rows_to_axis,
@@ -514,6 +539,7 @@ def _reconcile_selected_sql_state_vectors(
     )
     from polisyos.foundry.data_plane.bindings import require_resolved_input_binding_manifest_edge
     from polisyos.ir.kernel.slots import SlotScope, SlotValueType
+    from polisyos.ir.trinity import TrinityBundle
 
     if (
         bindings.schema_version != "1.3"
@@ -561,6 +587,21 @@ def _reconcile_selected_sql_state_vectors(
     obligation_set, obligations = load_model_input_obligation_set(
         semantic_store, resolved.model_input_obligation_set_ref
     )
+    interface = load_program_graph_input_interface(
+        semantic_store, obligation_set.invocation.interface_ref
+    )
+    _, trinity, _, _ = reader.read_typed_model(TrinityBundle, basis.trinity_bundle_ref)
+    declaration_ref = trinity.model_spec.model_input_port_declaration_ref
+    if (
+        interface.schema_version != "1.3"
+        or interface.trinity_bundle_ref is None
+        or interface.declaration_ref is None
+        or declaration_ref is None
+        or not _same(graph.ir_ref, basis.trinity_bundle_ref)
+        or not _same(interface.trinity_bundle_ref, basis.trinity_bundle_ref)
+        or not _same(interface.declaration_ref, declaration_ref)
+    ):
+        raise ValueError("registered_sql_state_vector_selected_model_mismatch")
     selected_refs = tuple(artifact_ref_identity_key(row.model_input_obligation_ref) for row in rows)
     set_refs = tuple(artifact_ref_identity_key(ref) for ref in obligation_set.obligation_refs)
     if (
@@ -577,7 +618,7 @@ def _reconcile_selected_sql_state_vectors(
         artifact_ref_identity_key(ref): obligation
         for ref, obligation in zip(obligation_set.obligation_refs, obligations, strict=True)
     }
-    ports: dict[str, Any] = {}
+    ports: dict[str, ModelInputPort] = {}
     for row, rule in zip(rows, rules, strict=True):
         obligation = obligations_by_ref.get(
             artifact_ref_identity_key(row.model_input_obligation_ref)
@@ -621,30 +662,11 @@ def _reconcile_selected_sql_state_vectors(
     aligned = align_registered_sql_state_vector_rows_to_axis(payload, rules, axis_ids)
     verify_registered_sql_state_vector_axis(aligned, ports, axis, axis_ref=axis_ref)
 
-    method_nodes = [node for node in graph.nodes if node.node_kind == "method"]
-    if len(method_nodes) != 1 or method_nodes[0].node_id != call.occurrence.node_id:
-        raise ValueError("registered_sql_state_vector_single_method_required")
-    input_ports = method_nodes[0].input_ports
-    if not isinstance(input_ports, Mapping) or len(input_ports) != len(rows):
-        raise ValueError("registered_sql_state_vector_graph_ports_not_established")
-    input_slot_by_binding: dict[str, str] = {}
-    for row in rows:
-        port = ports[row.binding_id]
-        matches = [
-            input_slot_id
-            for input_slot_id, source in input_ports.items()
-            if getattr(source, "source_kind", None) == "registry_slot"
-            and getattr(source, "slot_id", None) == port.slot_id
-        ]
-        if len(matches) != 1:
-            raise ValueError("registered_sql_state_vector_graph_binding_mismatch")
-        input_slot_by_binding[row.binding_id] = matches[0]
+    input_slot_by_binding = _selected_sql_method_inputs(graph, call.occurrence.node_id, ports)
     captured_by_slot = {item.slot_id: item for item in call.input_values}
-    if (
-        len(captured_by_slot) != len(call.input_values)
-        or set(captured_by_slot) != set(input_ports)
-        or set(input_slot_by_binding.values()) != set(captured_by_slot)
-    ):
+    if len(captured_by_slot) != len(call.input_values) or set(
+        input_slot_by_binding.values()
+    ) != set(captured_by_slot):
         raise ValueError("registered_sql_state_vector_capture_inventory_mismatch")
 
     with np.load(BytesIO(encoded), allow_pickle=False) as arrays:

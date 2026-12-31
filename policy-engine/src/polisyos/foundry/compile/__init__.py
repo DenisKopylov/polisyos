@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from .api import build_method_housekeeping_nodes
     from .manifest_inputs import execution_plan_input_refs, program_graph_input_refs
     from .randomization import TreasuryPlan, build_treasury_plan
+    from .trinity_compiler import load_selected_preflight_report
 
 __all__ = [
     "resolve_method_output_input_bindings",
@@ -26,6 +27,7 @@ __all__ = [
     "build_method_housekeeping_nodes",
     "compile",
     "execution_plan_input_refs",
+    "load_selected_preflight_report",
     "program_graph_input_refs",
     "replay_method_program_graph",
 ]
@@ -36,6 +38,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
         "resolve_method_output_input_bindings",
     ),
     "compile": ("polisyos.foundry.compile.api", "compile"),
+    "load_selected_preflight_report": (
+        "polisyos.foundry.compile.trinity_compiler",
+        "load_selected_preflight_report",
+    ),
     "build_method_housekeeping_nodes": (
         "polisyos.foundry.compile.api",
         "build_method_housekeeping_nodes",

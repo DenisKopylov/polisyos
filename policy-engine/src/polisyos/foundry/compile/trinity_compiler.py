@@ -21,7 +21,11 @@ from polisyos.core.artifacts.manifest import (
     artifact_ref_identity_key,
     input_ref_from_artifact_ref,
 )
-from polisyos.core.artifacts.protocol import ArtifactStore, CoreJSONArtifactStore
+from polisyos.core.artifacts.protocol import (
+    ArtifactStore,
+    CoreJSONArtifactProfileReader,
+    CoreJSONArtifactStore,
+)
 from polisyos.core.artifacts.store import PutOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.core.compiler.report import (
@@ -197,7 +201,7 @@ def compile_trinity(store: CoreJSONArtifactStore, request: CompileRequest) -> Co
                 semantic_closure_notes=[],
             )
         try:
-            preflight_report, exact_preflight_report_ref = _load_selected_preflight_report(
+            preflight_report, exact_preflight_report_ref = load_selected_preflight_report(
                 store,
                 method_plan=method_plan,
                 method_plan_ref=exact_method_plan_ref,
@@ -715,14 +719,27 @@ def _load_selected_method_execution_plan(
     return plan, ExecutionPlanRef.model_validate(exact_plan_ref.model_dump(mode="python"))
 
 
-def _load_selected_preflight_report(
-    store: CoreJSONArtifactStore,
+def load_selected_preflight_report(
+    store: CoreJSONArtifactProfileReader,
     *,
     method_plan: ExecutionPlan,
     method_plan_ref: ExecutionPlanRef,
     preflight_report_ref: PreflightReportRef,
 ) -> tuple[PreflightReport, PreflightReportRef]:
-    """Read back one ready report bound to the exact plan and catalog CAS profiles."""
+    """Reconcile a ready report with the selected plan, catalog and installed methods.
+
+    Args:
+        store: Profile-aware reader, including bounded replay readers.
+        method_plan: Reopened execution plan from the selected profile.
+        method_plan_ref: Exact reference for the reopened plan.
+        preflight_report_ref: Report selected by the compiler or its persisted graph.
+
+    Returns:
+        The reconciled report and its exact selected reference.
+
+    Raises:
+        ValueError: If the selection, dependencies or current method bindings disagree.
+    """
     from polisyos.core.artifacts import validate_core_model_json_artifact
 
     if (
@@ -931,7 +948,7 @@ def _method_execution_plan_failure_note(error: BaseException) -> str:
     return "method_execution_plan_invalid"
 
 
-def _selected_profile_ref(store: CoreJSONArtifactStore, ref: ArtifactRef) -> ArtifactRef:
+def _selected_profile_ref(store: CoreJSONArtifactProfileReader, ref: ArtifactRef) -> ArtifactRef:
     """Bind a reference to the exact manifest profile currently read from CAS."""
     from polisyos.core.artifacts import artifact_ref_for_manifest
 

@@ -2840,8 +2840,9 @@ class _BoundedSemanticInputView:
     repeated validation/verification reads, reaches the configured bounded
     owner and is charged. The view exists only for one source-admission replay.
 
-    This supported profile limits every semantic/registry JSON artifact to
-    4 MiB, depth 32, 100,000 lexical elements and a 512 KiB manifest; state NPZ
+    The semantic/registry JSON profile uses 4 MiB, depth 32 and 100,000
+    lexical elements. Selected method catalogs use the method-source payload
+    and structure limits. Both retain the 512 KiB manifest bound. State NPZ
     members, patch tensors, measured Arrow tables, method values and definition evidence
     are limited to 16 MiB.
     These local limits also compose with the
@@ -3033,8 +3034,8 @@ class _BoundedSemanticInputView:
         manifest_limit = len(selected.raw_manifest_bytes)
         remaining = self._reader._read_budget.remaining_bytes
         profile_limit = (
-            4 * 1024 * 1024
-            if artifact_id.media_type == "application/json"
+            self._json_limits(selected).max_bytes
+            if selected.effective_ref.media_type == "application/json"
             else MAX_METHOD_METRIC_SOURCE_BYTES
         )
         payload_limit = min(max_member_bytes, profile_limit, remaining - manifest_limit)
@@ -3078,17 +3079,29 @@ class _BoundedSemanticInputView:
             max_member_bytes=MAX_METHOD_METRIC_SOURCE_BYTES,
         )
 
+    @staticmethod
+    def _json_limits(selected: CoreJsonManifestBoundedRead) -> CoreJsonReadLimits:
+        # The compiler resolves a complete inventory, not a single semantic row.
+        # Select on the actual CAS manifest, never on a caller's requested kind.
+        schema = selected.manifest.artifact_schema
+        catalog = (
+            selected.manifest.kind == "foundry.method_catalog_snapshot"
+            and schema is not None
+            and schema.name == "polisyos.core.MethodCatalogSnapshot"
+        )
+        return CoreJsonReadLimits(
+            max_bytes=MAX_METHOD_METRIC_SOURCE_BYTES if catalog else 4 * 1024 * 1024,
+            max_depth=MAX_METHOD_METRIC_READ_DEPTH if catalog else 32,
+            max_elements=MAX_METHOD_METRIC_READ_ELEMENTS if catalog else 100_000,
+            max_manifest_bytes=512 * 1024,
+        )
+
     def _json(self, selected: CoreJsonManifestBoundedRead) -> CoreJsonArtifactBoundedRead:
         ref = selected.effective_ref
         bounded = read_core_json_artifact_bounded(
             self,
             ref,
-            limits=CoreJsonReadLimits(
-                max_bytes=4 * 1024 * 1024,
-                max_depth=32,
-                max_elements=100_000,
-                max_manifest_bytes=512 * 1024,
-            ),
+            limits=self._json_limits(selected),
             manifest_read=selected,
         )
         if ref.kind == "foundry.state_snapshot":

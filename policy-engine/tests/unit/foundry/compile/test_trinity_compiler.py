@@ -380,7 +380,7 @@ def _persist_preflight_report_fixture(
 
 
 def test_selected_preflight_loader_reads_exact_plan_and_catalog_profiles(tmp_path: Path) -> None:
-    from polisyos.foundry.compile.trinity_compiler import _load_selected_preflight_report
+    from polisyos.foundry.compile import load_selected_preflight_report
 
     cas_root = tmp_path / "preflight-cas"
     store = FileSystemCAS(cas_root)
@@ -390,7 +390,7 @@ def test_selected_preflight_loader_reads_exact_plan_and_catalog_profiles(tmp_pat
     )
     reopened = FileSystemCAS(cas_root)
 
-    report, selected_report_ref = _load_selected_preflight_report(
+    report, selected_report_ref = load_selected_preflight_report(
         reopened,
         method_plan=plan,
         method_plan_ref=plan_ref,
@@ -405,7 +405,7 @@ def test_selected_preflight_loader_reads_exact_plan_and_catalog_profiles(tmp_pat
 def test_selected_preflight_loader_rejects_report_bound_to_another_plan(
     tmp_path: Path,
 ) -> None:
-    from polisyos.foundry.compile.trinity_compiler import _load_selected_preflight_report
+    from polisyos.foundry.compile import load_selected_preflight_report
 
     store = FileSystemCAS(tmp_path / "preflight-cas")
     plan, plan_ref, _ = _persist_preflight_report_fixture(
@@ -418,7 +418,7 @@ def test_selected_preflight_loader_rejects_report_bound_to_another_plan(
     )
 
     with pytest.raises(ValueError, match="preflight_plan_ref_mismatch"):
-        _load_selected_preflight_report(
+        load_selected_preflight_report(
             store,
             method_plan=plan,
             method_plan_ref=plan_ref,

@@ -21744,7 +21744,7 @@
         {
           "column": 19,
           "function": "test_value_port_rejects_selection_receipt_replayed_from_other_owner_profile",
-          "line": 4139,
+          "line": 4350,
           "path": "tests/unit/runtime/quality/test_value_gate.py",
           "role": "call",
           "star_keyword": false,
@@ -21753,7 +21753,7 @@
         {
           "column": 19,
           "function": "test_value_port_rejects_selection_receipt_replayed_from_other_owner_profile",
-          "line": 4139,
+          "line": 4350,
           "path": "tests/unit/runtime/quality/test_value_gate.py",
           "role": "reference",
           "star_keyword": false,
@@ -21762,7 +21762,7 @@
         {
           "column": 28,
           "function": "test_value_port_rejects_selection_receipt_replayed_from_other_owner_profile",
-          "line": 4148,
+          "line": 4359,
           "path": "tests/unit/runtime/quality/test_value_gate.py",
           "role": "call",
           "star_keyword": false,
@@ -21771,7 +21771,7 @@
         {
           "column": 28,
           "function": "test_value_port_rejects_selection_receipt_replayed_from_other_owner_profile",
-          "line": 4148,
+          "line": 4359,
           "path": "tests/unit/runtime/quality/test_value_gate.py",
           "role": "reference",
           "star_keyword": false,
@@ -21780,7 +21780,7 @@
         {
           "column": 20,
           "function": "test_bad_forecasts_and_unavailable_methods_fail_closed",
-          "line": 4919,
+          "line": 5134,
           "path": "tests/unit/runtime/quality/test_value_gate.py",
           "role": "call",
           "star_keyword": false,
@@ -21789,7 +21789,7 @@
         {
           "column": 20,
           "function": "test_bad_forecasts_and_unavailable_methods_fail_closed",
-          "line": 4919,
+          "line": 5134,
           "path": "tests/unit/runtime/quality/test_value_gate.py",
           "role": "reference",
           "star_keyword": false,
@@ -21798,7 +21798,7 @@
         {
           "column": 16,
           "function": "test_candidate_problem_selection_uses_registry_denominator",
-          "line": 5396,
+          "line": 5611,
           "path": "tests/unit/runtime/quality/test_value_gate.py",
           "role": "call",
           "star_keyword": false,
@@ -21807,7 +21807,7 @@
         {
           "column": 16,
           "function": "test_candidate_problem_selection_uses_registry_denominator",
-          "line": 5396,
+          "line": 5611,
           "path": "tests/unit/runtime/quality/test_value_gate.py",
           "role": "reference",
           "star_keyword": false,
@@ -29977,12 +29977,12 @@
           "target": "polisyos.foundry.methods.selection.select_value_method_for_problem"
         }
       ],
-      "source_basis_hash": "sha256:bd4cff0e127815efd3a0b9d1c5b3d37899dcb18b33429b3949d85d9fb36969dc",
+      "source_basis_hash": "sha256:253bbbc3e36830ded7c7c814d6ab17800d4e2799c41e15e8ab951f91fbdd1ae0",
       "source_changed": [],
       "source_denominator": {
         "file_type": "all current .py",
-        "os_walk": 8270,
-        "rglob": 8270,
+        "os_walk": 8271,
+        "rglob": 8271,
         "roots": [
           "src",
           "tools",

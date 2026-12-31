@@ -1253,3 +1253,12 @@ also reconcile its actual initializer event. Remove that event with all values
 unchanged and require refusal. In a plain process verify a clean current read
 and refusal of protected use. Change one importer, one nested value or the
 provider module, then check the same reader again.
+
+**Import-order control.** Compare direct and nested entry points with a real
+lazy export populated in only one process. Ordinary source identity binds the
+source-selected routes, including intermediate modules. It must stay the
+same across that pair. Revalidate every loaded export separately and reject
+replacement or removal of a pinned object. An N6 build receipt deliberately
+binds the full measured manifest and binding snapshot. Equal ordinary identity
+does not make receipts interchangeable across different measured snapshots.
+An N5 execution continues to bind its own retained history.

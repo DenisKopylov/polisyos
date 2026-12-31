@@ -6321,16 +6321,61 @@ def _policy_engine_deployment_identity(repo_root: Path) -> str:
 
 
 def _deployment_identity_from_baseline(deployment_baseline: str) -> str:
-    """Compose the authority identity from a content-complete baseline."""
+    """Bind the measured host, or the source-selected ordinary read."""
 
+    facade = _IMPORT_TIME_FACADE_RUNTIME_PROJECTION
+    code = _IMPORT_TIME_LOADED_CODE_MANIFEST
+    if _OBSERVED_LEDGER_EXECUTION is None:
+        facade, code = _ordinary_deployment_evidence(
+            _IMPORT_TIME_AUTHORITY_IMPORT_CLOSURE, facade, code
+        )
     return _identity(
         "policy-engine-deployment",
         {
             "current_deployment": deployment_baseline,
             "authority_import_closure": _IMPORT_TIME_AUTHORITY_IMPORT_CLOSURE,
-            "facade_runtime_projection": _IMPORT_TIME_FACADE_RUNTIME_PROJECTION,
-            "loaded_code_manifest": _IMPORT_TIME_LOADED_CODE_MANIFEST,
+            "facade_runtime_projection": facade,
+            "loaded_code_manifest": code,
         },
+    )
+
+
+@functools.lru_cache(maxsize=1)
+def _ordinary_deployment_evidence(
+    closure: tuple[tuple[str, str], ...], facade: str, code: str
+) -> tuple[str, str]:
+    """Identify selected source, keeping the full witness for currentness and N6.
+
+    An already populated lazy export must be checked, but does not select a
+    module for this computation. Static routes include unselected intermediate
+    bindings too. Filtering merely on the final consumer flag would lose them.
+    """
+    try:
+        projection = json.loads(facade)
+        if projection["binding_basis"] != "current_source_only_without_execution_history":
+            raise ValueError("ordinary_deployment_basis_missing")
+        selected = _combined_runtime_code_closure(
+            closure, tuple(projection["source_supplemental_closure"])
+        )
+        bindings = []
+        for row in projection["bindings"]:
+            if row.get("implicit_cache_only") is True:
+                if row["selected"] != "false" or row["importers"]:
+                    raise ValueError("selected_binding_in_cache_only_projection")
+                continue
+            bindings.append(row)
+        projection["bindings"] = bindings
+        projection["identity_rule"] = "ordinary_source_routes_v1"
+        modules = json.loads(code)
+        selected_code = {}
+        for name, path in selected:
+            if modules[name]["relative_path"] != path:
+                raise ValueError("ordinary_deployment_path_mismatch")
+            selected_code[name] = modules[name]
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch") from exc
+    return _canonical_json(projection), _loaded_code_evidence_projection(
+        _canonical_json(selected_code)
     )
 
 
@@ -6351,11 +6396,34 @@ def _assert_loaded_runtime_matches_import_baseline(
         ):
             raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
         return
+    runtime_closure = _reconcile_ordinary_facade_snapshot(repo_root)
+    expected_manifest = _IMPORT_TIME_LOADED_CODE_MANIFEST
+    _verify_loaded_code_manifest(repo_root, runtime_closure, expected_manifest)
+    if (
+        (deployment_baseline or _deployment_baseline(repo_root)) != _IMPORT_TIME_DEPLOYMENT_BASELINE
+        or not _IMPORT_TIME_LOADED_CODE_CONSISTENT
+        or _IMPORT_TIME_LOADED_CODE_MANIFEST is not expected_manifest
+    ):
+        raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
+
+
+def _reconcile_ordinary_facade_snapshot(repo_root: Path) -> tuple[tuple[str, str], ...]:
+    """Reopen all live providers while holding the original witness fixed."""
+    try:
+        snapshot = json.loads(_IMPORT_TIME_FACADE_RUNTIME_PROJECTION)
+        pinned_cache = frozenset(
+            (row["facade"], row["export"])
+            for row in snapshot["bindings"]
+            if row.get("implicit_cache_only") is True
+        )
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch") from exc
     observed_binding_references: list[_FacadeRuntimeBindingReference] = []
     facade_projection, supplemental_closure = _source_facade_runtime_projection(
         repo_root,
         _derived_authority_import_closure(repo_root),
         runtime_binding_references=observed_binding_references,
+        pinned_cache=pinned_cache,
     )
     if not _runtime_binding_references_match(
         observed_binding_references,
@@ -6371,14 +6439,7 @@ def _assert_loaded_runtime_matches_import_baseline(
         or runtime_closure != _IMPORT_TIME_RUNTIME_CODE_CLOSURE
     ):
         raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
-    expected_manifest = _IMPORT_TIME_LOADED_CODE_MANIFEST
-    _verify_loaded_code_manifest(repo_root, runtime_closure, expected_manifest)
-    if (
-        (deployment_baseline or _deployment_baseline(repo_root)) != _IMPORT_TIME_DEPLOYMENT_BASELINE
-        or not _IMPORT_TIME_LOADED_CODE_CONSISTENT
-        or _IMPORT_TIME_LOADED_CODE_MANIFEST is not expected_manifest
-    ):
-        raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
+    return runtime_closure
 
 
 def _verify_loaded_code_manifest(
@@ -15696,6 +15757,7 @@ def _source_facade_runtime_projection(
     *,
     runtime_binding_references: list[_FacadeRuntimeBindingReference] | None = None,
     n5_recorded_optional_imports: _N5LockedOptionalImports | None = None,
+    pinned_cache: frozenset[tuple[str, str]] | None = None,
 ) -> tuple[str, tuple[tuple[str, str], ...]]:
     """Reconcile loaded lazy facade maps and selected exports to source owners.
 
@@ -16302,6 +16364,7 @@ def _source_facade_runtime_projection(
             source_tree,
             runtime_binding_references=runtime_binding_references,
         )
+        cached_exports: dict[tuple[str, str], tuple[str, str, bool]] = {}
         bindings_to_check: dict[tuple[str, str], tuple[str, str, bool]] = {}
         selected_importers: dict[tuple[str, str], set[tuple[str, str, str, str, str]]] = {}
         function_import_routes: dict[
@@ -16371,7 +16434,7 @@ def _source_facade_runtime_projection(
                             )
                         continue
                     target = resolve_source_target(module_name, export, raw_target)
-                    bindings_to_check[(module_name, export)] = (*target, False)
+                    cached_exports[(module_name, export)] = (*target, False)
 
         # The later module-value walk uses exact AST identity for selected import sites.
         function_route_trees: dict[str, ast.Module] = {}
@@ -16974,7 +17037,9 @@ def _source_facade_runtime_projection(
             for local_name, binding in state.items():
                 final_owners = state_owners.get(local_name, set())
                 for facade_name, export_name in final_owners:
-                    route_binding = bindings_to_check.get((facade_name, export_name))
+                    route_binding = bindings_to_check.get(
+                        (facade_name, export_name), cached_exports.get((facade_name, export_name))
+                    )
                     if route_binding is None:
                         continue
                     route_provider, route_attribute, _route_selected = route_binding
@@ -17028,9 +17093,16 @@ def _source_facade_runtime_projection(
                     )
 
         checked_bindings: list[dict[str, object]] = []
+        cache_providers: dict[str, str] = {}
+        late_providers: dict[str, str] = {}
+        if pinned_cache is not None and not _ordinary_source_read_active():
+            raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
         for (facade_name, export), (provider_name, attribute, selected) in sorted(
-            bindings_to_check.items()
+            (cached_exports | bindings_to_check).items()
         ):
+            implicit_cache = (
+                _ordinary_source_read_active() and (facade_name, export) not in bindings_to_check
+            )
             provider_path = _repository_module_source(
                 repo_root,
                 provider_name,
@@ -17256,8 +17328,19 @@ def _source_facade_runtime_projection(
                         "canonical_loaded_runtime_mismatch",
                         f"source facade lookup owner differs: {facade_name}.{export}",
                     )
+            if (
+                implicit_cache
+                and pinned_cache is not None
+                and (facade_name, export) not in pinned_cache
+            ):
+                # The live object and source owner were reconciled above. A valid
+                # lazy read after capture cannot amend the initial snapshot. Check
+                # its provider code below even when no selected route needs it.
+                late_providers[provider_name] = provider_path.as_posix()
+                continue
             if provider_name not in closure_by_name:
-                supplemental_modules[provider_name] = provider_path.as_posix()
+                providers = cache_providers if implicit_cache else supplemental_modules
+                providers[provider_name] = provider_path.as_posix()
             selected_import_rows: list[dict[str, str]] = []
             if selected:
                 importer_rows = sorted(selected_importers.get((facade_name, export), set()))
@@ -17360,6 +17443,19 @@ def _source_facade_runtime_projection(
                 "selected": "true" if selected else "false",
                 "importers": selected_import_rows,
             }
+            if implicit_cache:
+                binding_row["implicit_cache_only"] = True
+                _append_source_identity_reference(
+                    runtime_binding_references,
+                    binding_module_name=facade_name,
+                    symbol=export,
+                    binding_module=facade_module,
+                    provider_module_name=provider_name,
+                    provider_module=provider_module,
+                    provider_value=provider_value,
+                    importer_module_name=facade_name,
+                    importer_module=facade_module,
+                )
             if registry_key_projection is not None:
                 binding_row["source_value_projection"] = {
                     "scope": "source_dict_keys_and_sorted_tuple",
@@ -17517,6 +17613,7 @@ def _source_facade_runtime_projection(
         }
         if _ordinary_source_read_active():
             manifest["binding_basis"] = "current_source_only_without_execution_history"
+            manifest["source_supplemental_closure"] = sorted(supplemental_modules.items())
             if external_module_alias_sites:
                 if runtime_binding_references is None:
                     raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
@@ -17587,11 +17684,22 @@ def _source_facade_runtime_projection(
                 manifest["builtin_module_aliases"] = builtin_rows
             if stdlib_source_rows:
                 manifest["stdlib_source_module_aliases"] = stdlib_source_rows
+        late_only = late_providers.keys() - (
+            closure_by_name.keys() | supplemental_modules.keys() | cache_providers.keys()
+        )
+        if late_only:
+            _, consistent = _loaded_code_manifest(
+                repo_root, tuple((name, late_providers[name]) for name in sorted(late_only))
+            )
+            if not consistent:
+                raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
         if n5_recorded_optional_imports is not None:
             n5_recorded_optional_imports.assert_reset_optional_banks_current()
         if owns_analysis:
             analysis.assert_sources_unchanged()
-        return _canonical_json(manifest), tuple(sorted(supplemental_modules.items()))
+        return _canonical_json(manifest), _combined_runtime_code_closure(
+            tuple(supplemental_modules.items()), tuple(cache_providers.items())
+        )
     except (OSError, TypeError, ValueError, AttributeError, SyntaxError) as exc:
         if isinstance(exc, ConfidenceLedgerError):
             raise
@@ -38171,26 +38279,7 @@ def _assert_ledger_artifact_contracts_current(
         elif _IMPORT_TIME_LOADED_CODE_MANIFEST:
             if _IMPORT_TIME_LOADED_CODE_CONSISTENT is not True:
                 raise ValueError("loaded authority code was not consistent at import")
-            observed_binding_references: list[_FacadeRuntimeBindingReference] = []
-            facade_projection, supplemental_closure = _source_facade_runtime_projection(
-                _IMPORT_TIME_OWNER_ROOT,
-                _derived_authority_import_closure(_IMPORT_TIME_OWNER_ROOT),
-                runtime_binding_references=observed_binding_references,
-            )
-            if not _runtime_binding_references_match(
-                observed_binding_references,
-                _IMPORT_TIME_FACADE_RUNTIME_BINDING_REFERENCES,
-            ):
-                raise ValueError("selected facade/importer binding differs from import snapshot")
-            runtime_closure = _combined_runtime_code_closure(
-                _IMPORT_TIME_AUTHORITY_IMPORT_CLOSURE,
-                supplemental_closure,
-            )
-            if (
-                facade_projection != _IMPORT_TIME_FACADE_RUNTIME_PROJECTION
-                or runtime_closure != _IMPORT_TIME_RUNTIME_CODE_CLOSURE
-            ):
-                raise ValueError("loaded facade map differs from its import-time source")
+            runtime_closure = _reconcile_ordinary_facade_snapshot(_IMPORT_TIME_OWNER_ROOT)
             loaded_code_manifest, loaded_code_consistent = loaded_code_manifest_fn(
                 _IMPORT_TIME_OWNER_ROOT,
                 runtime_closure,

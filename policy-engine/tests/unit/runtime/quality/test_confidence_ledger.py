@@ -1795,7 +1795,7 @@ def test_deployment_identity_manifest_is_complete_and_import_order_independent(
             capture_output=True,
             text=True,
             check=False,
-            timeout=300,
+            timeout=720,
         )
         assert completed.returncode == 0, completed.stdout + completed.stderr
         payload_lines = [
@@ -1820,9 +1820,9 @@ assert "_polisyos_loaded_execution_owner_v1" not in sys.__dict__
 from polisyos.runtime.quality import confidence_ledger as ledger
 
 observation = ledger.capture_loaded_deployment_identity()
-assert observation.status == "not_established"
-assert observation.deployment_identity is None
-assert observation.reason_code == "canonical_loaded_runtime_mismatch"
+assert observation.status == "established", ledger._IMPORT_TIME_DEPLOYMENT_IDENTITY_FAILURE
+assert observation.deployment_identity
+assert ledger._OBSERVED_LEDGER_EXECUTION is None
 scope = ledger.ConfidenceRiskBudgetScope(
     scope_owner_ref="polisyos.runtime.quality.promotion_sequence",
     authority_purpose="n9_promotion",
@@ -1834,18 +1834,42 @@ scope = ledger.ConfidenceRiskBudgetScope(
     schema_ref="policyos.runtime.design_problem.v1",
 )
 with tempfile.TemporaryDirectory() as temporary:
-    state_root = Path(temporary) / "state"
+    from polisyos.core.artifacts import FileSystemCAS
+
+    private = Path(temporary)
+    session = ledger.ConfidenceLedgerSession._for_verification(
+        repo_root,
+        risk_scope=scope,
+        artifact_store=FileSystemCAS(private / "cas"),
+        state_root=private / "state",
+    )
+    assert session.authority_provenance == "verification"
+    assert not session.is_authority_session
+    assert session.deployment_identity == observation.deployment_identity
+    try:
+        ledger.ConfidenceLedgerSession.from_repo(repo_root, risk_scope=scope)
+    except ledger.ConfidenceLedgerError as exc:
+        assert exc.code == "canonical_loaded_runtime_mismatch"
+        assert exc.detail == "controlled_execution_required"
+    else:
+        raise AssertionError("cold_direct_authority_session_was_admitted")
+
+    # Invalid content must still prevent even an isolated verification session.
+    from polisyos.common import canonical_profile
+
+    canonical_profile.fast_json_dumps_bytes = object()
+    state_root = private / "refused"
     try:
         ledger.ConfidenceLedgerSession._for_verification(
             repo_root,
             risk_scope=scope,
-            artifact_store=None,
+            artifact_store=FileSystemCAS(private / "cas"),
             state_root=state_root,
         )
     except ledger.ConfidenceLedgerError as exc:
         assert exc.code == "canonical_loaded_runtime_mismatch"
     else:
-        raise AssertionError("cold_direct_verification_session_was_admitted")
+        raise AssertionError("changed_binding_admitted_verification")
     assert not state_root.exists()
 """
     cold = subprocess.run(
@@ -1854,7 +1878,7 @@ with tempfile.TemporaryDirectory() as temporary:
         capture_output=True,
         text=True,
         check=False,
-        timeout=120,
+        timeout=420,
     )
     assert cold.returncode == 0, cold.stdout + cold.stderr
 

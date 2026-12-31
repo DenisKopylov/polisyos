@@ -5,9 +5,11 @@ English edition: 2026-10-14 (translation only; not a source-freshness or executi
 Related pages: [Contributor Start Here](../reference/contributor-start-here.md),
 [How-to Guides](../how-to/index.md), and the [Reference Index](../reference/index.md).
 
-Review basis: product source reviewed at `bafca83bff9ff49eef1466bc491a8420b5cd1dbb`;
-`src/polisyos/` production implementation is unchanged at that pin. Examples and tests were not
-executed for this documentation refresh. Historical receipts remain tied to their recorded dates.
+The tutorial source review is pinned to `bafca83bff9ff49eef1466bc491a8420b5cd1dbb`.
+The current checkout contains changes under `src/polisyos/` after that pin, so
+the old review does not establish current example compatibility. Examples and
+tests were not executed in this documentation review. Historical receipts
+remain tied to their recorded dates.
 
 Tutorials introduce the product through practical scenarios. To change an
 existing surface, use the task-specific how-to guide and the nearest package

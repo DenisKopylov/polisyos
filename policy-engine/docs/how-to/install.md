@@ -159,7 +159,7 @@ corepack pnpm run contracts:verify
 ## Manual setup from the contributor baseline
 
 Use this manual path from `CONTRIBUTING.md` instead of workspace bootstrap when
-needed:
+needed. Run it from the `policy-engine/` root:
 
 ```bash
 uv sync --frozen --extra lint --extra test --extra runtime

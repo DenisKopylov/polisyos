@@ -14,12 +14,13 @@ separate from the published handbook.
   identity/custody boundary, north star and Stage 0 ratification.
 - [ADR status index](adr/index.md) and [ADRs by topic](adr/by-topic.md).
 
-The implementation maps were inspected at source commit
-`bafca83bff9ff49eef1466bc491a8420b5cd1dbb` on 2026-10-14. The
-[E02 snapshot](reference/e02-documentation-snapshot.md) explains why ongoing
-integration and a historical receipt cannot be treated as current closure.
-The system is not functional end to end; tutorial smoke examples and blueprints
-retain that limit even when an individual component or documentation check passes.
+The [October 2026 E02 snapshot](reference/e02-documentation-snapshot.md)
+records the original review of the implementation maps. Each source-bound
+page retains its own review scope. For the current decision boundary, see
+[policy design and evidence](explanation/policy-design-evidence-boundaries.md).
+For the later cloud exercise and local follow-up, use the
+[work plan and research guide](../../materials/README.md).
+The follow-up supports specific checks while release acceptance remains open.
 
 ## Find the right document
 

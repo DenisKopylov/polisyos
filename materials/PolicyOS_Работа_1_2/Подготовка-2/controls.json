@@ -1,0 +1,1003 @@
+{
+  "schema": "policyos.local-control-replay.v1",
+  "generated_at_utc": "2026-12-28T09:16:18Z",
+  "scope": {
+    "control_index": "inputs/index.json",
+    "control_index_sha256": "9cae549707483fc6891aaa7b508cf2d81ff2831eb31e731e2003984cda86197c",
+    "matrix_path": "../26/26.12.md",
+    "matrix_sha256": "c383921b5972c651ed4627f31652db6bef1bf6178af616324a798e376bc23a05",
+    "checkout_base_head": "6fe7aee6d553fa48beb2f4407ca528f0e149d905",
+    "node_expressions": 28,
+    "families": 9,
+    "hidden_independent_holdout": "not_provided",
+    "provider_or_external_readiness": "not_established",
+    "test_mode": "local simulation or local browser fixture"
+  },
+  "runs": {
+    "1384": {
+      "id": "1384",
+      "kind": "pytest",
+      "status": "completed",
+      "head": "6fe7aee6d553fa48beb2f4407ca528f0e149d905",
+      "log": "../11/local1384-dialogues.txt.gz",
+      "sha256": "6b95d18cf828b9f8d711d9cf51b1b98cf4a71f549a27dec8a29fdb4ef2ff6b4d",
+      "command": {
+        "cwd": "<repo>/policy-engine",
+        "argv": [
+          ".venv/bin/python",
+          "-B",
+          "-m",
+          "pytest",
+          "-p",
+          "no:cacheprovider",
+          "--disable-warnings",
+          "--tb=short",
+          "-vv",
+          "-rsf",
+          "-o",
+          "tmp_path_retention_policy=failed",
+          "tests/integration/runtime/http/test_nl_problem_framing_three_open_controls.py::test_three_open_framing_controls_reach_cas_and_actual_n4",
+          "tests/integration/runtime/http/test_nl_problem_framing_served.py::test_selected_framing_governs_live_n4_and_replays_history",
+          "tests/integration/runtime/http/test_nl_problem_framing_served.py::test_ambiguous_percentage_target_keeps_both_candidate_frames",
+          "tests/unit/runtime/http/services/control/test_framing_source_refusal.py::test_refuse_source_keeps_need_unknown_and_blocks_acquisition_permission",
+          "tests/unit/runtime/http/services/control/test_framing_proposals.py::test_failed_compiler_turn_is_indeterminate_and_never_fabricates_a_candidate[malformed_tool]",
+          "tests/unit/runtime/http/services/control/test_framing_proposals.py::test_failed_compiler_turn_is_indeterminate_and_never_fabricates_a_candidate[gateway_502]",
+          "tests/unit/runtime/http/services/control/test_framing_proposals.py::test_replay_only_does_not_reserve_and_lost_read_preserves_commit",
+          "tests/unit/scientist/orchestration/engine/test_budget_ledger_producer_events.py::test_exact_bound_physical_replay_requires_ledger_readback",
+          "tests/unit/scientist/orchestration/engine/test_budget_ledger_producer_events.py::test_exact_bound_physical_replay_is_blocked_while_same_attempt_is_live",
+          "tests/unit/scientist/orchestration/engine/test_budget_ledger_producer_events.py::test_bound_physical_calls_with_distinct_request_or_operation_remain_admissible",
+          "tests/unit/core/llm/test_traced_client_settlement.py::test_exact_bound_physical_replay_requires_readback_before_second_provider_call",
+          "tests/unit/core/llm/test_traced_client_settlement.py::test_authorized_shared_cache_reuse_survives_distinct_run_bindings",
+          "tests/unit/core/llm/test_traced_client_settlement.py::test_bound_cache_replay_stays_unsettled_when_source_identity_is_unavailable",
+          "tests/integration/runtime_quality/test_candidate_mechanism_registry.py::test_served_n4_registry_keeps_semantic_mechanisms_and_producer_ancestry",
+          "tests/unit/runtime/http/test_human_decision_positions.py::test_objection_contests_only_its_option_and_silence_is_not_consent",
+          "tests/unit/runtime/http/test_human_decision_positions.py::test_expired_objection_remains_visible_but_cannot_become_current_consensus",
+          "tests/unit/runtime/http/test_human_decision_positions.py::test_position_custody_is_idempotent_scoped_and_separate_from_action",
+          "tests/unit/runtime/http/test_human_decision_positions.py::test_position_route_does_not_accept_a_protected_action_field",
+          "tests/unit/runtime/http/test_human_decision_mutation_binding.py::test_complete_binder_mutation_reaches_actual_custody_writer",
+          "tests/unit/runtime/http/test_human_decision_mutation_binding.py::test_changed_bound_mutation_cannot_create_original_signed_decision",
+          "tests/unit/runtime/http/routes/test_human_decision_positions.py::test_position_route_binds_actor_body_and_returns_redacted_readback",
+          "tests/unit/runtime/http/test_human_decision_monitoring_consent.py::test_hds_budget_owner_record_establishes_only_exact_monitoring_consent",
+          "tests/unit/runtime/http/test_human_decision_monitoring_consent.py::test_hds_monitoring_consent_rejects_a_signed_wrong_role",
+          "tests/unit/runtime/http/test_human_decision_monitoring_consent.py::test_hds_rejection_never_establishes_monitoring_consent"
+        ],
+        "env": "POLISYOS_LLM_MODE=simulation"
+      },
+      "summary": "28 passed; 7 warnings; 124.92s",
+      "command_exit": 0
+    },
+    "1385": {
+      "id": "1385",
+      "kind": "vitest",
+      "status": "completed",
+      "head": "6fe7aee6d553fa48beb2f4407ca528f0e149d905",
+      "log": "../11/local1385-components.txt.gz",
+      "sha256": "b66f539d868233ca5a6ed6f24d78ce899628073c5c43128c7c1dcfefd278d609",
+      "command": {
+        "cwd": "<repo>/policy-engine",
+        "argv": [
+          "corepack",
+          "pnpm",
+          "--dir",
+          "apps/runtime-dashboard",
+          "exec",
+          "vitest",
+          "run",
+          "--maxWorkers=1",
+          "--reporter=verbose",
+          "src/features/clerk/components/ClerkProblemFraming.test.tsx",
+          "src/features/clerk/hooks/useClerkProblemFraming.test.tsx"
+        ],
+        "env": "POLISYOS_LLM_MODE=simulation"
+      },
+      "summary": "2 files; 24 tests passed",
+      "command_exit": 0
+    },
+    "1386": {
+      "id": "1386",
+      "kind": "playwright",
+      "status": "completed_mixed",
+      "head": "6fe7aee6d553fa48beb2f4407ca528f0e149d905",
+      "log": "../11/local1386-browser.txt.gz",
+      "sha256": "ee7bc77586becd0d1cb8bd6282c79cbb8a4f73c2cda55c78d9cf3a27705ae250",
+      "command": {
+        "cwd": "<repo>/policy-engine",
+        "argv": [
+          "corepack",
+          "pnpm",
+          "--dir",
+          "apps/runtime-dashboard",
+          "exec",
+          "playwright",
+          "test",
+          "e2e/journeys/clerk-framing.spec.ts",
+          "--project=chromium",
+          "--workers=1",
+          "--retries=0",
+          "--output",
+          "~/Downloads/PolicyOS_Работа_1_2/Подготовка-2/controls-browser-final",
+          "--reporter=list"
+        ],
+        "env": "POLISYOS_LLM_MODE=simulation"
+      },
+      "summary": "1 passed; 1 failed; failing fetch encountered closed page/context/browser",
+      "command_exit": 1
+    },
+    "1387": {
+      "id": "1387",
+      "kind": "playwright",
+      "status": "completed",
+      "head": "83a6071736efae3ee360a3df11b88aefcea95fd0",
+      "log": "../11/local1387-browser.txt.gz",
+      "sha256": "c4e718afb524e9746db66a93ace47f2d1ef8819c5da7904100e7f778e516a7bf",
+      "command": {
+        "cwd": "<repo>/policy-engine",
+        "argv": [
+          "corepack",
+          "pnpm",
+          "--dir",
+          "apps/runtime-dashboard",
+          "exec",
+          "playwright",
+          "test",
+          "e2e/journeys/clerk-framing.spec.ts",
+          "--project=chromium",
+          "--workers=1",
+          "--retries=0",
+          "--output",
+          "~/Downloads/PolicyOS_Работа_1_2/Подготовка-2/controls-browser-confirmed",
+          "--reporter=list"
+        ],
+        "env": "POLISYOS_LLM_MODE=simulation"
+      },
+      "command_exit": 0,
+      "supersedes_failed_outcome": "1386",
+      "source_sha256": "b68753f093fbec5772d62108c0780d5fb87c0685f69b87f5cc01e7ee559c52fc",
+      "summary": "2 passed (1.2m)",
+      "argv_complete": true
+    },
+    "1387a-close": {
+      "id": "1387a-close",
+      "kind": "playwright_rehearsal",
+      "status": "supplemental_only",
+      "head": "6fe7aee6d553fa48beb2f4407ca528f0e149d905",
+      "log": "../11/local1387a-close.txt.gz",
+      "sha256": "84a0212c6c1b39a556be0f7f57207592dac159a5153ae381cdf9191088e1f345",
+      "command": {
+        "cwd": "<repo>/policy-engine",
+        "argv": [
+          "corepack",
+          "pnpm",
+          "--dir",
+          "apps/runtime-dashboard",
+          "exec",
+          "playwright",
+          "test",
+          "e2e/journeys/clerk-framing.spec.ts",
+          "--project=chromium",
+          "--workers=1",
+          "--retries=0",
+          "--output",
+          "~/Downloads/PolicyOS_Работа_1_2/Подготовка-2/controls-browser-final",
+          "--reporter=list"
+        ],
+        "env": "POLISYOS_LLM_MODE=simulation"
+      },
+      "summary": "6 passed; 1.7m; pre-commit rehearsal, not the 1387 acceptance run",
+      "command_exit": 0
+    }
+  },
+  "controls": [
+    {
+      "id": "26.12.c01",
+      "title": "Ясная цель, неоднозначные 40% + 10% и запрет",
+      "expected_and_negative_controls": "Ясный случай не задаёт лишний вопрос; варианты 44% и 50% остаются разными до человеческого выбора; «без субсидий» сохраняется; отказ по источнику оставляет need неизвестной и обязательной. Негативы: устаревший вопрос/selection, неверное основание отказа, внешних вызовов — 0.",
+      "fixture_boundary": "Это локальный контролируемый узел или тестовая фикстура. Он не является независимым скрытым случаем или квитанцией живого поставщика.",
+      "nodes": [
+        {
+          "expression": "tests/integration/runtime/http/test_nl_problem_framing_three_open_controls.py::test_three_open_framing_controls_reach_cas_and_actual_n4",
+          "source_path": "tests/integration/runtime/http/test_nl_problem_framing_three_open_controls.py",
+          "source_sha256": "3f062ad43a3549c4f88207aa1f0643332d89760a0294c2a5bebfa86e48883f4b",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1384",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "tests/integration/runtime/http/test_nl_problem_framing_three_open_controls.py::test_three_open_framing_controls_reach_cas_and_actual_n4 PASSED [  3%]"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1384",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "tests/integration/runtime/http/test_nl_problem_framing_three_open_controls.py::test_three_open_framing_controls_reach_cas_and_actual_n4 PASSED [  3%]"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "26.12.c02",
+      "title": "Сохранение и повторное чтение выбранной редакции",
+      "expected_and_negative_controls": "CAS/N4 используют сохранённый scope и оба кандидатных фрейма; старая редакция не отвечает за новую. «Live» в имени относится к served route, не к живому provider.",
+      "fixture_boundary": "Это локальный контролируемый узел или тестовая фикстура. Он не является независимым скрытым случаем или квитанцией живого поставщика.",
+      "nodes": [
+        {
+          "expression": "tests/integration/runtime/http/test_nl_problem_framing_served.py::test_selected_framing_governs_live_n4_and_replays_history",
+          "source_path": "tests/integration/runtime/http/test_nl_problem_framing_served.py",
+          "source_sha256": "965bb46646c7b527d1b7396fb7363ea18e9a5951e31bbe9c309bfa03406c1c78",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1384",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "tests/integration/runtime/http/test_nl_problem_framing_served.py::test_selected_framing_governs_live_n4_and_replays_history PASSED [  7%]"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1384",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "tests/integration/runtime/http/test_nl_problem_framing_served.py::test_selected_framing_governs_live_n4_and_replays_history PASSED [  7%]"
+              ]
+            }
+          ]
+        },
+        {
+          "expression": "tests/integration/runtime/http/test_nl_problem_framing_served.py::test_ambiguous_percentage_target_keeps_both_candidate_frames",
+          "source_path": "tests/integration/runtime/http/test_nl_problem_framing_served.py",
+          "source_sha256": "965bb46646c7b527d1b7396fb7363ea18e9a5951e31bbe9c309bfa03406c1c78",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1384",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "tests/integration/runtime/http/test_nl_problem_framing_served.py::test_ambiguous_percentage_target_keeps_both_candidate_frames PASSED [ 10%]"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1384",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "tests/integration/runtime/http/test_nl_problem_framing_served.py::test_ambiguous_percentage_target_keeps_both_candidate_frames PASSED [ 10%]"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "26.12.c03",
+      "title": "Отказ источника и незакрытое доказательство",
+      "expected_and_negative_controls": "Отказ оставляет need required/unmaterialized и не даёт acquisition permission. Негатив: другой need или автор не создаёт разрешающую revision.",
+      "fixture_boundary": "Это локальный контролируемый узел или тестовая фикстура. Он не является независимым скрытым случаем или квитанцией живого поставщика.",
+      "nodes": [
+        {
+          "expression": "tests/unit/runtime/http/services/control/test_framing_source_refusal.py::test_refuse_source_keeps_need_unknown_and_blocks_acquisition_permission",
+          "source_path": "tests/unit/runtime/http/services/control/test_framing_source_refusal.py",
+          "source_sha256": "baa4e59918e8d3530d07e14efaaa5f5935feef76d08a47c86c217b3f46966116",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1384",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "tests/unit/runtime/http/services/control/test_framing_source_refusal.py::test_refuse_source_keeps_need_unknown_and_blocks_acquisition_permission PASSED [ 14%]"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1384",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "tests/unit/runtime/http/services/control/test_framing_source_refusal.py::test_refuse_source_keeps_need_unknown_and_blocks_acquisition_permission PASSED [ 14%]"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "26.12.c04",
+      "title": "Ошибка компилятора без фиктивного кандидата",
+      "expected_and_negative_controls": "Некорректная структура и 502 дают отдельный отказ, не создают candidate revision; повтор не вызывает второй simulator turn.",
+      "fixture_boundary": "Это локальный контролируемый узел или тестовая фикстура. Он не является независимым скрытым случаем или квитанцией живого поставщика.",
+      "nodes": [
+        {
+          "expression": "tests/unit/runtime/http/services/control/test_framing_proposals.py::test_failed_compiler_turn_is_indeterminate_and_never_fabricates_a_candidate[malformed_tool]",
+          "source_path": "tests/unit/runtime/http/services/control/test_framing_proposals.py",
+          "source_sha256": "1831943a8ef6b7ab64a96021ae1751c7468ce5a06814e31ffc45dcdc5e7b8bbf",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1384",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "tests/unit/runtime/http/services/control/test_framing_proposals.py::test_failed_compiler_turn_is_indeterminate_and_never_fabricates_a_candidate[malformed_tool] PASSED [ 17%]"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1384",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "tests/unit/runtime/http/services/control/test_framing_proposals.py::test_failed_compiler_turn_is_indeterminate_and_never_fabricates_a_candidate[malformed_tool] PASSED [ 17%]"
+              ]
+            }
+          ]
+        },
+        {
+          "expression": "tests/unit/runtime/http/services/control/test_framing_proposals.py::test_failed_compiler_turn_is_indeterminate_and_never_fabricates_a_candidate[gateway_502]",
+          "source_path": "tests/unit/runtime/http/services/control/test_framing_proposals.py",
+          "source_sha256": "1831943a8ef6b7ab64a96021ae1751c7468ce5a06814e31ffc45dcdc5e7b8bbf",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1384",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "tests/unit/runtime/http/services/control/test_framing_proposals.py::test_failed_compiler_turn_is_indeterminate_and_never_fabricates_a_candidate[gateway_502] PASSED [ 21%]"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1384",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "tests/unit/runtime/http/services/control/test_framing_proposals.py::test_failed_compiler_turn_is_indeterminate_and_never_fabricates_a_candidate[gateway_502] PASSED [ 21%]"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "26.12.c05",
+      "title": "Повтор после потери ответа / физический вызов",
+      "expected_and_negative_controls": "Потерянный ответ воспроизводит ту же revision; до readback запрещён второй physical dispatch; другой request/operation остаётся отдельным; verified cache replay не выдаётся за физический вызов. Негатив: same operation while pending и altered binding.",
+      "fixture_boundary": "Это локальный контролируемый узел или тестовая фикстура. Он не является независимым скрытым случаем или квитанцией живого поставщика.",
+      "nodes": [
+        {
+          "expression": "tests/unit/runtime/http/services/control/test_framing_proposals.py::test_replay_only_does_not_reserve_and_lost_read_preserves_commit",
+          "source_path": "tests/unit/runtime/http/services/control/test_framing_proposals.py",
+          "source_sha256": "1831943a8ef6b7ab64a96021ae1751c7468ce5a06814e31ffc45dcdc5e7b8bbf",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1384",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "tests/unit/runtime/http/services/control/test_framing_proposals.py::test_replay_only_does_not_reserve_and_lost_read_preserves_commit PASSED [ 25%]"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1384",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "tests/unit/runtime/http/services/control/test_framing_proposals.py::test_replay_only_does_not_reserve_and_lost_read_preserves_commit PASSED [ 25%]"
+              ]
+            }
+          ]
+        },
+        {
+          "expression": "tests/unit/scientist/orchestration/engine/test_budget_ledger_producer_events.py::test_exact_bound_physical_replay_requires_ledger_readback",
+          "source_path": "tests/unit/scientist/orchestration/engine/test_budget_ledger_producer_events.py",
+          "source_sha256": "26c11e7fcbc0ab4188bec1b7e75ecf806ab2fdeff60ca9feba7ae7dd83f8e1bd",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1384",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "tests/unit/scientist/orchestration/engine/test_budget_ledger_producer_events.py::test_exact_bound_physical_replay_requires_ledger_readback PASSED [ 28%]"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1384",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "tests/unit/scientist/orchestration/engine/test_budget_ledger_producer_events.py::test_exact_bound_physical_replay_requires_ledger_readback PASSED [ 28%]"
+              ]
+            }
+          ]
+        },
+        {
+          "expression": "tests/unit/scientist/orchestration/engine/test_budget_ledger_producer_events.py::test_exact_bound_physical_replay_is_blocked_while_same_attempt_is_live",
+          "source_path": "tests/unit/scientist/orchestration/engine/test_budget_ledger_producer_events.py",
+          "source_sha256": "26c11e7fcbc0ab4188bec1b7e75ecf806ab2fdeff60ca9feba7ae7dd83f8e1bd",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1384",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "tests/unit/scientist/orchestration/engine/test_budget_ledger_producer_events.py::test_exact_bound_physical_replay_is_blocked_while_same_attempt_is_live PASSED [ 32%]"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1384",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "tests/unit/scientist/orchestration/engine/test_budget_ledger_producer_events.py::test_exact_bound_physical_replay_is_blocked_while_same_attempt_is_live PASSED [ 32%]"
+              ]
+            }
+          ]
+        },
+        {
+          "expression": "tests/unit/scientist/orchestration/engine/test_budget_ledger_producer_events.py::test_bound_physical_calls_with_distinct_request_or_operation_remain_admissible",
+          "source_path": "tests/unit/scientist/orchestration/engine/test_budget_ledger_producer_events.py",
+          "source_sha256": "26c11e7fcbc0ab4188bec1b7e75ecf806ab2fdeff60ca9feba7ae7dd83f8e1bd",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1384",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "tests/unit/scientist/orchestration/engine/test_budget_ledger_producer_events.py::test_bound_physical_calls_with_distinct_request_or_operation_remain_admissible PASSED [ 35%]"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1384",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "tests/unit/scientist/orchestration/engine/test_budget_ledger_producer_events.py::test_bound_physical_calls_with_distinct_request_or_operation_remain_admissible PASSED [ 35%]"
+              ]
+            }
+          ]
+        },
+        {
+          "expression": "tests/unit/core/llm/test_traced_client_settlement.py::test_exact_bound_physical_replay_requires_readback_before_second_provider_call",
+          "source_path": "tests/unit/core/llm/test_traced_client_settlement.py",
+          "source_sha256": "d6077bd01ce69401f6467aeaa97bf26a13eba058cc2c6f5accde6639b06f22d3",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1384",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "tests/unit/core/llm/test_traced_client_settlement.py::test_exact_bound_physical_replay_requires_readback_before_second_provider_call PASSED [ 39%]"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1384",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "tests/unit/core/llm/test_traced_client_settlement.py::test_exact_bound_physical_replay_requires_readback_before_second_provider_call PASSED [ 39%]"
+              ]
+            }
+          ]
+        },
+        {
+          "expression": "tests/unit/core/llm/test_traced_client_settlement.py::test_authorized_shared_cache_reuse_survives_distinct_run_bindings",
+          "source_path": "tests/unit/core/llm/test_traced_client_settlement.py",
+          "source_sha256": "d6077bd01ce69401f6467aeaa97bf26a13eba058cc2c6f5accde6639b06f22d3",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1384",
+            "status": "pass",
+            "observed_expansions": 2,
+            "lines": [
+              "tests/unit/core/llm/test_traced_client_settlement.py::test_authorized_shared_cache_reuse_survives_distinct_run_bindings[None] PASSED [ 42%]",
+              "tests/unit/core/llm/test_traced_client_settlement.py::test_authorized_shared_cache_reuse_survives_distinct_run_bindings[configured-logical-route] PASSED [ 46%]"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1384",
+              "status": "pass",
+              "observed_expansions": 2,
+              "lines": [
+                "tests/unit/core/llm/test_traced_client_settlement.py::test_authorized_shared_cache_reuse_survives_distinct_run_bindings[None] PASSED [ 42%]",
+                "tests/unit/core/llm/test_traced_client_settlement.py::test_authorized_shared_cache_reuse_survives_distinct_run_bindings[configured-logical-route] PASSED [ 46%]"
+              ]
+            }
+          ]
+        },
+        {
+          "expression": "tests/unit/core/llm/test_traced_client_settlement.py::test_bound_cache_replay_stays_unsettled_when_source_identity_is_unavailable",
+          "source_path": "tests/unit/core/llm/test_traced_client_settlement.py",
+          "source_sha256": "d6077bd01ce69401f6467aeaa97bf26a13eba058cc2c6f5accde6639b06f22d3",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1384",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "tests/unit/core/llm/test_traced_client_settlement.py::test_bound_cache_replay_stays_unsettled_when_source_identity_is_unavailable PASSED [ 50%]"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1384",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "tests/unit/core/llm/test_traced_client_settlement.py::test_bound_cache_replay_stays_unsettled_when_source_identity_is_unavailable PASSED [ 50%]"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "26.12.c06",
+      "title": "Served N4 producer ancestry / свежий readback",
+      "expected_and_negative_controls": "Proposal привязан к исходной selection и ancestry, а cold readback сохраняет ту же typed problem. Негатив: различие exact selection/proposal должно завершаться отказом, не ослаблением binding.",
+      "fixture_boundary": "Это локальный контролируемый узел или тестовая фикстура. Он не является независимым скрытым случаем или квитанцией живого поставщика.",
+      "nodes": [
+        {
+          "expression": "tests/integration/runtime_quality/test_candidate_mechanism_registry.py::test_served_n4_registry_keeps_semantic_mechanisms_and_producer_ancestry",
+          "source_path": "tests/integration/runtime_quality/test_candidate_mechanism_registry.py",
+          "source_sha256": "539d393964831d0feef4bb9a79c6a9aa46c5679cf8954d605bbd090171e8a0fc",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1384",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "tests/integration/runtime_quality/test_candidate_mechanism_registry.py::test_served_n4_registry_keeps_semantic_mechanisms_and_producer_ancestry PASSED [ 53%]"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1384",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "tests/integration/runtime_quality/test_candidate_mechanism_registry.py::test_served_n4_registry_keeps_semantic_mechanisms_and_producer_ancestry PASSED [ 53%]"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "26.12.c07",
+      "title": "Позиции, возражение и защищённое действие",
+      "expected_and_negative_controls": "Текущее возражение ограничивает только свою опцию; молчание и истёкшее возражение не создают согласие; другой актор и изменённая область не получают полномочий.",
+      "fixture_boundary": "Это локальный контролируемый узел или тестовая фикстура. Он не является независимым скрытым случаем или квитанцией живого поставщика.",
+      "nodes": [
+        {
+          "expression": "tests/unit/runtime/http/test_human_decision_positions.py::test_objection_contests_only_its_option_and_silence_is_not_consent",
+          "source_path": "tests/unit/runtime/http/test_human_decision_positions.py",
+          "source_sha256": "bf0c7aa9a5da7ebdb7e896a683fe83616aaf0649621f13d4a32021d51104e240",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1384",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "tests/unit/runtime/http/test_human_decision_positions.py::test_objection_contests_only_its_option_and_silence_is_not_consent PASSED [ 57%]"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1384",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "tests/unit/runtime/http/test_human_decision_positions.py::test_objection_contests_only_its_option_and_silence_is_not_consent PASSED [ 57%]"
+              ]
+            }
+          ]
+        },
+        {
+          "expression": "tests/unit/runtime/http/test_human_decision_positions.py::test_expired_objection_remains_visible_but_cannot_become_current_consensus",
+          "source_path": "tests/unit/runtime/http/test_human_decision_positions.py",
+          "source_sha256": "bf0c7aa9a5da7ebdb7e896a683fe83616aaf0649621f13d4a32021d51104e240",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1384",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "tests/unit/runtime/http/test_human_decision_positions.py::test_expired_objection_remains_visible_but_cannot_become_current_consensus PASSED [ 60%]"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1384",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "tests/unit/runtime/http/test_human_decision_positions.py::test_expired_objection_remains_visible_but_cannot_become_current_consensus PASSED [ 60%]"
+              ]
+            }
+          ]
+        },
+        {
+          "expression": "tests/unit/runtime/http/test_human_decision_positions.py::test_position_custody_is_idempotent_scoped_and_separate_from_action",
+          "source_path": "tests/unit/runtime/http/test_human_decision_positions.py",
+          "source_sha256": "bf0c7aa9a5da7ebdb7e896a683fe83616aaf0649621f13d4a32021d51104e240",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1384",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "tests/unit/runtime/http/test_human_decision_positions.py::test_position_custody_is_idempotent_scoped_and_separate_from_action PASSED [ 64%]"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1384",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "tests/unit/runtime/http/test_human_decision_positions.py::test_position_custody_is_idempotent_scoped_and_separate_from_action PASSED [ 64%]"
+              ]
+            }
+          ]
+        },
+        {
+          "expression": "tests/unit/runtime/http/test_human_decision_positions.py::test_position_route_does_not_accept_a_protected_action_field",
+          "source_path": "tests/unit/runtime/http/test_human_decision_positions.py",
+          "source_sha256": "bf0c7aa9a5da7ebdb7e896a683fe83616aaf0649621f13d4a32021d51104e240",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1384",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "tests/unit/runtime/http/test_human_decision_positions.py::test_position_route_does_not_accept_a_protected_action_field PASSED [ 67%]"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1384",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "tests/unit/runtime/http/test_human_decision_positions.py::test_position_route_does_not_accept_a_protected_action_field PASSED [ 67%]"
+              ]
+            }
+          ]
+        },
+        {
+          "expression": "tests/unit/runtime/http/test_human_decision_mutation_binding.py::test_complete_binder_mutation_reaches_actual_custody_writer",
+          "source_path": "tests/unit/runtime/http/test_human_decision_mutation_binding.py",
+          "source_sha256": "c68704f8c2a917746b9f1daa3c96a0af8a636468171a77b415460b2de8969b9c",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1384",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "tests/unit/runtime/http/test_human_decision_mutation_binding.py::test_complete_binder_mutation_reaches_actual_custody_writer PASSED [ 71%]"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1384",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "tests/unit/runtime/http/test_human_decision_mutation_binding.py::test_complete_binder_mutation_reaches_actual_custody_writer PASSED [ 71%]"
+              ]
+            }
+          ]
+        },
+        {
+          "expression": "tests/unit/runtime/http/test_human_decision_mutation_binding.py::test_changed_bound_mutation_cannot_create_original_signed_decision",
+          "source_path": "tests/unit/runtime/http/test_human_decision_mutation_binding.py",
+          "source_sha256": "c68704f8c2a917746b9f1daa3c96a0af8a636468171a77b415460b2de8969b9c",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1384",
+            "status": "pass",
+            "observed_expansions": 4,
+            "lines": [
+              "tests/unit/runtime/http/test_human_decision_mutation_binding.py::test_changed_bound_mutation_cannot_create_original_signed_decision[source_ref] PASSED [ 75%]",
+              "tests/unit/runtime/http/test_human_decision_mutation_binding.py::test_changed_bound_mutation_cannot_create_original_signed_decision[exposure_session_ref] PASSED [ 78%]",
+              "tests/unit/runtime/http/test_human_decision_mutation_binding.py::test_changed_bound_mutation_cannot_create_original_signed_decision[accountability_statement] PASSED [ 82%]",
+              "tests/unit/runtime/http/test_human_decision_mutation_binding.py::test_changed_bound_mutation_cannot_create_original_signed_decision[decision_action] PASSED [ 85%]"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1384",
+              "status": "pass",
+              "observed_expansions": 4,
+              "lines": [
+                "tests/unit/runtime/http/test_human_decision_mutation_binding.py::test_changed_bound_mutation_cannot_create_original_signed_decision[source_ref] PASSED [ 75%]",
+                "tests/unit/runtime/http/test_human_decision_mutation_binding.py::test_changed_bound_mutation_cannot_create_original_signed_decision[exposure_session_ref] PASSED [ 78%]",
+                "tests/unit/runtime/http/test_human_decision_mutation_binding.py::test_changed_bound_mutation_cannot_create_original_signed_decision[accountability_statement] PASSED [ 82%]",
+                "tests/unit/runtime/http/test_human_decision_mutation_binding.py::test_changed_bound_mutation_cannot_create_original_signed_decision[decision_action] PASSED [ 85%]"
+              ]
+            }
+          ]
+        },
+        {
+          "expression": "tests/unit/runtime/http/routes/test_human_decision_positions.py::test_position_route_binds_actor_body_and_returns_redacted_readback",
+          "source_path": "tests/unit/runtime/http/routes/test_human_decision_positions.py",
+          "source_sha256": "4d5879e7639977125a43a13bf7db004d316e54149a8469dd7ce8f9df306ee752",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1384",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "tests/unit/runtime/http/routes/test_human_decision_positions.py::test_position_route_binds_actor_body_and_returns_redacted_readback PASSED [ 89%]"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1384",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "tests/unit/runtime/http/routes/test_human_decision_positions.py::test_position_route_binds_actor_body_and_returns_redacted_readback PASSED [ 89%]"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "26.12.c08",
+      "title": "Отдельное согласие на мониторинг",
+      "expected_and_negative_controls": "Только точное подписанное согласие роли budget owner создаёт binding; неверная роль и запись отказа не дают согласия; при отказе lifecycle job не создаётся.",
+      "fixture_boundary": "Это локальный контролируемый узел или тестовая фикстура. Он не является независимым скрытым случаем или квитанцией живого поставщика.",
+      "nodes": [
+        {
+          "expression": "tests/unit/runtime/http/test_human_decision_monitoring_consent.py::test_hds_budget_owner_record_establishes_only_exact_monitoring_consent",
+          "source_path": "tests/unit/runtime/http/test_human_decision_monitoring_consent.py",
+          "source_sha256": "a428be8ac956140d5d6dd5653dc8e87b199f0be389d4a658b42801d575be4412",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1384",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "tests/unit/runtime/http/test_human_decision_monitoring_consent.py::test_hds_budget_owner_record_establishes_only_exact_monitoring_consent PASSED [ 92%]"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1384",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "tests/unit/runtime/http/test_human_decision_monitoring_consent.py::test_hds_budget_owner_record_establishes_only_exact_monitoring_consent PASSED [ 92%]"
+              ]
+            }
+          ]
+        },
+        {
+          "expression": "tests/unit/runtime/http/test_human_decision_monitoring_consent.py::test_hds_monitoring_consent_rejects_a_signed_wrong_role",
+          "source_path": "tests/unit/runtime/http/test_human_decision_monitoring_consent.py",
+          "source_sha256": "a428be8ac956140d5d6dd5653dc8e87b199f0be389d4a658b42801d575be4412",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1384",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "tests/unit/runtime/http/test_human_decision_monitoring_consent.py::test_hds_monitoring_consent_rejects_a_signed_wrong_role PASSED [ 96%]"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1384",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "tests/unit/runtime/http/test_human_decision_monitoring_consent.py::test_hds_monitoring_consent_rejects_a_signed_wrong_role PASSED [ 96%]"
+              ]
+            }
+          ]
+        },
+        {
+          "expression": "tests/unit/runtime/http/test_human_decision_monitoring_consent.py::test_hds_rejection_never_establishes_monitoring_consent",
+          "source_path": "tests/unit/runtime/http/test_human_decision_monitoring_consent.py",
+          "source_sha256": "a428be8ac956140d5d6dd5653dc8e87b199f0be389d4a658b42801d575be4412",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1384",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "tests/unit/runtime/http/test_human_decision_monitoring_consent.py::test_hds_rejection_never_establishes_monitoring_consent PASSED [100%]"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1384",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "tests/unit/runtime/http/test_human_decision_monitoring_consent.py::test_hds_rejection_never_establishes_monitoring_consent PASSED [100%]"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "26.12.c09",
+      "title": "Экран / local fixture",
+      "expected_and_negative_controls": "Браузер использует локальный fixture; Composer восстанавливает указатель и требует новое подтверждение, а запуск перехвачен и не создаёт реальный job/provider.",
+      "fixture_boundary": "Это локальный контролируемый узел или тестовая фикстура. Он не является независимым скрытым случаем или квитанцией живого поставщика.",
+      "nodes": [
+        {
+          "expression": "apps/runtime-dashboard/e2e/journeys/clerk-framing.spec.ts :: @smoke Clerk framing uses the local simulation fixture and binds launch scope",
+          "source_path": "apps/runtime-dashboard/e2e/journeys/clerk-framing.spec.ts",
+          "source_sha256": "ef77a33c328c755bbd66060fa0d443c48989eaf58c29a9f7da143f0f820c4842",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1387",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "✓  1 [chromium] › e2e/journeys/clerk-framing.spec.ts:84:1 › @smoke Clerk framing uses the local simulation fixture and binds launch scope (10.4s)"
+            ]
+          },
+          "followup_run": "1387",
+          "attempts": [
+            {
+              "run_id": "1386",
+              "status": "fail",
+              "observed_expansions": 1,
+              "lines": [
+                "✘  1 [chromium] › e2e/journeys/clerk-framing.spec.ts:84:1 › @smoke Clerk framing uses the local simulation fixture and binds launch scope (11.8s)"
+              ]
+            },
+            {
+              "run_id": "1387",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "✓  1 [chromium] › e2e/journeys/clerk-framing.spec.ts:84:1 › @smoke Clerk framing uses the local simulation fixture and binds launch scope (10.4s)"
+              ]
+            }
+          ]
+        },
+        {
+          "expression": "apps/runtime-dashboard/e2e/journeys/clerk-framing.spec.ts :: @smoke Composer restores the saved framing pointer and requires fresh confirmation",
+          "source_path": "apps/runtime-dashboard/e2e/journeys/clerk-framing.spec.ts",
+          "source_sha256": "ef77a33c328c755bbd66060fa0d443c48989eaf58c29a9f7da143f0f820c4842",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1387",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "✓  2 [chromium] › e2e/journeys/clerk-framing.spec.ts:391:1 › @smoke Composer restores the saved framing pointer and requires fresh confirmation (6.9s)"
+            ]
+          },
+          "followup_run": "1387",
+          "attempts": [
+            {
+              "run_id": "1386",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "✓  2 [chromium] › e2e/journeys/clerk-framing.spec.ts:390:1 › @smoke Composer restores the saved framing pointer and requires fresh confirmation (9.1s)"
+              ]
+            },
+            {
+              "run_id": "1387",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "✓  2 [chromium] › e2e/journeys/clerk-framing.spec.ts:391:1 › @smoke Composer restores the saved framing pointer and requires fresh confirmation (6.9s)"
+              ]
+            }
+          ]
+        },
+        {
+          "expression": "apps/runtime-dashboard/src/features/clerk/components/ClerkProblemFraming.test.tsx :: ClerkProblemFraming > does not expose a launch after decline, even if a stale selection is supplied",
+          "source_path": "apps/runtime-dashboard/src/features/clerk/components/ClerkProblemFraming.test.tsx",
+          "source_sha256": "4bc2896f55432861c443273703737bf96187877d011e7c258ae5d60715f0d329",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1385",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "✓ |unit| src/features/clerk/components/ClerkProblemFraming.test.tsx > ClerkProblemFraming > does not expose a launch after decline, even if a stale selection is supplied 13ms"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1385",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "✓ |unit| src/features/clerk/components/ClerkProblemFraming.test.tsx > ClerkProblemFraming > does not expose a launch after decline, even if a stale selection is supplied 13ms"
+              ]
+            }
+          ]
+        },
+        {
+          "expression": "apps/runtime-dashboard/src/features/clerk/hooks/useClerkProblemFraming.test.tsx :: useClerkProblemFraming > reloads the exact saved revision and scope before requiring fresh confirmation",
+          "source_path": "apps/runtime-dashboard/src/features/clerk/hooks/useClerkProblemFraming.test.tsx",
+          "source_sha256": "190944962dfa11742ebc7dda945adc66fb4f04ad551ef137e94d1fc503e2bd69",
+          "status": "pass",
+          "last_completed_attempt": {
+            "run_id": "1385",
+            "status": "pass",
+            "observed_expansions": 1,
+            "lines": [
+              "✓ |unit| src/features/clerk/hooks/useClerkProblemFraming.test.tsx > useClerkProblemFraming > reloads the exact saved revision and scope before requiring fresh confirmation 2ms"
+            ]
+          },
+          "followup_run": null,
+          "attempts": [
+            {
+              "run_id": "1385",
+              "status": "pass",
+              "observed_expansions": 1,
+              "lines": [
+                "✓ |unit| src/features/clerk/hooks/useClerkProblemFraming.test.tsx > useClerkProblemFraming > reloads the exact saved revision and scope before requiring fresh confirmation 2ms"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "python_selectors": 24,
+    "python_expanded_passed": 28,
+    "vitest_nodes": 2,
+    "vitest_cases_passed": 24,
+    "browser_nodes": 2,
+    "completed_initial_pass": 27,
+    "completed_initial_fail": 1,
+    "followup_run": "1387 completed with 2/2 PASS; retained 1386 failed output",
+    "final_current_pass": 28,
+    "final_current_fail": 0,
+    "historical_1386_failures": 1
+  },
+  "followup_applicability_rule": "1387 is tied to its own HEAD and e2e test-source SHA. Recheck that SHA at any later HEAD before applying the browser result. Later Gonka-only changes are covered while the browser test file stays unchanged.",
+  "provenance_note": "Results are tied to named controlled local fixtures and logs. They do not establish a hidden holdout, external rights, provider independence, cloud readiness, or authorization for Stand-2."
+}

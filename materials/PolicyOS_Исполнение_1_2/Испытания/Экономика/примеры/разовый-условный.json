@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "label": "Условный минимальный пример одной разовой выдачи",
+  "currency": "EUR",
+  "foreign_currency": "EUR",
+  "global": {
+    "target_gross_margin": 0.30,
+    "risk_reserve_pct": 0.10,
+    "labor_idle_share": 0.10,
+    "client_budget_cap": 1000,
+    "sensitivity": {
+      "model_multiplier": 1.5,
+      "compute_multiplier": 1.5,
+      "data_price_multiplier": 1.5,
+      "fx_multiplier": 1.1,
+      "human_rate_multiplier": 1.25,
+      "success_probability_drop": 0.10,
+      "activity_multiplier": 2.0,
+      "volume_multiplier": 2.0,
+      "private_infrastructure_multiplier": 1.25
+    }
+  },
+  "costs": {
+    "case_setup_hours": 0.25,
+    "case_setup_rate": 40,
+    "storage_per_case_month": 0.1,
+    "success_probability_per_attempt": 0.95,
+    "max_attempts": 2,
+    "per_attempt": {
+      "model": 0.5,
+      "compute": 0.5,
+      "data_local": 2.0,
+      "data_foreign_amount": 0,
+      "data_fx_rate": 1,
+      "analyst_hours": 0.5,
+      "analyst_rate": 45,
+      "data_prep_hours": 0.1,
+      "data_prep_rate": 35,
+      "reviewer_hours": 0.1,
+      "reviewer_rate": 50,
+      "other": 0.25
+    }
+  },
+  "deployments": {
+    "shared": {
+      "fixed_contract_month": 10,
+      "support_hours_month": 0.1,
+      "support_rate": 40
+    },
+    "private": {
+      "deployment_hours": 10,
+      "deployment_rate": 60,
+      "infrastructure_month": 100,
+      "ops_hours_month": 1,
+      "ops_rate": 60,
+      "support_hours_month": 1,
+      "support_rate": 45
+    }
+  },
+  "scenarios": [
+    {
+      "name": "Один условный разовый анализ",
+      "mode": "one_off",
+      "placement": "shared",
+      "cases": 1,
+      "months": 1,
+      "retention_months": 3
+    }
+  ]
+}

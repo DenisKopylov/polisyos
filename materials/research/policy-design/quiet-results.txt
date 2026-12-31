@@ -1,0 +1,33 @@
+quiet_sources.py
+switch fixed 20.439 21.248 20.869 20.710 wins_vs_fixed 0 range_pp 0.00 0.00
+switch age 20.740 22.020 21.616 21.253 wins_vs_fixed 14 range_pp -0.97 1.96
+switch learn 17.211 23.246 17.794 18.236 wins_vs_fixed 64 range_pp -3.86 -0.75
+switch shuffle 20.967 21.827 21.650 21.356 wins_vs_fixed 22 range_pp -2.62 4.33
+switch cosmetic 21.454 20.583 21.571 21.396 wins_vs_fixed 5 range_pp -0.87 1.82
+steady fixed 20.439 21.003 20.847 20.669 wins_vs_fixed 0 range_pp 0.00 0.00
+steady age 20.740 21.408 21.238 21.017 wins_vs_fixed 25 range_pp -2.02 3.18
+steady learn 17.211 17.022 16.904 17.060 wins_vs_fixed 64 range_pp -5.93 -1.97
+steady shuffle 20.967 21.602 21.443 21.220 wins_vs_fixed 21 range_pp -4.85 3.56
+steady cosmetic 21.454 21.845 21.900 21.661 wins_vs_fixed 5 range_pp -1.26 3.53
+flat fixed 13.358 13.523 13.408 13.420 wins_vs_fixed 0 range_pp 0.00 0.00
+flat age 13.772 14.112 14.037 13.927 wins_vs_fixed 13 range_pp -1.13 1.92
+flat learn 13.572 13.886 13.825 13.732 wins_vs_fixed 18 range_pp -1.04 2.11
+flat shuffle 13.483 13.978 13.934 13.749 wins_vs_fixed 20 range_pp -0.82 1.84
+flat cosmetic 13.782 14.346 14.503 14.149 wins_vs_fixed 9 range_pp -0.48 1.94
+
+quiet_holdout.py
+switch fixed 20.167 21.369 20.462 20.403 wins_vs_fixed 0 range_pp 0.00 0.00
+switch learn 17.128 23.410 17.243 17.980 wins_vs_fixed 64 range_pp -3.80 -1.17
+switch guarded 17.456 22.165 17.345 18.003 wins_vs_fixed 64 range_pp -3.67 -1.03
+switch shuffle 21.246 21.928 21.148 21.278 wins_vs_fixed 17 range_pp -1.60 5.14
+switch cosmetic 21.338 20.349 20.715 20.963 wins_vs_fixed 13 range_pp -1.32 1.80
+steady fixed 20.167 20.513 20.574 20.311 wins_vs_fixed 0 range_pp 0.00 0.00
+steady learn 17.128 16.884 16.947 17.007 wins_vs_fixed 64 range_pp -5.43 -1.17
+steady guarded 17.456 17.106 17.079 17.243 wins_vs_fixed 64 range_pp -4.96 -1.06
+steady shuffle 21.246 21.427 21.545 21.352 wins_vs_fixed 18 range_pp -3.09 4.83
+steady cosmetic 21.338 21.103 21.495 21.330 wins_vs_fixed 9 range_pp -1.31 3.73
+flat fixed 13.528 13.730 13.640 13.622 wins_vs_fixed 0 range_pp 0.00 0.00
+flat learn 13.895 13.638 13.832 13.860 wins_vs_fixed 22 range_pp -1.38 1.62
+flat guarded 13.553 13.775 13.724 13.675 wins_vs_fixed 24 range_pp -0.66 1.04
+flat shuffle 13.746 13.648 13.995 13.854 wins_vs_fixed 21 range_pp -1.18 1.62
+flat cosmetic 14.163 14.091 14.382 14.261 wins_vs_fixed 13 range_pp -1.28 2.29

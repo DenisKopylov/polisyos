@@ -1,0 +1,220 @@
+﻿Снимок,Коммит,Путь,Владелец,Как читать различие
+l14-b047-retained-reader-r01,de901b58da173213fff1a74e64f02146c1161d80,policy-engine/tests/integration/runtime/http/test_nl_retained_evidence.py,09.06,проверить смысл изменения относительно оснований аудита
+l14-cg2-v4-current-owner,7182c0f7f4967c6a1c966978c77100f2f2d6a55e,policy-engine/tests/repo_quality/tools/test_grounding_contract_verdicts.py,01.14,потенциальный конфликт
+l14-cg2-v4-current-owner,7182c0f7f4967c6a1c966978c77100f2f2d6a55e,policy-engine/tools/quality/validation/check_grounding_bind_contract.py,01.14,потенциальный конфликт
+l14-corr-verified-world-source,4134674131bd2e1fd278236bde7849f66c92992a,policy-engine/tests/repo_quality/tools/test_grounding_contract_verdicts.py,01.14,потенциальный конфликт
+l14-corr-verified-world-source,4134674131bd2e1fd278236bde7849f66c92992a,policy-engine/tools/quality/validation/check_grounding_bind_contract.py,01.14,потенциальный конфликт
+l14-corr-verified-world-source,4134674131bd2e1fd278236bde7849f66c92992a,policy-engine/tools/quality/validation/check_grounding_refusal_sensitivity.py,01.14,потенциальный конфликт
+l14-d0-january-period-r01,a422643e88ee805e79412d34128af737dbb4f343,policy-engine/src/polisyos/data_forge/domains/ukraine/builders/bindings_validation.py,13.05,проверить смысл изменения относительно оснований аудита
+l14-d0-january-period-r01,a422643e88ee805e79412d34128af737dbb4f343,policy-engine/src/polisyos/data_forge/domains/ukraine/builders/contracts.py,13.05,проверить смысл изменения относительно оснований аудита
+l14-d0-january-period-r01,a422643e88ee805e79412d34128af737dbb4f343,policy-engine/src/polisyos/data_forge/domains/ukraine/builders/io.py,13.05,проверить смысл изменения относительно оснований аудита
+l14-d0-january-period-r01,a422643e88ee805e79412d34128af737dbb4f343,policy-engine/src/polisyos/data_forge/domains/ukraine/builders/period_identity.py,13.05,проверить смысл изменения относительно оснований аудита
+l14-d0-january-period-r01,a422643e88ee805e79412d34128af737dbb4f343,policy-engine/tests/unit/data_forge/domains/ukraine/test_d0_period_identity_profile.py,13.05,проверить смысл изменения относительно оснований аудита
+l14-epoch-owner-readback,c84026fe527fa12b92123ddb23f1f1bc3b6f1c30,policy-engine/src/polisyos/fabric/data_plane/cursor_store.py,01.14,потенциальный конфликт
+l14-epoch-owner-readback,c84026fe527fa12b92123ddb23f1f1bc3b6f1c30,policy-engine/src/polisyos/fabric/docs/README.md,01.14,потенциальный конфликт
+l14-epoch-owner-readback,c84026fe527fa12b92123ddb23f1f1bc3b6f1c30,policy-engine/src/polisyos/runtime/http/services/temporal.py,01.14,потенциальный конфликт
+l14-epoch-owner-readback,c84026fe527fa12b92123ddb23f1f1bc3b6f1c30,policy-engine/src/polisyos/runtime/quality/README.md,01.14,потенциальный конфликт
+l14-epoch-owner-readback,c84026fe527fa12b92123ddb23f1f1bc3b6f1c30,policy-engine/src/polisyos/runtime/quality/epoch_deployment.py,01.14,потенциальный конфликт
+l14-epoch-owner-readback,c84026fe527fa12b92123ddb23f1f1bc3b6f1c30,policy-engine/src/polisyos/runtime/quality/epoch_source_boundary.py,01.14,потенциальный конфликт
+l14-epoch-owner-readback,c84026fe527fa12b92123ddb23f1f1bc3b6f1c30,policy-engine/src/polisyos/runtime/quality/epoch_staleness_projection.py,01.14,потенциальный конфликт
+l14-epoch-owner-readback,c84026fe527fa12b92123ddb23f1f1bc3b6f1c30,policy-engine/src/polisyos/runtime/quality/epoch_transition_verification.py,01.14,потенциальный конфликт
+l14-epoch-owner-readback,c84026fe527fa12b92123ddb23f1f1bc3b6f1c30,policy-engine/src/polisyos/runtime/quality/semantic_epoch.py,01.14,потенциальный конфликт
+l14-epoch-owner-readback,c84026fe527fa12b92123ddb23f1f1bc3b6f1c30,policy-engine/src/polisyos/scientist/validation/decision_validity.py,01.14,потенциальный конфликт
+l14-epoch-owner-readback,c84026fe527fa12b92123ddb23f1f1bc3b6f1c30,policy-engine/tests/unit/fabric/data_plane/test_fenced_partition_frontier.py,01.14,потенциальный конфликт
+l14-epoch-owner-readback,c84026fe527fa12b92123ddb23f1f1bc3b6f1c30,policy-engine/tests/unit/runtime/http/test_temporal_routes.py,01.14,потенциальный конфликт
+l14-epoch-owner-readback,c84026fe527fa12b92123ddb23f1f1bc3b6f1c30,policy-engine/tests/unit/runtime/quality/test_epoch_transition_inputs.py,01.14,потенциальный конфликт
+l14-epoch-owner-readback,c84026fe527fa12b92123ddb23f1f1bc3b6f1c30,policy-engine/tests/unit/runtime/quality/test_epoch_transition_origin.py,01.14,потенциальный конфликт
+l14-epoch-owner-readback,c84026fe527fa12b92123ddb23f1f1bc3b6f1c30,policy-engine/tests/unit/runtime/quality/test_epoch_validity_cascade.py,01.14,потенциальный конфликт
+l14-gx-finding-identity-r01,d1ec864a1904155cc2eb018509faef778291eda7,policy-engine/tests/repo_quality/tools/test_layer3_gy_second_domain_pack.py,03.01,потенциальный конфликт
+l14-gx-finding-identity-r01,d1ec864a1904155cc2eb018509faef778291eda7,policy-engine/tools/quality/validation/check_layer3_gy_composition_artifacts.py,03.01,проверить смысл изменения относительно оснований аудита
+l14-gx-finding-identity-r01,d1ec864a1904155cc2eb018509faef778291eda7,policy-engine/tools/quality/validation/check_layer3_gy_openalex_artifacts.py,03.01,потенциальный конфликт
+l14-gx-n9-calibration-r01,2651185da85ae06e537042979674c04e8d768747,policy-engine/tests/repo_quality/tools/test_layer3_gy_promotion_contract.py,03.01,проверить смысл изменения относительно оснований аудита
+l14-gx-n9-calibration-r01,2651185da85ae06e537042979674c04e8d768747,policy-engine/tests/unit/tools/test_authority_bootstrap.py,03.01,проверить смысл изменения относительно оснований аудита
+l14-gx-n9-calibration-r01,2651185da85ae06e537042979674c04e8d768747,policy-engine/tools/authority_bootstrap.py,03.01,потенциальный конфликт
+l14-gx-n9-calibration-r01,2651185da85ae06e537042979674c04e8d768747,policy-engine/tools/quality/validation/check_layer3_gy_promotion_contract.py,03.01,потенциальный конфликт
+l14-gx-n9-source-replay-host-r01,4de7ce3e4c166264677692ef1424678a74ffc27e,policy-engine/tests/repo_quality/tools/test_layer3_gy_promotion_contract.py,03.01,проверить смысл изменения относительно оснований аудита
+l14-gx-n9-source-replay-host-r01,4de7ce3e4c166264677692ef1424678a74ffc27e,policy-engine/tests/unit/tools/test_authority_bootstrap.py,03.01,проверить смысл изменения относительно оснований аудита
+l14-gx-n9-source-replay-host-r01,4de7ce3e4c166264677692ef1424678a74ffc27e,policy-engine/tools/authority_bootstrap.py,03.01,потенциальный конфликт
+l14-gx-n9-source-replay-host-r01,4de7ce3e4c166264677692ef1424678a74ffc27e,policy-engine/tools/quality/validation/check_layer3_gy_promotion_contract.py,03.01,потенциальный конфликт
+l14-gx-namespace-repro-r07,858e5ba0e7f5650e0189f5fc9f4005d3054e0e3b,policy-engine/architecture/policy_design_case/layer3_gy_graded_outcome_routing_report_v2.json,03.01,проверить смысл изменения относительно оснований аудита
+l14-gx-namespace-repro-r07,858e5ba0e7f5650e0189f5fc9f4005d3054e0e3b,policy-engine/architecture/policy_design_case/layer3_gy_outcome_replay_proof_v2.json,03.01,проверить смысл изменения относительно оснований аудита
+l14-gx-namespace-repro-r07,858e5ba0e7f5650e0189f5fc9f4005d3054e0e3b,policy-engine/architecture/policy_design_case/layer3_gy_outcome_run_v3.json,03.01,проверить смысл изменения относительно оснований аудита
+l14-gx-namespace-repro-r07,858e5ba0e7f5650e0189f5fc9f4005d3054e0e3b,policy-engine/architecture/policy_design_case/layer3_gy_production_loop_run_proofs.json,03.01,проверить смысл изменения относительно оснований аудита
+l14-gx-retained-family-259,e1b25051b1f4274ef19cb4be7b9111bd7bb9b3d7,policy-engine/architecture/policy_design_case/layer3_gy_graded_outcome_routing_report_v2.json,03.01,проверить смысл изменения относительно оснований аудита
+l14-gx-retained-family-259,e1b25051b1f4274ef19cb4be7b9111bd7bb9b3d7,policy-engine/architecture/policy_design_case/layer3_gy_outcome_replay_proof_v2.json,03.01,проверить смысл изменения относительно оснований аудита
+l14-gx-retained-family-259,e1b25051b1f4274ef19cb4be7b9111bd7bb9b3d7,policy-engine/architecture/policy_design_case/layer3_gy_outcome_run_v3.json,03.01,проверить смысл изменения относительно оснований аудита
+l14-gx-retained-family-259,e1b25051b1f4274ef19cb4be7b9111bd7bb9b3d7,policy-engine/architecture/policy_design_case/layer3_gy_production_loop_run_proofs.json,03.01,проверить смысл изменения относительно оснований аудита
+l14-gx-source-r01,9d827665e039dd554dc2322fbbac773af0b254f4,policy-engine/src/polisyos/runtime/http/openapi_contract.py,03.01,потенциальный конфликт
+l14-gx-source-r01,9d827665e039dd554dc2322fbbac773af0b254f4,policy-engine/src/polisyos/runtime/http/routes/artifacts.py,03.01,потенциальный конфликт
+l14-gx-source-r01,9d827665e039dd554dc2322fbbac773af0b254f4,policy-engine/src/polisyos/runtime/quality/grounding_bind.py,03.01,потенциальный конфликт
+l14-gx-source-r01,9d827665e039dd554dc2322fbbac773af0b254f4,policy-engine/src/polisyos/runtime/quality/grounding_bind_contract_fixture.json,03.01,потенциальный конфликт
+l14-gx-source-r01,9d827665e039dd554dc2322fbbac773af0b254f4,policy-engine/tests/repo_quality/tools/test_grounding_contract_verdicts.py,03.01,потенциальный конфликт
+l14-gx-source-r01,9d827665e039dd554dc2322fbbac773af0b254f4,policy-engine/tests/unit/runtime/http/test_runtime_api_contract_hardening.py,03.01,проверить смысл изменения относительно оснований аудита
+l14-gx-source-r01,9d827665e039dd554dc2322fbbac773af0b254f4,policy-engine/tools/quality/validation/check_grounding_credal_reference_contract.py,03.01,потенциальный конфликт
+l14-gx-source-r01,9d827665e039dd554dc2322fbbac773af0b254f4,policy-engine/tools/quality/validation/check_layer3_gy_composition_artifacts.py,03.01,потенциальный конфликт
+l14-gx-source-r01,9d827665e039dd554dc2322fbbac773af0b254f4,policy-engine/tools/quality/validation/check_layer3_gy_data_requirement_compiler_audit.py,03.01,потенциальный конфликт
+l14-gx-source-r01,9d827665e039dd554dc2322fbbac773af0b254f4,policy-engine/tools/quality/validation/check_layer3_gy_generation_cycle_disposition_ledger.py,03.01,потенциальный конфликт
+l14-gx-source-r01,9d827665e039dd554dc2322fbbac773af0b254f4,policy-engine/tools/quality/validation/check_layer3_gy_joint_simulation_horizon_contract.py,03.01,потенциальный конфликт
+l14-gx-source-r01,9d827665e039dd554dc2322fbbac773af0b254f4,policy-engine/tools/quality/validation/check_layer3_gy_openalex_artifacts.py,03.01,потенциальный конфликт
+l14-gx-source-r01,9d827665e039dd554dc2322fbbac773af0b254f4,policy-engine/tools/quality/validation/check_layer3_gy_p2_semantic_evidence_quality_audit.py,03.01,потенциальный конфликт
+l14-gx-source-r01,9d827665e039dd554dc2322fbbac773af0b254f4,policy-engine/tools/quality/validation/check_layer3_gy_phase2_artifacts.py,03.01,потенциальный конфликт
+l14-gx-source-r01,9d827665e039dd554dc2322fbbac773af0b254f4,policy-engine/tools/quality/validation/check_layer3_gy_second_domain_pack.py,03.01,потенциальный конфликт
+l14-gx-source-r01,9d827665e039dd554dc2322fbbac773af0b254f4,policy-engine/tools/quality/validation/check_layer3_gy_value_gate_contract.py,03.01,потенциальный конфликт
+l14-gx-source-r01,9d827665e039dd554dc2322fbbac773af0b254f4,policy-engine/tools/quality/validation/layer3_proof_fixture_inputs.json,03.01,проверить смысл изменения относительно оснований аудита
+l14-model-outage-audit,762618e3e5cd6dbad1c7b6d7957abf241ea706be,policy-engine/src/polisyos/runtime/http/routes/context_candidates.py,Модели.09,проверить смысл изменения относительно оснований аудита
+l14-model-outage-audit,762618e3e5cd6dbad1c7b6d7957abf241ea706be,policy-engine/src/polisyos/runtime/http/services/control/model_context.py,Модели.09,потенциальный конфликт
+l14-model-outage-audit,762618e3e5cd6dbad1c7b6d7957abf241ea706be,policy-engine/src/polisyos/scientist/orchestration/llm/factory.py,Модели.09,проверить смысл изменения относительно оснований аудита
+l14-model-outage-audit,762618e3e5cd6dbad1c7b6d7957abf241ea706be,policy-engine/tests/unit/runtime/http/test_evidence_context_routes.py,Модели.09,проверить смысл изменения относительно оснований аудита
+l14-phase2-return-guard-r01,665e7c658448654a6652677e21a77f456a697172,policy-engine/src/polisyos/scientist/orchestration/engine/async_executor.py,10.06,проверить смысл изменения относительно оснований аудита
+l14-phase2-return-guard-r01,665e7c658448654a6652677e21a77f456a697172,policy-engine/src/polisyos/scientist/orchestration/engine/executor.py,10.06,проверить смысл изменения относительно оснований аудита
+l14-phase2-return-guard-r01,665e7c658448654a6652677e21a77f456a697172,policy-engine/tests/repo_quality/tools/test_grounding_contract_verdicts.py,10.06,потенциальный конфликт
+l14-phase2-return-guard-r01,665e7c658448654a6652677e21a77f456a697172,policy-engine/tests/repo_quality/tools/test_layer3_gy_phase2_collection.py,10.06,проверить смысл изменения относительно оснований аудита
+l14-phase2-return-guard-r01,665e7c658448654a6652677e21a77f456a697172,policy-engine/tests/repo_quality/tools/test_layer3_gy_second_domain_pack.py,10.06,потенциальный конфликт
+l14-phase2-return-guard-r01,665e7c658448654a6652677e21a77f456a697172,policy-engine/tools/quality/validation/check_grounding_bind_contract.py,10.06,потенциальный конфликт
+l14-phase2-return-guard-r01,665e7c658448654a6652677e21a77f456a697172,policy-engine/tools/quality/validation/check_layer3_gy_data_requirement_compiler_audit.py,10.06,потенциальный конфликт
+l14-phase2-return-guard-r01,665e7c658448654a6652677e21a77f456a697172,policy-engine/tools/quality/validation/check_layer3_gy_openalex_artifacts.py,10.06,потенциальный конфликт
+l14-phase2-return-guard-r01,665e7c658448654a6652677e21a77f456a697172,policy-engine/tools/quality/validation/check_layer3_gy_p2_semantic_evidence_quality_audit.py,10.06,потенциальный конфликт
+l14-phase2-return-guard-r01,665e7c658448654a6652677e21a77f456a697172,policy-engine/tools/quality/validation/check_layer3_gy_phase2_artifacts.py,10.06,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/api/hooks/artifactDebugLexQueries.test.tsx,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/api/hooks/suspenseQueryHooks.test.tsx,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/api/hooks/useAuthMe.test.tsx,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/api/hooks/useAuthMe.ts,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/api/hooks/useGovernanceDebug.credential-replay.test.tsx,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/api/hooks/useGovernanceDebug.owner-scope.test.tsx,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/api/hooks/useGovernanceDebug.ts,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/app/auth/authSession.test.ts,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/app/auth/authSession.ts,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/app/routes/loaders.test.ts,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/app/routes/prefetch.auth-replay.test.tsx,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/app/routes/prefetch.test.ts,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/app/routes/prefetch.ts,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/features/runs/components/GovernanceReport.test.tsx,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/features/runs/components/GovernanceReport.tsx,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/features/runs/components/RunExplainabilityPanel.test.tsx,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/features/runs/components/RunExplainabilityPanel.tsx,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/features/runs/domain/compare.test.ts,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/features/runs/domain/compare.ts,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/features/runs/routes/RunDetailLayout.tsx,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/features/runs/routes/runDetailSurfaces.test.tsx,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/features/runs/routes/tabs/GovernanceTab.tsx,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/features/runs/routes/tabs/OverviewTab.tsx,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/features/runs/routes/useRunDetailSummary.test.tsx,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/features/runs/routes/useRunDetailSummary.ts,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/shared/i18n/locales/en.json,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/shared/i18n/locales/ru.json,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/shared/i18n/locales/uk.json,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/apps/runtime-dashboard/src/shared/ui/compounds/ExplainabilityCard.tsx,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/docs/reference/api/auth-tenant-model.md,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/src/polisyos/runtime/http/cell_router_middleware.py,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/src/polisyos/runtime/http/jwt_auth_middleware.py,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/src/polisyos/runtime/http/services/debug.py,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/tests/unit/core/security/test_router.py,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/tests/unit/runtime/http/services/test_debug.py,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/tests/unit/runtime/http/test_auth_reader_binding.py,09.10,проверить смысл изменения относительно оснований аудита
+l14-post-r04-diagnostic-resource-r01,0cb615a30fcfa8de930611ce9f512761d6168341,policy-engine/tests/unit/runtime/http/test_debug_api.py,09.10,проверить смысл изменения относительно оснований аудита
+l14-v1-task0-coverage-readback,24ea9b5d815b4817f6ded70d8131ee00cb68a960,policy-engine/tests/repo_quality/tools/test_layer3_gy_capability_coverage_matrix.py,01.14,потенциальный конфликт
+l14-v1-task0-coverage-readback,24ea9b5d815b4817f6ded70d8131ee00cb68a960,policy-engine/tools/quality/validation/check_layer3_gy_capability_coverage_matrix.py,01.14,потенциальный конфликт
+v33-L14-20261204,4414bfe958f001ea6e0819780240a6bbb03d3a48,policy-engine/tests/repo_quality/tools/test_layer3_gy_phase2_collection.py,01.14,проверить смысл изменения относительно оснований аудита
+v33-L14-20261204,4414bfe958f001ea6e0819780240a6bbb03d3a48,policy-engine/tools/quality/validation/check_layer3_gy_data_requirement_compiler_audit.py,01.14,потенциальный конфликт
+v33-L14-20261204,4414bfe958f001ea6e0819780240a6bbb03d3a48,policy-engine/tools/quality/validation/check_layer3_gy_p2_semantic_evidence_quality_audit.py,01.14,потенциальный конфликт
+v33-L14-20261204,4414bfe958f001ea6e0819780240a6bbb03d3a48,policy-engine/tools/quality/validation/check_layer3_gy_phase2_artifacts.py,01.14,проверить смысл изменения относительно оснований аудита
+l14-gx-source-r01,9d827665e039dd554dc2322fbbac773af0b254f4,policy-engine/schemas/runtime_api_v1.openapi.json,03.01,локальный вариант сохранён в Git
+l14-gx-source-r01,9d827665e039dd554dc2322fbbac773af0b254f4,policy-engine/src/polisyos/runtime/quality/grounding_benchmark.py,03.01,локальный вариант сохранён в Git
+l14-gx-source-r01,9d827665e039dd554dc2322fbbac773af0b254f4,policy-engine/tools/quality/validation/check_grounding_bind_contract.py,03.01,локальный вариант сохранён в Git
+l14-gx-source-r01,9d827665e039dd554dc2322fbbac773af0b254f4,policy-engine/tools/quality/validation/check_layer3_gy_epoch_chronology_contract.py,03.01,локальный вариант сохранён в Git
+root,ddaf5122b47298a4f6a12257800aace8a6e80eb4,docs/research/e02-cloud-test-plan/implementation-handoffs/LOCAL/raw/b31-owner-run-basis-v2-20261011/overlay/policy-engine/tests/unit/foundry/methods/test_causal_value_method_output_contract.py,01.14,локальный вариант сохранён в Git
+root,ddaf5122b47298a4f6a12257800aace8a6e80eb4,policy-engine/docs/research/e02-cloud-test-plan/implementation-handoffs/A/continuation-20261007-wave3/evidence/partial-recursive-checkpoint/partial-frontier-native-2895/e02_origin.py,01.14,локальный вариант сохранён в Git
+root,ddaf5122b47298a4f6a12257800aace8a6e80eb4,policy-engine/docs/research/e02-cloud-test-plan/implementation-handoffs/A/continuation-20261007-wave3/evidence/partial-recursive-checkpoint/partial-fresh-get-dto-schema/e02_origin.py,01.14,локальный вариант сохранён в Git
+root,ddaf5122b47298a4f6a12257800aace8a6e80eb4,policy-engine/docs/research/e02-cloud-test-plan/implementation-handoffs/A/continuation-20261007-wave3/evidence/partial-recursive-checkpoint/partial-frontier-native-9702/e02_origin.py,01.14,локальный вариант сохранён в Git
+root,ddaf5122b47298a4f6a12257800aace8a6e80eb4,policy-engine/docs/research/e02-cloud-test-plan/implementation-handoffs/A/continuation-20261007-wave3/evidence/partial-recursive-checkpoint/partial-frontier-frozen-active-identity/e02_origin.py,01.14,локальный вариант сохранён в Git
+root,ddaf5122b47298a4f6a12257800aace8a6e80eb4,policy-engine/docs/research/e02-cloud-test-plan/implementation-handoffs/A/continuation-20261007-wave3/evidence/partial-recursive-checkpoint/partial-frontier-native-canonical-ids/e02_origin.py,01.14,локальный вариант сохранён в Git
+root,ddaf5122b47298a4f6a12257800aace8a6e80eb4,policy-engine/docs/research/e02-cloud-test-plan/implementation-handoffs/A/continuation-20261007-wave3/evidence/partial-recursive-checkpoint/partial-fresh-get-final-tenant-code/e02_origin.py,01.14,локальный вариант сохранён в Git
+root,ddaf5122b47298a4f6a12257800aace8a6e80eb4,policy-engine/docs/research/e02-cloud-test-plan/implementation-handoffs/A/continuation-20261007-wave3/evidence/partial-recursive-checkpoint/partial-v2-r1-6592/n8_partial_v2_removal.py,01.14,локальный вариант сохранён в Git
+root,ddaf5122b47298a4f6a12257800aace8a6e80eb4,policy-engine/docs/research/e02-cloud-test-plan/implementation-handoffs/A/continuation-20261007-wave3/evidence/partial-recursive-checkpoint/partial-v2-r1-6592/e02_origin.py,01.14,локальный вариант сохранён в Git
+root,ddaf5122b47298a4f6a12257800aace8a6e80eb4,policy-engine/docs/research/e02-cloud-test-plan/implementation-handoffs/LOCAL/raw/ad04-hte-outcome-wire-existing-20261021-r4/postimages/policy-engine/tests/unit/foundry/methods/catalog/causal/test_hte_v2_resource_capture.py,01.14,локальный вариант сохранён в Git
+root,ddaf5122b47298a4f6a12257800aace8a6e80eb4,policy-engine/docs/research/e02-cloud-test-plan/implementation-handoffs/LOCAL/raw/root-full-id-current-join-20261023-r1/reconcile_current_join.py,01.14,локальный вариант сохранён в Git
+root,ddaf5122b47298a4f6a12257800aace8a6e80eb4,policy-engine/docs/research/e02-cloud-test-plan/implementation-handoffs/LOCAL/raw/root-n13b-d2-identity-r4-20261019/roundtrip_probe.py,01.14,локальный вариант сохранён в Git
+root,ddaf5122b47298a4f6a12257800aace8a6e80eb4,policy-engine/docs/research/e02-cloud-test-plan/implementation-handoffs/LOCAL/raw/root-post-integration-focused-wave-prepare-20261018/derive_scope.py,01.14,локальный вариант сохранён в Git
+root,ddaf5122b47298a4f6a12257800aace8a6e80eb4,policy-engine/docs/research/e02-cloud-test-plan/implementation-handoffs/LOCAL/raw/phase-barrier-owner-scope-unified-r1-20261017/build_raw_candidate.py,01.14,локальный вариант сохранён в Git
+root,ddaf5122b47298a4f6a12257800aace8a6e80eb4,policy-engine/docs/research/e02-cloud-test-plan/implementation-handoffs/LOCAL/raw/phase-barrier-owner-scope-unified-r1-20261017/postimages/tests/unit/runtime/quality/test_phase_barriers.py,01.14,локальный вариант сохранён в Git
+root,ddaf5122b47298a4f6a12257800aace8a6e80eb4,policy-engine/docs/research/e02-cloud-test-plan/implementation-handoffs/LOCAL/raw/b154-canonical-module-qualification-20261019/run.py,01.14,локальный вариант сохранён в Git
+root,ddaf5122b47298a4f6a12257800aace8a6e80eb4,policy-engine/docs/research/e02-cloud-test-plan/implementation-handoffs/LOCAL/raw/b154-canonical-module-qualification-20261019/audit_registered_abi.py,01.14,локальный вариант сохранён в Git
+root,ddaf5122b47298a4f6a12257800aace8a6e80eb4,policy-engine/docs/research/e02-cloud-test-plan/implementation-handoffs/LOCAL/raw/b154-canonical-module-qualification-20261019/scope_capture.py,01.14,локальный вариант сохранён в Git
+root,ddaf5122b47298a4f6a12257800aace8a6e80eb4,policy-engine/docs/research/e02-cloud-test-plan/implementation-handoffs/LOCAL/reviews/selected-ref-delta.md,01.14,локальный вариант сохранён в Git
+l14-phase2-return-guard-r01,52902e2d535eef24bb65154aad065e3c1eaeb882,policy-engine/src/polisyos/scientist/orchestration/engine/async_executor.py,10.06,"отдельная версия индекса, различие"
+l14-phase2-return-guard-r01,52902e2d535eef24bb65154aad065e3c1eaeb882,policy-engine/src/polisyos/scientist/orchestration/engine/executor.py,10.06,"отдельная версия индекса, различие"
+l14-qm01-local-context-bridge-r01,548b70f02271d598ea2597a9769b8e68f0bc3fbe,policy-engine/src/polisyos/fabric/docs/README.md,13.03,"отдельная версия индекса, совпадает"
+l14-qm01-local-context-bridge-r01,548b70f02271d598ea2597a9769b8e68f0bc3fbe,policy-engine/src/polisyos/fabric/docs/library.py,13.03,"отдельная версия индекса, совпадает"
+l14-qm01-local-context-bridge-r01,548b70f02271d598ea2597a9769b8e68f0bc3fbe,policy-engine/tests/integration/runtime/http/test_local_context_document_selection.py,13.03,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/apps/runtime-dashboard/README.md,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/apps/runtime-dashboard/public/atlas/trust-claim-posture.v1.json,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/apps/runtime-dashboard/src/api/hooks/runQueries.test.tsx,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/apps/runtime-dashboard/src/api/types.ts,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/apps/runtime-dashboard/src/api/validators.ts,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/apps/runtime-dashboard/src/features/runs/components/AgentPipelinePanel.test.tsx,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/apps/runtime-dashboard/src/features/runs/components/AgentPipelinePanel.tsx,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/apps/runtime-dashboard/src/features/runs/components/RunChoreographyPanel.test.tsx,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/apps/runtime-dashboard/src/features/runs/components/RunChoreographyPanel.tsx,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/apps/runtime-dashboard/src/features/runs/components/WorkflowDagPanel.tsx,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/apps/runtime-dashboard/src/features/runs/components/debug/NodeDebugPanel.test.tsx,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/apps/runtime-dashboard/src/features/runs/components/debug/NodeDebugPanel.tsx,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/apps/runtime-dashboard/src/features/runs/components/pipelinePanels.test.tsx,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/apps/runtime-dashboard/src/features/runs/domain/runChoreography.test.ts,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/apps/runtime-dashboard/src/features/runs/domain/runChoreography.ts,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/apps/runtime-dashboard/src/shared/i18n/locales/en.json,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/apps/runtime-dashboard/src/shared/i18n/locales/uk.json,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/apps/runtime-dashboard/src/shared/i18n/parity.test.ts,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/apps/runtime-dashboard/src/shared/lib/domain/agents.test.ts,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/apps/runtime-dashboard/src/shared/lib/domain/agents.ts,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/apps/runtime-dashboard/src/shared/lib/domain/workflow.test.ts,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/apps/runtime-dashboard/src/shared/lib/domain/workflow.ts,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/apps/runtime-dashboard/src/shared/lib/parsing.ts,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/architecture/exceptions/structure_remediation.toml,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/architecture/policies/directory_contracts.toml,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/docs/explanation/security-model.md,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/docs/reference/api/runs.md,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/docs/reference/fabric/best-in-class-inventory.md,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/docs/runbooks/retained-artifact-recovery.md,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/packages/runtime-api-client/types.ts,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/release-fragments/unreleased/2026-12-02-observed-workflow-timing.toml,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/schemas/ds16_authority_value_inventory.json,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/schemas/runtime_api_v1.openapi.json,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/src/polisyos/core/artifacts/ownership.py,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/src/polisyos/core/artifacts/store.py,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/src/polisyos/core/components/compliance.py,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/src/polisyos/core/contracts/control.py,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/src/polisyos/core/contracts/runtime.py,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/src/polisyos/foundry/agent_sim/artifact.py,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/src/polisyos/runtime/http/app.py,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/src/polisyos/runtime/http/openapi_contract.py,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/src/polisyos/runtime/http/services/_control_job_lease_sql.py,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/src/polisyos/runtime/http/services/_control_lease_pulse.py,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/src/polisyos/runtime/http/services/control/nl_pipeline.py,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/src/polisyos/runtime/http/services/control/run_lifecycle.py,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/src/polisyos/runtime/http/services/control_plane_store.py,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/src/polisyos/runtime/http/services/debug.py,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/src/polisyos/runtime/http/services/timeline.py,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/src/polisyos/runtime/quality/confidence_ledger.py,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/src/polisyos/runtime/quality/run_cost_proportionality.py,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/src/polisyos/runtime/quality/scorecard.py,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/tests/integration/scientist/governance/test_claim_lifecycle_orchestration.py,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/tests/repo_quality/architecture/test_repository_structure_phase7_closeout.py,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/tests/unit/core/artifacts/test_manifest_inventory_snapshot.py,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/tests/unit/foundry/agent_sim/test_agent_artifact.py,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/tests/unit/runtime/http/services/control/test_nl_pipeline_performance_summary.py,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/tests/unit/runtime/http/services/test_control_lease_pulse.py,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/tests/unit/runtime/http/services/test_native_derivation_budget_dispatch.py,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/tests/unit/runtime/http/test_artifact_surface_safety.py,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/tests/unit/runtime/http/test_control_api.py,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/tests/unit/runtime/http/test_insights_api.py,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/tests/unit/runtime/http/test_nl_pipeline_materialization.py,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/tests/unit/runtime/quality/test_confidence_ledger_decorated_source_binding.py,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/tests/unit/runtime/quality/test_confidence_ledger_execution_optional_import.py,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/tests/unit/runtime/quality/test_run_cost_proportionality.py,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/tests/unit/runtime/quality/test_scorecard.py,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/tests/unit/tools/test_authority_bootstrap.py,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/tools/authority_bootstrap.py,01.14,"отдельная версия индекса, различие"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/tools/quality/validation/fabric_best_in_class_manifest.json,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-final-architecture-20261201,0b2a89d94d9cea34254968aab9ff9099a82d6fa5,policy-engine/tools/quality/validation/repository_structure_phase0.py,01.14,"отдельная версия индекса, совпадает"
+policyos-e02-hosted-runtime-r85-20261201,050d250717c9a16ad76dfc961fa58b8506d94b7f,policy-engine/src/polisyos/scientist/methods/search/lessons.py,21.10,"отдельная версия индекса, различие"
+policyos-e02-hosted-runtime-r85-20261201,050d250717c9a16ad76dfc961fa58b8506d94b7f,policy-engine/tests/unit/scientist/search/test_lessons.py,21.10,"отдельная версия индекса, различие"

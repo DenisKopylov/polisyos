@@ -1,0 +1,28 @@
+documents 38756
+counter 0 0 0 37894
+counter 0 1 0 768
+counter 1 1 0 94
+exclusion 0 0 0 37177
+exclusion 0 1 0 1367
+exclusion 1 1 0 212
+qualified 0 0 0 33534
+qualified 0 1 0 5161
+qualified 1 1 0 61
+rights 0 0 0 35692
+rights 0 0 1 591
+rights 0 1 0 2200
+rights 0 1 1 85
+rights 1 1 0 136
+rights 1 1 1 52
+first by frozen ID order in each cell
+exclusion delivery beyond title preview 247 34027768 099202503232310151 Afghanistan - COVID-19 Relief Effort for Afghan Communities and Households (REACH) Project
+exclusion delivery no cue 8018 24757132 856351467998529775 Panama - Health Equity and Performance Improvement Project
+exclusion delivery title preview 5 1675541 495991468032076595 Ghana - Vocational Skills and Informal Sector Support Project
+exclusion evidence beyond title preview 807 6236945 842751468035670566 For public service or money : understanding geographical imbalances in the health workforce
+exclusion evidence no cue 10376 20258469 236591468341338819 Exploiting externalities to estimate the long-term effects of early childhood deworming
+exclusion evidence title preview 193 40113678 099009406292677062 Does Informal Competition Reduce Firm-Provided Worker Training among Formal Manufacturing SMEs in Sub-Saharan Africa ?
+qualified delivery beyond title preview 3143 1047451 331341468057266225 Paraguay - Private Sector Development Project
+qualified delivery no cue 5127 24757132 856351467998529775 Panama - Health Equity and Performance Improvement Project
+qualified evidence beyond title preview 1149 20258469 236591468341338819 Exploiting externalities to estimate the long-term effects of early childhood deworming
+qualified evidence no cue 10171 6236945 842751468035670566 For public service or money : understanding geographical imbalances in the health workforce
+qualified evidence title preview 56 7208840 360951468253185127 Partially awakened giants : uneven growth in China and India

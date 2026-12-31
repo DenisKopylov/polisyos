@@ -1,0 +1,35 @@
+# Unresolved claim dwell needs a start and coverage boundary
+
+## Decision
+
+Show an accessible event timeline for a selected claim in the authorized reviewer or machine read. Defer “days unresolved” until a producer supplies episode entry, closure, observation coverage, and clock semantics. Per-episode elapsed time is useful only when it changes the reviewer’s next action. A latest event date, whole-case age, and count of warning-like rows answer different questions.
+
+`quarter-02` already studies source-return and readiness forecasts with censoring; `burdenqueue-00` separates obligation age from time eligible for review. The `afteruse` studies distinguish rights, operation, and handover.
+
+## Confirmed path and missing link
+
+`scientist/evidence/claims/lifecycle.py::ClaimLifecycleEvent` defines `occurred_at` as observation time and optional `effective_at` as when an underlying change applies. Events bind a claim, action, actor, reason, and evidence/reviewer refs. `AppendOnlyClaimLedger` orders them by `occurred_at`; `lifecycle_status_for_ledger` says a v2 ledger is `available`, not that its history begins at episode entry. The contract has no episode ID or `entered_unknown` action.
+
+Existing producers emit useful events but not one episode state machine. Initial wrapping emits `CREATED`. `scientist/governance/continuous/lifecycle_bridge.py::_apply_verified_epoch_batch_to_claim_lifecycle` reduces competing target statuses within a verified batch; `bridge_governance_events_to_claim_lifecycle` maps verified monitor transitions. `scientist/methods/research_dag/invalidation.py::append_invalidation_events_to_ledger` appends stale or invalidated dependencies. `scientist/evidence/claims/owner_events.py` appends verified supersession and objection events. Several producers omit `effective_at`.
+
+`scientist/evidence/claims/export.py::_latest_lifecycle_actions` keeps the final action per claim in the occurrence-ordered list. That action feeds a lifecycle-limited set used mainly for public omission. It does not reduce repeated `REVIEW_REQUIRED` rows into episodes or counts. A later `UPDATED_SUPPORT` is not in the limiting-action set, though the event contract does not define it as closing review. `audit.py::_append_only_audit_summary` reports first/latest event timestamps, not dwell.
+
+`ClaimLedgerExportService.export` is the owner-resolved, audience-specific read seam. The formatter includes all supplied ledger events for REVIEWER, EXPERT, and MACHINE and none for PUBLIC. “Complete” refers to the supplied ledger bytes. In `tests/unit/scientist/evidence/claims/test_export.py::test_machine_export_keeps_complete_history_and_bounds_retention_metadata`, a 501-event array remains fully exported with `max_events=500` while retention metadata reports one omitted row. This does not prove upstream episode entry or complete event emission. Inspected output is a typed export, not a dwell projection. Event time does not establish legal effect or publication authority.
+
+## Evidence and alternatives
+
+I read Kaplan and Meier’s publisher abstract and formula excerpt. Their incomplete-observation method presumes an initial event and scrutinizes independence between event and potential loss times; it does not validate administrative claim cohorts ([1958, pp. 457–481](https://doi.org/10.1080/01621459.1958.10501452)). I read Aalen and Johansen’s preprint §§1–3, which specify states, transition intensities, and censored risk sets ([1977 preprint](https://www.math.ku.dk/bibliotek/arkivet/preprints-fra-ims/1977/preprint_1977_-_no_6_aalen__odd__johansen__s_ren_-_an_empirical-transition-matrix-for-non-homogeneous---.pdf#page=4)). Andersen and Keiding’s event-history account includes recurrent bleeding episodes, but its medical example does not define claim closure ([2002, §§2–3](https://doi.org/10.1191/0962280202SM276ra)). Putter, Fiocco, and Geskus explain multi-state and competing-outcome preparation ([2007](https://doi.org/10.1002/sim.2712)); Fine and Gray model a competing-risk subdistribution, not simple censoring ([1999](https://doi.org/10.1080/01621459.1999.10474144)).
+
+A timeline is cheaper but leaves stage elapsed time to the reviewer. A per-episode row can show elapsed known exposure and whether it is open, censored, or start-unknown. Prefer the timeline now; add derived rows only after entry, closure, and coverage have owners and verification. Do not fit cohort p50 or closure probability from a selected export.
+
+## Distinguishing replay
+
+For a synthetic cutoff at day 20, A enters review-required at day 0 and is reissued at day 10. B enters at day 10 and stays open. C’s case began at day −90, but its review episode starts at day 15 and stays open. D has `effective_at=0`, `occurred_at=17`, and stays open. Suppose A, B, C, and D have 8, 2, 4, and 1 `REVIEW_REQUIRED` rows. Fifteen event rows correspond to three open episodes. If reissue is a defined closure, observed exposure is 10 + 10 + 5 + 3 = 28 episode-days; B, C, and D are right-censored at day 20. C is 110 days old as a case, but its review episode is 5 days old. D has 20 days of asserted effective age and 3 days of observable review time. The ledger does not establish that D was actionable from day 0.
+
+Add an unrelated sibling `UPDATED_SUPPORT` event at day 19. It changes latest-event time, not B/C/D exposure. Append a later non-review action to B without a review closure and check whether the public lifecycle-limited reason disappears. That distinguishes the current last-action projection from an episode reducer. If an export begins after a review entry, the start is unknown; `legacy_no_events` or a missing stream is not zero dwell. These are proposed arithmetic checks, not runs.
+
+## Surface, authority, and acceptance
+
+Lead with claim status and as-of cut, then a keyboard-readable table of occurrence time, effective time if present, action, reason, actor, and evidence refs. Distinguish “history unavailable” and “episode start unknown” from “no open episode.” Offer only existing actions such as opening referenced evidence or starting an already supported review. Use semantic table headers, visible focus, and announced refresh status; avoid motion or respect reduced-motion settings. Keep public projections free of reviewer lifecycle events.
+
+Pattern pass: P02, P04, P05, P08, P09, P10, P32, P35, P37. Derived dwell still has `producer_missing` for episode entry/closure, `artifact_missing` for episode and coverage data, `bridge_missing` to the reviewer consumer, `surface_missing`, `verification_missing`, and `semantic_test_missing`. Acceptance: a real owner-resolved history marks open episodes censored, preserves observed and effective clocks separately, and leaves target measures unchanged when an unrelated event moves `latest_event_at`. A bound path already doing this, or evidence that per-episode elapsed time never changes an analyst action over a declared task frame, would falsify the extension. I inspected source and tests but ran no product tests or replay.

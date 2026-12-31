@@ -8,17 +8,27 @@ PolicyOS builds a causal operating system for policy and the custody of policy
 justification. Recommendations and effects remain candidates until grounded
 and validated within their declared scope.
 
+See [what the system can substantiate](docs/explanation/policy-design-evidence-boundaries.md)
+and the [work plan and research](../materials/README.md).
+The [license](LICENSE) permits reading and static study. The commands
+below assume separate authorization to run the software.
+
 > Canonical product root: this directory. Phase 2A consolidates product tooling,
 > local state, caches, and topology scopes under this root.
 
 Owner: `@docs-owners`  
 Source of truth: `docs/reference/contributor-start-here.md`, `docs/reference/public-surface.md`, `docs/reference/generated-artifacts.md`, and the command registry behind `polisyos-tools`  
-Documentation revised: 2026-10-14
+Original documentation review: 2026-10-14
 
 Source snapshot: `bafca83bff9ff49eef1466bc491a8420b5cd1dbb`.
-The system is not functional end to end at this snapshot; E02 integration is
-still underway. Component presence, schema compatibility and a local smoke
-result do not establish a completed policy-analysis or publication chain.
+This is an earlier documentation snapshot. The current checkout contains
+changes to product source and tooling since that revision. The setup commands
+and Foundry entry points below were checked against the current tree, but the
+rest of this page has not been re-certified at the current revision. Component
+presence, schema compatibility and a local smoke result do not establish a
+completed policy-analysis or publication chain. Final E02 closeout remains
+active, with Gate B, the commissioned 300k profile and G under separate
+acceptance. See the [E02 work plan](../E02-WORK-PLAN.md) for current status.
 See the [local documentation map](docs/README.md) and
 [E02 snapshot](docs/reference/e02-documentation-snapshot.md) for current paths,
 missing bridges and verification limits.
@@ -72,44 +82,50 @@ graph LR
   Observation --> Foundry
 ```
 
-## Quickstart
+## Quickstart for authorized contributors
 
 ```bash
-git clone https://github.com/DenisKopylov/polisyos.git && cd polisyos/policy-engine
-python3 -m tools.cli workspace bootstrap
-python3 -m tools.cli workspace doctor
+git clone --branch codex/policyos-unified https://github.com/DenisKopylov/polisyos.git
+cd polisyos/policy-engine
+uv run polisyos-tools workspace bootstrap --profile runtime
+uv run polisyos-tools workspace verify --skip-doctor
 uv run polisyos --version
 ```
 
-The equivalent public CLI entry point is `uv run polisyos-tools workspace bootstrap`.
+This runtime bootstrap follows the full contributor setup, including the
+frontend workspace and doctor checks. For backend-only setup, follow the
+[Installation guide](docs/how-to/install.md#backend-only-onboarding).
 
 The contributor baseline is Python `3.14.x`, Node `22.x`, and `uv 0.9.21` as the
-canonical Python environment manager. Use `python3 -m tools.cli workspace verify`
-for the fast local gate. For a heavier local check closer to CI, use
-`python3 -m tools.cli workspace ci-parity --skip-browser`.
+canonical Python environment manager, with pnpm `10.33.2` for frontend work.
+Use `uv run polisyos-tools workspace verify --backend-only --skip-doctor` for
+the backend fast gate. For a heavier local check closer to CI, use
+`uv run polisyos-tools workspace ci-parity --skip-browser`.
 
-The recipe below is a bounded Foundry smoke using a trivial fiscal frame,
-synthetic input bindings and one tax intervention. Its source paths were
-inspected; this documentation refresh did not execute the recipe. A successful
-local compile/execute result would not establish policy validity, production
-data admission, Scientist governance or publication authority.
+The public Foundry calls consume persisted, validated inputs. The variables
+below represent inputs prepared from an admitted application context. For a
+bounded runnable demonstration, see
+[Getting Started](docs/tutorials/getting-started.md). A successful
+compile/execute result does not establish policy validity, production data
+admission, Scientist governance or publication authority.
 
 ```python
-from pathlib import Path
-from polisyos.core.artifacts.store import FileSystemCAS
-from polisyos.core.contracts.foundry import CompileRequest, ExecuteRequest
-from polisyos.core.registry import build_default_registry_bundle
-from polisyos.foundry.quickstart import build_trivial_trinity_bundle, prepare_trivial_input_bindings, put_trivial_trinity_bundle
-from polisyos.foundry.compile.api import compile as compile_foundry
-from polisyos.foundry.execute.api import execute as execute_foundry
+from polisyos.foundry import compile, execute
 
-store = FileSystemCAS(Path(".polisyos/cas"))
-registry = build_default_registry_bundle(store)
-bundle = build_trivial_trinity_bundle(str(registry.bundle_ref.artifact_id))
-policy_ref = put_trivial_trinity_bundle(store, bundle)
-compiled = compile_foundry(store, CompileRequest(input_kind="trinity", policy_ref=policy_ref, registry_bundle_ref=registry.bundle_ref))
-bindings_ref = prepare_trivial_input_bindings(store, registry.bundle_ref)
-executed = execute_foundry(store, ExecuteRequest(exec_plan_ref=compiled.exec_plan_ref, input_bindings_ref=bindings_ref, registry_bundle_ref=registry.bundle_ref))
+compiled = compile(store, compile_request)
+if not compiled.ok or compiled.exec_plan_ref is None:
+    raise RuntimeError(compiled.notes)
+
+executed = execute(
+    store,
+    execute_request.model_copy(
+        update={
+            "exec_plan_ref": compiled.exec_plan_ref,
+            "input_bindings_ref": input_bindings_ref,
+            "registry_bundle_ref": registry_bundle_ref,
+        }
+    ),
+)
 print({"compiled": compiled.ok, "executed": executed.ok})
 ```
 
@@ -199,6 +215,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema --check
 
 ## License
 
-The product-root license is published at [`LICENSE`](LICENSE). Treat the
-project as proprietary / internal-use only unless that file grants a broader
-right.
+The [proprietary license](LICENSE) permits reading, private study copies,
+static analysis and review. Running, testing, modifying, deploying or
+redistributing PolicyOS requires the owner's prior written permission,
+subject to the independent rights in section 4.

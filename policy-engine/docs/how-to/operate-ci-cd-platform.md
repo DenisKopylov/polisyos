@@ -26,6 +26,11 @@ successful run.
 - a minimal operating path for local parity, GitHub governance reconciliation,
   and release/security evidence.
 
+All `.github/workflows/...` paths in this page are relative to the Git
+repository root. From the `policy-engine/` command directory, reach them through
+`../.github/workflows/...`. Product workflow templates are under
+`policy-engine/ops/ci/templates/workflows/` from the Git root.
+
 ## Commands
 
 ```bash

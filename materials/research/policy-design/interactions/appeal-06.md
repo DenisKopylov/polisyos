@@ -1,0 +1,35 @@
+# Keep DSA Review Findings and Platform Action Separate
+
+**Decision.** Preserve separate Article 20, Article 21, and service-action tracks linked to the original platform decision. A single “resolved” status would collapse different issuers and legal effects. The person follows institutional routes. PolicyOS consumes their evidence.
+
+## Current path and missing link
+
+`HumanDecisionContestabilitySurface` in `policy-engine/src/polisyos/runtime/http/services/human_decision_contracts.py:572` is case/source-bound navigation, never an appeal outcome. `HumanDecisionService.resolve_gate_response` returns `contestability=None` because no admitted live case/source producer exists (`policy-engine/src/polisyos/runtime/http/services/human_decisions.py:1169`). The Dashboard’s `resolveHumanDecisionAppealHref` checks the run, case, source kind, and source reference before opening its internal case route (`policy-engine/apps/runtime-dashboard/src/features/runs/domain/humanDecisionPresentation.ts:45`). The public recourse pointer in `contestability.py:38` requires an HTTPS URL, supplied reachability status, verification time, and evidence reference. The export surfaces it at `public_export.py:1788`. It does not resolve that evidence or bind an Article 20 or 21 event to the claim or a service change.
+
+This extends [meaning-06.md](meaning-06.md), which separates a public challenge from a reachable route. This case follows the issuer-to-review-to-implementation chain and its denominator.
+
+## Evidence and authority
+
+Article 17 requires a statement of reasons for covered restrictions. Article 20 assigns the provider an internal complaint route and reasoned response. Article 21 allows a certified body to review a covered dispute, requires good-faith engagement, and gives the body no power to impose a binding settlement. Court redress remains available. An internal provider decision, an ODS decision, and a later platform action have distinct issuers and legal effects. ([Regulation (EU) 2022/2065, Articles 17, 20 and 21](https://eur-lex.europa.eu/eli/reg/2022/2065/oj/eng))
+
+Coimisiún na Meán certified Appeals Centre Europe for five years from 26 September 2024 to apply and enforce platform terms and conditions. ([Certification notice](https://www.cnam.ie/coimisiun-na-mean-certifies-the-first-out-of-court-dispute-settlement-body-in-ireland/)) ACE’s rules let users opt into platform re-review. ACE checks a reversal where possible, asks for user confirmation when private content prevents a check, and otherwise proceeds with independent review. Its decision remains nonbinding. ([ACE Rules of Procedure](https://www.appealscentre.eu/rules-of-procedure/))
+
+For October 2025–September 2026, ACE reports 43,000 received disputes, 19,673 eligible disputes, and 16,800-plus decisions. Among nearly 5,000 content-reviewed decisions, ACE disagreed with the platform 74% of the time. More than 10,000 decisions favored users procedurally, most after platforms failed to provide content. These are different stages and decision bases. ([2026 Transparency Report](https://www.appealscentre.eu/wp-content/uploads/2026/11/11.2026-Transparency-Report-ENG.pdf)) By August 2025, Meta had implemented around half of ACE overturn decisions for Facebook and Instagram **in cases where Meta provided a response**, about 100 cases. ACE’s later report says visibility into implementation remains poor. These figures do not estimate a rate over all disputes or all platform decisions. ([2025 Transparency Report](https://www.appealscentre.eu/wp-content/uploads/2025/09/Appeals-Centre-Europe-Transparency-Report.pdf), [2026 Transparency Report](https://www.appealscentre.eu/wp-content/uploads/2026/11/11.2026-Transparency-Report-ENG.pdf))
+
+## Proposed interaction
+
+Show a short event history beneath the original platform decision. Keep its statement, action, affected content or account, territory, duration, decision time, policy or legal ground, and source reference at the top.
+
+- The **Article 20 track** shows submission, receipt, pending status, and the provider’s reasoned result. The provider owns that result. Record any reversal as a separate event.
+- The **Article 21 track** shows certifying authority and current scope, submission receipt, eligibility, evidence requested or received, and whether the body made a procedural decision or reviewed the content. Show its reasoned outcome, issuer, rule version, and nonbinding status.
+- The **service track** shows pending, provider-reported implementation, observed reversal, conflict, or unavailable verification. Bind each event to the original action and target change. A restored account, restored post, removed post, and lifted restriction are separate outcomes.
+
+Use action-specific links to the platform or certified body. Preserve submission, decision, effective, and observation times separately. Name the issuer and evidence source. Keep links keyboard-reachable and label the institution and action in text. Status remains readable without color or motion. Let a reader expand the reason and evidence lineage while keeping the next action visible. Public readers see a concise status and next action. Authorized reviewers can inspect reason, source references, and denominator lineage. PolicyOS does not accept or decide the appeal.
+
+## Claim boundary and acceptance signal
+
+A content-reviewed ACE decision can support a bounded claim that the named independent body disagreed with one identified platform decision under the cited policy and evidence. A procedural decision supports a claim about its procedural outcome and missing material. A provider receipt supports that the provider reported a specified change. An observation supports that the target state was visible or accessible at that time. None alone estimates a platform-wide error rate or causal policy effect. Such claims require a complete named population and linked counts for received, eligible, decided, implemented, and observed cases.
+
+Test a mixed case where ACE favors the user procedurally because content was unavailable, the platform says it restored an account, and the user still cannot access it. Show the procedural finding, provider report, and unresolved observed state separately. A content-reviewed overturn with verified action should advance only its linked case. An unaffected claim in the same export stays unchanged. Removing or cross-binding a receipt downgrades evidence and leaves service state unverified. A persisted producer-to-API-to-Dashboard test should assert transitions and accessible labels. The recommendation is falsified if missing content or a mismatched receipt still produces a merits finding or restored-service status.
+
+**Pattern pass.** P03, P04, P05, P07, P08, P10, P32, and P35 apply to external visibility, status composition, authority, rule versions, time roles, semantic adequacy, resolved evidence, and denominators. For this path the DSA event shape is `artifact_missing`; issuer-to-claim flow is `bridge_missing`; distinct public state is `surface_missing`. Appeal intake, adjudication, and platform execution are `surface_out_of_scope` for PolicyOS ownership.

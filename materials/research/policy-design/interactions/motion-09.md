@@ -1,0 +1,33 @@
+# Default to static presence on evidence review surfaces
+
+**Decision.** Remove ambient `ReviewCursorLayer` overlays from GovernanceTab and the promotion review panel. Keep participant, connection, and lease indicators. Treat shared focus as a separate candidate. No current producer and consumer carry a stable focus target through this path, so that candidate is `absent/unallocated` and stays outside the first removal.
+
+## Confirmed path
+
+`GovernanceTabContent` calls `useReviewCollaborationSurface` with a run review ID and optional `resourceBinding`. It shows `ReviewPresenceSummary` and `ReviewLockNotice` above the report, with the cursor layer spanning the report, dispute registry, and readiness panel. `DataIntelligencePanel` scopes its hook to the run and active promotion ID, then overlays the promotion queue.
+
+The hook subscribes to presence, cursor, and lock. Mouse movement sends normalized `x/y` relative to the whole `surfaceRef` rectangle. The layer paints those fractions across the receiving surface with a name tag. Hover or focus acquires the separate lease. Leave, blur, or hide releases it. A 10-second heartbeat renews the lease while engaged. Cursor messages carry no row, claim revision, sort, scroll, zoom, or viewport identity.
+
+A resource-bound Governance review is scoped by review ID, resource ID, audience, and grant ID. The server room also binds to the verified grant’s purpose, artifact ID, and manifest-profile hash. The promotion panel uses its promotion-specific review ID without `resourceBinding`. Edition scope is real. Each pointer remains proportional and lacks report or queue-row identity.
+
+Presence snapshots carry `last_seen_at` and cursor snapshots carry `updated_at`. The UI ignores both timestamps. The server hides cursors on `cursor.leave` or socket unregister, with no cursor-age expiry. The lock lease lasts 25 seconds and renews every 10 seconds while engaged. Expiration clears lazily when the lock channel is read or used. The dashboard shows expiry time without a local timer. Close/error clears local state, with no automatic reconnect. Client credential-generation changes reset and resubscribe. The server authenticates on connection and authorizes each message. This path has no dedicated remote-revocation event. The “live” label reports stream state. Participant and cursor freshness remain separate.
+
+## Inference and alternatives
+
+Always-on pointers can help on a shared canvas with a stable transform. tldraw’s presence record carries cursor, camera, screen bounds, last activity, page identity, and a follow-user field. Its layer hides pointers outside the viewport or after inactivity. Gutwin and Greenberg found faster completion in two of three tasks with a radar view combining remote viewport, cursor, and object motion. This supports task-specific awareness, though it does not isolate pointer value for changing evidence panels. [tldraw cursor behavior](https://tldraw.dev/sdk-features/cursors), [tldraw v5.7.0 presence fields](https://github.com/tldraw/tldraw/blob/v5.7.0/packages/tlschema/src/records/TLPresence.ts), [Gutwin and Greenberg, “Effects of Awareness Support on Groupware Usability”](https://dl.acm.org/doi/10.1145/329693.329696).
+
+A surface-relative fraction maps only while geometry and order match. Independent scroll can place it outside the receiver’s viewport. Sorting, filtering, zoom, and responsive reflow can put another record beneath the same fraction. Yjs treats awareness as ephemeral and removes peers after 30 seconds without refresh. The PolicyOS cursor consumer has no equivalent age rule. [Yjs awareness protocol](https://github.com/yjs/y-protocols/blob/master/PROTOCOL.md).
+
+## Recommendation
+
+The first change removes the two visual cursor layers and preserves scope, participant summary, lease behavior, and promotion decision gating. Show each participant’s `last_seen_at` as a relative time with an explicit stale state in a follow-up. Keep contact, cursor update, lease expiry, and socket state distinct.
+
+A future focus candidate could carry an exact artifact, claim, issue, or promotion ID plus edition and audience. Its producer would emit a scoped target. The recipient would see its name and time, then choose “Go to focus.” A changed edition or unresolved target gets an earlier-focus or unavailable state. Resolve under the existing access scope. Use a static outline and keyboard-operable action with no automatic scroll or pan. Do not announce pointer motion. Announce only user-requested navigation or an unavailable target. WCAG requires pause, stop, or hide controls for qualifying moving or auto-updating content, and its AAA motion criterion allows users to disable interaction-triggered animation. [WCAG 2.2, SC 2.2.2](https://www.w3.org/TR/WCAG22/#pause-stop-hide), [SC 2.3.3](https://www.w3.org/TR/WCAG22/#animation-from-interactions), [WAI status-message guidance](https://www.w3.org/WAI/WCAG21/Understanding/status-messages).
+
+## Distinguishing check
+
+Use a synthetic two-client fixture on one resource-bound edition with different sort orders, zoom, and scroll. Hold the socket open after a cursor update, reorder one queue, and confirm the overlay can point at another row or remain stale. Verify that removing the visual layer eliminates involuntary motion and remote-pointer announcements while preserving participant and lock states. Keep tenant/resource/audience isolation, the hover/focus lease, 25-second expiry, 10-second renewal, and promotion gating as controls. A future focus candidate needs a semantic test proving ID and edition resolution across local transforms. Synthetic checks establish alignment and interaction properties, not human comprehension or distraction.
+
+**Example.** Reviewer A points at the lower third of promotion `p-7` in date order. Reviewer B sorts by status and uses another viewport, so the same fraction can land over another row. If A’s update ages while the socket remains open, the UI ignores `updated_at`. The first change removes that motion and leaves participant, transport, and lease states. Focus stays unallocated until its producer and consumer exist.
+
+**Pattern pass.** P03 covers the missing freshness surface, P05 keeps presence outside authority, P08 separates contact, cursor, and lease times, and P09 applies if stale indicators become warnings. Missing links are `surface_missing` for freshness and `semantic_test_missing` for future focus-to-record alignment. The closest prior note, `studio-07.md`, covers program hierarchy and exception scopes, not remote presence. Removal is falsified by an existing shared, version-bound coordinate transform across these layouts. Any human-benefit claim needs evidence specific to evidence review.

@@ -4,4 +4,4 @@
 
 [Семь готовых промптов](execution-prompts/README.md) задают A/C/G локально и B/D/E/F в облаке. G стартует параллельно с авторами; [общий handoff](execution-prompts/HANDOFF.md) позволяет принимать облачные commits/PR через Git, публиковать интеграционные checkpoints и выполнить финальную приёмку на точном candidate SHA.
 
-[Организация и canonical owners](execution-organization/README.md), [bundle/discriminator catalog](bundle-catalog.md), [закреплённое назначение тестов](full-run/README.md), [аудит публикации](PUBLICATION.md). Установка продукта или изменение кода в эту подготовку не входит. Промпты ещё не запущены.
+[Организация и canonical owners](execution-organization/README.md), [bundle/discriminator catalog](bundle-catalog.md), [закреплённое назначение тестов](full-run/README.md), [аудит публикации](PUBLICATION.md). This describes the preparation phase. For the later execution record, see the [collected results](results/README.md) and the [integration plan](../../../../E02-WORK-PLAN.md).

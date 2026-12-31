@@ -1,0 +1,41 @@
+# Causal structure should support a decision only across surviving explanations
+
+*Candidate synthesis from five investigations. The evidence describes real limits on causal structure claims and existing PolicyOS components. It does not establish that a particular deployed case uses or validates these routes.*
+
+## What the five cases add
+
+The shared issue is whether evidence selects a cause, or only an association compatible with several stories.
+
+| Case | What changes the design question |
+|---|---|
+| Graph orientation | Two binary DAGs fit the same observed joint distribution. In one, an intervention on X changes Y by 0.6. In the other, the effect is zero. More observations from the same distribution do not resolve the direction. |
+| Hidden causes and selection | Oregon’s Medicaid lottery supports an offer effect for people on that waiting list, subject to eligibility and follow-up. It does not identify the same effect for all low-income residents. Conditioning on who entered an administrative dataset can also create or hide associations. |
+| Expert disagreement | Experts can supply missing mechanisms, variable meanings, and constraints. A structured consensus process documents judgement. Agreement alone cannot verify a causal edge, and averaging incompatible graphs can erase a real dispute. |
+| Feedback | California’s electricity crisis involved hourly prices and slower financial, regulatory, and investment responses. FERC named several contributing mechanisms and said available data could not rank them. A daily summary or one guessed update order may change the represented causal path. |
+| Pilot to rollout | The English Family Nurse Partnership pilots selected sites with staffing and implementation capacity. The later trial randomized an offer, while actual visits varied with need and engagement. Changes in outcome, dose, capacity, and target population are separate possible explanations for a scale-up difference. |
+
+The detailed records, assumptions and falsifiers are in [graph orientation](structure-01.md), [latent causes and regime shifts](structure-02.md), [expert judgement](structure-03.md), [feedback](structure-04.md), and [pilot transport](structure-05.md).
+
+## Existing PolicyOS components
+
+The repository already represents DAGs, CPDAGs, PAGs and ADMGs. The graph report records a typed, content-bound projection. A partially oriented graph cannot quietly become a selected DAG for analysis. The FCI runner preserves PAG semantics, while the unified pipeline combines PC, GES, FCI and time-series discovery results into a candidate graph. It can also create a regime-shift certificate. These paths are useful foundations and rebut a claim that PolicyOS has no causal-structure machinery. [Graph types and projection](../../../policy-engine/src/polisyos/ir/analytics/causal_graph.py#L74) · [Report validation](../../../policy-engine/src/polisyos/ir/analytics/causal_discovery.py#L933) · [Discovery and consensus](../../../policy-engine/src/polisyos/foundry/methods/catalog/causal/discovery_pipeline.py#L165)
+
+Their outputs answer distinct questions. Algorithm agreement over the same selected rows is not independent confirmation. The latent-confounder route uses a heuristic. Regime analysis depends on domain labels and declared context assumptions. Graph reconciliation admits data, literature and capped LLM hints, records cycle repairs, and marks limited results as not established. These remain candidate inputs. [Latent and regime handling](../../../policy-engine/src/polisyos/foundry/methods/catalog/causal/discovery_pipeline.py#L958) · [Graph reconciliation](../../../policy-engine/src/polisyos/foundry/methods/catalog/causal/graph_reconciliation.py#L1070)
+
+Finite PAG-member enumeration handles an explicit no-selection profile under a budget and is used in a conditional transport candidate path. The native PAG identification adapter does not compute a general set of policy effects over the complete PAG family. This locates a narrower extension seam. Reuse the graph family, identification and claim owners, then connect a scoped query-specific result to its downstream consumer. [PAG member family](../../../policy-engine/src/polisyos/foundry/methods/catalog/causal/pag_member_family.py#L1298) · [Native identification boundary](../../../policy-engine/src/polisyos/foundry/methods/catalog/causal/id_engine/core.py#L106) · [Causal claim projection](../../../policy-engine/src/polisyos/scientist/evidence/claims/projections.py#L525)
+
+## Recommended design and test
+
+Bind each structural candidate to versioned variable meanings, source population, selection process, time and domain, assumptions, source evidence, method version, and origin of each constraint. Keep observational discovery, an expert’s signed assumption, an institutional rule, and an LLM suggestion distinguishable. A literature prior or consensus vote must not silently collapse the candidate family.
+
+Evaluate only causal queries that can change this policy decision. Prefer PAG-level identification when it proves the same expression across represented models. For a bounded finite family, reuse the existing member evaluator. Carry separate sampling uncertainty, model uncertainty, and simulator error. If a query is identified across all admitted structures, return that result. If structures disagree, return valid bounds or a costed request for evidence that can distinguish them. If family enumeration is incomplete, label the result incomplete. Never average graph members by count without a grounded probability model.
+
+Expert constraints can narrow candidates when definitions and competence scope are explicit; preserve dissent until content-bound evidence resolves the decision-relevant difference. A cyclic or time-unrolled model records time unit, transition order, equilibrium definition, and solver conditions. If plausible time aggregation or update orders change the result materially, report that sensitivity. Transfer from pilot to rollout is allowed only across supported effect modifiers, treatment versions and capacity strata. Passive drift signals prompt revalidation but do not identify a new effect.
+
+**Small discriminator.** Use the binary pair from [structure-01](structure-01.md). The same P(X,Y) yields a class effect set {0, 0.6}. If the action rule requires at least 0.4 benefit, the consumer must refuse a point-estimate promotion while preserving the identified possibilities. Add a positive control where every admitted model gives the same effect, so uncertainty does not create automatic abstention. Bind a valid randomized assignment for a defined population and time. The effect set may then narrow for that scope. Remove the intervention evidence and it must widen again. A targeted before/after rollout does not resolve confounding. Repeat with changed time resolution on a feedback case and held-out rollout sites with capacity strata.
+
+Acceptance is a consumer-visible status. The claim packet and API show result, scope, competing assumptions, incomplete enumeration, and evidence needed to reopen the decision. The result must persist when irrelevant graph members are removed and weaken when the only distinguishing evidence is removed. A test where every family member agrees must still pass its decision threshold.
+
+Relevant patterns are P05/P15 for candidate and LLM authority, P10 for causal adequacy, P14 for correlated methods, P02/P12 for the producer-to-consumer bridge, and P29/P32/P33/P38 for resolved evidence and removal controls. The main missing label is bridge_missing between complete effect identification over the admitted structures and the claim consumer. Expert disagreement specifically has producer_missing and surface_missing. Withdraw this gap if a normal policy-design run already recomputes a complete, query-specific graph-family effect result and exposes it to the signed claim reader.
+
+**Practical consequence:** keep the least favorable supported causal structure in view when deciding whether a recommendation is admissible. **Disconfirming observation:** a source-bound intervention and independent held-out outcomes remove the adverse structure and preserve predictions across target sites, time scales and reasonable model variants.

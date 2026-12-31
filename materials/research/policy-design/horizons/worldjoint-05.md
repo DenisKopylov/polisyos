@@ -1,0 +1,35 @@
+# Cross-provider latent staff labels do not establish intervention invariance
+
+## Decision
+
+Should PolicyOS pool state-conditional effects for an added specialist shift across equally fitting provider models? A global relabeling is harmless when every state-indexed parameter and query moves together. Cross-provider estimates require an independently reconciled operational anchor and a held-out intervention check. Without a current anchor, retain all admissible permutations and return an interval. Abstain if it crosses the decision threshold.
+
+## Confirmed path and bounded gap
+
+`LatentBridgeEvidence` in `policy-engine/src/polisyos/ir/analytics/latent_bridge_synthesis.py` accepts measurement refs, invariance, anchor-item checks, proxy families, held-out metrics, stability, alternative-model challenges, and falsification results. Its docstring says the engine evaluates caller-supplied evidence and does not fit measurement models. Synthesis can require overidentification, metric or scalar invariance, at least two anchors, positive held-out improvement, bootstrap stability, a defeated alternative, and no post-hoc or improper solution.
+
+The evidence consumer is `alignment_certification.py::_classify_pair`. With auto synthesis enabled, it sends the supplied evidence to `synthesize_latent_bridge` and attaches a persisted `LatentBridgeHypothesis` to a variable-alignment certificate. The saved hypothesis remains `proof_only`, with `promotion_allowed=False` and pending review. `foundry/methods/catalog/causal/query_preservation.py::_evaluate_latent_projection_preservation` consumes a latent-bridge mapping by building a projected graph and running graphical identification. It can preserve an identified graph query, and it returns unknown for soft or non-atomic interventions. The path therefore protects evidence for a measurement bridge and a graphical identification trace.
+
+The staffing case lacks a source-bound state permutation and typed, state-conditional `do(staffing)` response. Its psychometric anchors support a common measurement scale; they do not establish operational state meaning or response-mechanism equality. In this reviewed route the bounded missing capability is `producer_missing` for an independently reconciled physical-state anchor, `artifact_missing` for versioned state/action outcomes, `bridge_missing` from the anchor to the state-specific intervention estimate, and `verification_missing` for held-out response equivalence. These labels apply to this staffing route only.
+
+## Exact discriminator
+
+Use two latent states with weights `(.8, .2)`. Provider A’s baseline success probabilities are `(.2, .8)`, giving `.8×.2 + .2×.8 = .32`. Its probabilities after `do(add specialist shift)` are `(.6, .9)`, giving `.8×.6 + .2×.9 = .66`.
+
+Provider B can encode the same states in reverse order. Its weights become `(.2, .8)`, baseline probabilities `(.8, .2)`, and intervention probabilities `(.9, .6)`. Its observed baseline remains `.32`, and its correctly relabeled intervention result remains `.66`. A raw code join that pairs A’s weights with B’s response labels returns `.8×.9 + .2×.6 = .84`. At a `.75` threshold, raw-code alignment passes while the correctly aligned `.66` fails. With unresolved mapping, the possible permutation results are `{.66, .84}`, with interval hull `[.66, .84]`. The hull crosses the threshold, so the system should abstain.
+
+A genuinely different B mechanism can keep the same baseline and, after the physical states are aligned, have intervention probabilities `(.4, .7)`. Its result is `.8×.4 + .2×.7 = .46`. No permutation turns A’s `(.6, .9)` response into `(.4, .7)`. That is a mechanism disagreement, not label switching.
+
+scikit-learn 1.6.1’s [`adjusted_rand_score` implementation and executable example](https://github.com/scikit-learn/scikit-learn/blob/1.6.1/sklearn/metrics/cluster/_supervised.py) uses pair-confusion counts and returns 1.0 for a perfect label swap. Its [pinned test file](https://github.com/scikit-learn/scikit-learn/blob/1.6.1/sklearn/metrics/cluster/tests/test_supervised.py) separately asserts a pair-based clustering score is unchanged after permutation. Both check partition agreement while leaving state meaning open. [Stephens 2000](https://doi.org/10.1111/1467-9868.00265) derives mixture-label symmetry and warns arbitrary ordering constraints can leave posterior ambiguity. [Zhang 2008](https://www.jmlr.org/papers/volume9/zhang08a/zhang08a.pdf) requires intervention invariance across a represented causal class for a shared answer. [Woods 2009](https://journals.sagepub.com/doi/10.1177/0146621607314044) finds anchor choice affects DIF testing in survey measurement models.
+
+## Competing approaches and recommendation
+
+Sorting component means or matching labels by a permutation-invariant fit metric is cheap and useful for label-invariant outputs. It cannot decide whether provider “state 0” means the same staffing pattern or whether intervention responses transport. Prefer an operational anchor from an existing, independently randomized evaluation or an already authorized non-person experiment. Bind the provider, physical staffing definition, observed and receipt times, intervention assignment, outcome, model vintage, rule version, and content digest. Use the anchor to map state codes, then compare held-out state-conditional intervention outcomes. The anchor decides correspondence; response evidence decides whether mechanisms agree.
+
+If the anchor is missing, stale, or has unmatched coverage, show both mappings and the resulting interval with the threshold visibly inside or outside it. A held-out sham `X=0` arm is the negative control and should reproduce the `.32` baseline under both label codings. A global permutation of every state-indexed value is the invariance control and must preserve the aligned `.66` prediction. Falsify the need for anchor acquisition if every admissible permutation yields the same answer and threshold decision.
+
+Relevant patterns are P02 for the evidence-to-consumer bridge, P04/P05 for composed status and authority, P08 for anchor freshness, P10 for semantic adequacy, P14 for shared evidence lineage, P29/P32 for recomputed and resolved evidence, and P37/P38 for predicate provenance and fit-as-proxy risk. PolicyOS can custody this scoped candidate explanation. Providers and competent institutions remain accountable for staffing records, assignments, and intervention evidence.
+
+Prior overlap is `horizons/explore-02.md` and `horizons/indistinguishable-02.md` for identical observational laws with different intervention answers, plus `interactions/charts-01.md` for graph equivalence and `interactions/versions-03.md` for context-bound effects. This case isolates independent latent-state label permutations across providers.
+
+Direct reading limits: Stephens 2000, sections 2–3, and Zhang 2008’s introduction and PAG results; Woods 2009 publisher abstract only, on survey DIF; scikit-learn 1.6.1 source and tests. No code or tests were run. Staffing numbers are synthetic, and no real-person experiment is proposed.

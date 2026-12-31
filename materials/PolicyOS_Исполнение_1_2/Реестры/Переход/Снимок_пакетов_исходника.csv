@@ -1,0 +1,27 @@
+﻿Исходный путь,Файлов Git,Видов расширения
+policy-engine/src/polisyos/berl,38,3
+policy-engine/src/polisyos/calibration,11,2
+policy-engine/src/polisyos/common,28,2
+policy-engine/src/polisyos/core,248,2
+policy-engine/src/polisyos/corpus,6,2
+policy-engine/src/polisyos/data_forge,330,5
+policy-engine/src/polisyos/data_requirement,6,2
+policy-engine/src/polisyos/ddm,36,4
+policy-engine/src/polisyos/evidence,7,2
+policy-engine/src/polisyos/fabric,343,5
+policy-engine/src/polisyos/foundry,676,4
+policy-engine/src/polisyos/ir,216,4
+policy-engine/src/polisyos/legal_requirement,5,2
+policy-engine/src/polisyos/lex,57,2
+policy-engine/src/polisyos/method_requirement,5,2
+policy-engine/src/polisyos/obligation_graph,5,2
+policy-engine/src/polisyos/obligation_rules,3,2
+policy-engine/src/polisyos/participation_requirement,2,2
+policy-engine/src/polisyos/pdc,9,2
+policy-engine/src/polisyos/policy_grammar,10,2
+policy-engine/src/polisyos/runtime,474,4
+policy-engine/src/polisyos/schemas,3,1
+policy-engine/src/polisyos/scholar,34,2
+policy-engine/src/polisyos/scholar_requirement,4,2
+policy-engine/src/polisyos/scientist,720,2
+"policy-engine/src/polisyos/{README.md,__init__.py,py.typed}",3,3

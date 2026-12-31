@@ -6,10 +6,11 @@ Source of truth: `pyproject.toml`, `.python-version`, `.nvmrc`, `package.json`,
 `tools/devx/workspace/{_common,bootstrap,doctor}.py`, `src/polisyos/foundry/_internal/quickstart.py`,
 `src/polisyos/ir/__init__.py`, `src/polisyos/foundry/__init__.py`,
 `docs/reference/policy-design-case-failure-patterns.md`.
-Source snapshot: `bafca83bff9ff49eef1466bc491a8420b5cd1dbb`;
-`src/polisyos/` production implementation unchanged.
-Review basis: command/source paths inspected; tests, examples, installs and runtime were not run
-for this edit.
+Last broad source review: `bafca83bff9ff49eef1466bc491a8420b5cd1dbb`.
+The current checkout has changed since that pin. On 2026-12-31, the bootstrap
+and verify command options, version declarations, quickstart helper path and
+result fields were checked against the current tree. The example was not run;
+no install or runtime receipt is claimed for this edit.
 
 > Set up the development environment, check the import surface, and run a minimal
 > `compile -> execute` smoke path.

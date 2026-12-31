@@ -1,0 +1,31 @@
+# Keep global search selection bound to a typed result
+
+## Decision
+
+Should the command palette be the single cross-domain search for routes, candidates, and source records? Keep quick access for routes and commands. Send mixed candidate/source results to grouped trays or a results page with read-only preview. Show each row's kind and stable type-scoped identity before its action.
+
+Show title, parent scope, stable route or artifact locator, match field, status and relevant time, plus the action actually available. Routes navigate through the permission-filtered registry. Candidate results open evidence inspection with discovery, execution, authority, and use-limit fields carried forward. Source records open detail with issuer, jurisdiction, edition or period, and observation time. Selection grants no authority. Distinguish complete-empty, partial, and unavailable scopes. Keep a visible Browse route when a query has no hits or a provider is down.
+
+## Confirmed local behavior
+
+`apps/runtime-dashboard/src/features/commandPalette/CommandPalette.tsx::CommandPalette` renders registered routes and owner capability candidates in one `CommandList`. `SurfaceCommandItem` searches translated labels, route IDs, label keys, and aliases. Candidate items use `capability_ref` as key, show `resource_kind` and discovery/execution/authority states, and navigate to evidence inspection. Results require matching query text and request ID.
+
+No source-record result branch appears in this inspected palette. Positive candidate rows show item states, while frontier completeness appears only in the empty branch. `CommandPalette.test.tsx` covers route aliases, permission revocation, foreign/unavailable captures, and keyboard selection for one `case` candidate. It has no same-named route/candidate/source collision test. The palette test mocks `CommandDialog`; Atlas tests separately cover Escape and trigger-focus return. `SearchableList.tsx::SearchableList` filters generic keyed items; its tests cover two unique labels and an empty state, not typed row actions or preview.
+
+This extends [the positive-frontier search study](coherence-05.md), which already isolates completeness beside positive results. The new discriminator is same-name type binding across arrival, locale, and return transitions.
+
+## External evidence and limits
+
+The WAI-ARIA APG [combobox pattern](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/) assigns Enter to the active option and Escape to return to the input. Its [editable list example](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/examples/combobox-autocomplete-list/) scrolls the active descendant into view and gives selection a visible border in forced colors. These are widget patterns, not a measured modal-versus-page comparison. WCAG 2.2's [status-message guidance](https://www.w3.org/WAI/WCAG22/Understanding/status-messages.html) treats “Searching,” counts, and “No results” as status messages. Result records are not status messages, so avoid announcing each inserted row as an alert.
+
+VS Code 1.141.1's [PickerQuickAccessProvider](https://github.com/microsoft/vscode/blob/1.141.1/src/vs/platform/quickinput/browser/pickerQuickAccess.ts#L145-L163) cancels prior requests, marks slow providers busy, and preserves the active fast item as slower results arrive. The matching [`quickAccess.test.ts`](https://github.com/microsoft/vscode/blob/1.141.1/src/vs/workbench/test/browser/quickAccess.test.ts#L288-L355) checks fast/slow providers and cancellation after successive queries. It does not cover type collisions, locale, or assistive technology. The [reported Escape defect](https://github.com/microsoft/vscode/issues/341467) describes 14/14 automated reproductions on Linux X11 when a preview editor is disposed before restore. This is a bounded user report, not an independent reproduction or a PolicyOS finding.
+
+## Proposed interaction and discriminator
+
+Use `Transit relief` with three same-title hits. The route targets Run R7. A `case` candidate has `discovery=recall_unmeasured`, `execution=not_established`, and `authority=bridge_missing`. A city budget source for 2025 Q2 is stale. Its provider arrives late, then reports unavailable. Start with focus in the input. Arrow keys highlight by stable `(kind, ref, scope)`, never by current position. Late insertion leaves the selected identity in place. Enter opens the exact route or inspection record. If a row disappears or loses access, clear selection, announce why, and make Enter a no-op.
+
+Back from preview restores query, scope, scroll, and selected identity when still available. Escape on results closes the palette and returns focus to its invoking control. Locale changes rerender labels and synonyms while preserving the canonical selected identity. If it no longer resolves, clear selection. At 320 CSS pixels and 200% zoom, keep kind, scope, status, and focus visible without color alone. Reduced motion preserves the same information and actions.
+
+Compare the compact modal with grouped results and preview using 240 records, 80 per type, and 30 known-target tasks. Include 12 same-name collisions, delayed/out-of-order results, the stale source, an unavailable scope, and a locale change. Record exact type/ref/action, key operations, scrolling, and status readback. Require zero wrong-kind or stale-scope actions. Keep the modal for route tasks only if its p95 keyboard effort beats the grouped surface at that zero-error bar. Grouped results earn candidate/source work if they reduce effort or ambiguity. Reordering an unrelated row is a negative control and must preserve ref and action. Removing the selected candidate must block Enter. This unrun script establishes no human-use benefit.
+
+Pattern pass: P03/P25 require positive frontier detail at its consumer. P04 composes empty, partial, and unavailable states. P05 prevents search selection from granting authority. P10/P38 require collision and removal probes. Unified source search is `absent/unallocated` on this inspected path. Cross-kind focus/action binding is `semantic_test_missing`. A product-wide producer census could narrow the first label. The recommendation is falsified if the existing modal passes arrival, locale, and return controls while matching grouped results on measured effort.

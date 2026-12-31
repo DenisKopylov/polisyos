@@ -1,0 +1,81 @@
+PolicyOS Proprietary License for Reading and Study
+Copyright (c) 2026 Denis Kopylov. All rights reserved except as stated below.
+
+1. Scope
+
+This license applies to the PolicyOS source code, documentation, research
+notes, plans and other original material in this repository to the extent
+that Denis Kopylov (the "Owner") has the right to license them (the
+"Materials"). It also applies to copies supplied with this license.
+Third-party software, data, quotations and other third-party materials
+remain subject to their own terms. A link or citation grants no rights
+in the referenced work.
+
+2. Permission to study
+
+The Owner grants each reader a worldwide, royalty-free, non-exclusive,
+non-transferable permission to read, inspect, study and critique the
+Materials. You may make a private local copy, including by cloning the
+repository, to the extent reasonably necessary for that purpose. You may
+use local text search, code navigation, comparison and static analysis tools
+for that study. You may open the included documentation and research
+readers and run their built-in display, navigation and search functions.
+
+Keep copyright, attribution and license notices intact. Keep your copies
+private. You may communicate your own findings and criticism in your own
+words. This permission does not authorize republication of the Materials.
+
+3. Other uses require prior written permission
+
+Except as expressly allowed above or under section 4, you must obtain
+separate prior written permission from the Owner before doing any of the
+following, even for personal, educational, research or internal purposes:
+
+- building, installing, running, testing, benchmarking, deploying or
+  operating PolicyOS or its components, scripts or services;
+- modifying, adapting, translating or incorporating the Materials into
+  another product, service, workflow, dataset or derivative work;
+- distributing, publishing, selling, licensing, hosting, sharing or otherwise
+  making copies or substantial extracts available to anyone else;
+- supplying the Materials to a third-party analysis service or using them
+  as input to an AI system, for model training, fine-tuning, evaluation,
+  retrieval-augmented generation or creation of a shared index or corpus.
+
+Instructions, examples, accessible endpoints and technical ability to run
+the software do not grant permission. No patent, trademark, endorsement,
+sublicensing or other rights are granted by implication.
+
+4. Independent rights
+
+This license does not restrict rights that applicable law protects
+independently of this license, including applicable exceptions and
+limitations to copyright. It does not claim ownership of facts or ideas
+as such. Rights separately granted under the applicable terms of a hosting
+platform remain in effect within their scope, including GitHub's rights
+and the rights of GitHub users to view and fork a public repository on
+GitHub. A public repository or a fork does not expand the permission to
+run or deploy PolicyOS under this license. A separate written agreement
+with the Owner governs the uses it expressly covers.
+
+5. Compliance, termination and disclaimer
+
+Comply with applicable laws, including export controls and sanctions.
+Permission under section 2 ends if you breach its conditions or exceed
+its scope. In that event, stop relying on this license and remove copies
+held solely under it, subject to section 4. Failure to enforce a right
+does not waive it. If any provision is unenforceable, the remaining
+provisions continue to the extent permitted by law.
+
+To the fullest extent permitted by law, the Materials are provided "as is"
+and "as available", without express or implied warranties, including
+merchantability, fitness for a particular purpose, non-infringement,
+accuracy or completeness. To the fullest extent permitted by law, the
+Owner disclaims liability for losses or damages arising from access to
+or use of the Materials.
+
+6. Requests
+
+Request written permission from Denis Kopylov before any use outside
+section 2 unless section 4 applies. Identify the version, proposed activity,
+users, duration and whether copies would be distributed. Silence is not
+permission.

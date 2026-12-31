@@ -1,0 +1,36 @@
+# Publisher-linked shared and follow-up replies
+
+**Decision.** Preserve each question and answer under its official identity. Record publisher-declared common-reply and follow-up relations separately from derived answer-text equality. Equal text is not proof of a publisher link or independent evidence.
+
+The nearest local work covers stale sources, claim-to-passage binding, and evidence scope (`followup.md`, `horizons/archives-03.md`, `horizons/reread-00.md`, `interactions/versions-04.md`). This note addresses how a relation across distinct parliamentary records reaches a PolicyOS claim.
+
+## Confirmed observations
+
+`assembly/scan.py` decodes HTML, normalizes NFC, removes tags, collapses whitespace, and groups response bodies by hash. These are complete counts for the named JSON archive members, but count text matches rather than publisher links or independent support.
+
+| Input | Records / question IDs | Shared-text groups / questions | Groups with differing question-text sets / questions |
+| --- | ---: | ---: | ---: |
+| `qe16.json` | 18,710 / 18,710 | 1,057 / 4,230 | 1,055 / 4,226 |
+| `qe17.json` | 20,920 / 20,920 | 1,062 / 4,086 | 1,061 / 4,084 |
+
+France’s original-language *Journal officiel* defines a star after a deputy’s name as a common reply; starred QE 11085 and QE 11086 retain distinct question records and share the published response. This is a publisher-declared relation, not two independent answers. Sources: [JO common-reply legend](https://questions.assemblee-nationale.fr/static/16/questions/jo/jo_anq_202345.pdf#page=103), [QE 11085](https://questions.assemblee-nationale.fr/dyn/16/questions/QANR5L16QE11085), [QE 11086](https://questions.assemblee-nationale.fr/dyn/16/questions/QANR5L16QE11086), and [JO question pages](https://questions.assemblee-nationale.fr/static/16/questions/jo/jo_anq_202345.pdf#page=176).
+
+The UK Parliament record for UIN 145810 explicitly says it was “grouped with” UINs 145811 and 145812. The grouping links three question identities to an answer event; it does not show that one answer establishes every proposition raised across them. ([UK Parliament, UIN 145810](https://questions-statements.parliament.uk/written-questions/detail/2021-01-29/145810))
+
+A different UK pattern is an explicit continuation with changed scope. UIN 165271 asks how many people applied for a Voter Authority Certificate, how many applications were rejected, and whether the Department estimated how many voters would need one. UIN 183128 says it follows the answer to UIN 165271, then requests photographic-ID ownership estimates in four age bands. The later record is an official follow-up relation, not a repeated instance of the earlier claim. Sources: [UIN 165271](https://questions-statements.parliament.uk/written-questions/detail/2023-03-14/165271) and [UIN 183128](https://questions-statements.parliament.uk/written-questions/detail/2023-04-27/183128).
+
+UIN 183128 cites a Cabinet Office survey conducted by IFF Research in 2021 with 8,500 eligible adults in England, Scotland, and Wales. The reported headline ownership bands differ from the requested 18–24, 25–60, 60–70, and over-70 bins, so the exact breakdown remains unverified in the inspected report. Annex A lists 18–24 sample and effective sample sizes, not ownership shares. The GOV.UK publication links full data tables, which were not inspected. The report is a distinct source reused by the follow-up, not new evidence produced by it. IFF is the contractor; Cabinet Office commissioned the study. Sources: [Cabinet Office survey publication and linked data tables](https://www.gov.uk/government/publications/voter-identification-photographic-id-ownership-in-great-britain) and [IFF Research report, Annex A](https://assets.publishing.service.gov.uk/media/609a5105d3bf7f2886e29f44/Photographic_ID_research-_headline_findings_report.pdf#page=15).
+
+## Inference and proposal
+
+There is an actual PolicyOS path for existing lineage and claims. `LineageService.build_for_artifact_ids` resolves CAS artifact dependencies and `GET /api/v1/lineage/{id}` exposes that lineage. `build_runtime_claim_registry` binds evidence refs to claims, and `decision_artifact_quality._runtime_claim_registry_issues` consumes registry issues. Fabric’s `trace_claim_origin` can traverse emitted edges, but the lineage reference says runtime producers are not automatically connected to those graph nodes. In the inspected paths I found no producer for parliamentary group or follow-up relations and no typed relation bound into a claim. This scoped publisher-link-to-claim integration is **absent/unallocated**; the existing CAS and claim-registry path is real, but does not yet carry this relation.
+
+Keep three facts distinct: `publisher_common_reply` is an official publication relation, `content_equivalent` is answer-text equality, and common lineage counts for support deduplication only when a verifier establishes that the same underlying evidence artifact supports the same scoped claim. A shared CAS ancestor alone may be storage, a schema, or other context, so it is not evidence lineage. `followup_to` records a continuation while preserving the scope change. Extend the existing path rather than deduplicating answers. Bind relation edges to official record IDs, source edition, provenance, answerer, question and answer times, and exact content profile. An official answer proves what an institution published in that procedure, not policy effectiveness or causal impact. The Assembly says written answers generally have no legal force, with a tax exception ([Assemblée nationale, written questions procedure](https://questions.assemblee-nationale.fr/dyn/synthese/fonctionnement-assemblee-nationale/evaluation-politiques-publiques-controle-gouvernement/les-questions)).
+
+Show one row per UIN or QE ID. Render publisher-declared grouping, text equality, and follow-up links as distinct, traceable relations. Let users open the related answer and cited report. Preserve uncertainty when the source is missing or its population, time, or requested bins do not match. Reuse of one ministerial answer must not increase the count of independent support.
+
+A distinguishing negative control removes only the UK publisher grouping: the equal-text match remains, while publisher grouping becomes `not_established`. Conversely, change one sentence and retain the official grouping: `publisher_common_reply` remains while exact `content_equivalent` breaks. For UIN 165271 → 183128, removing the survey must preserve `followup_to` but limit the age claim; keeping the report still leaves the four requested bins unsupported. An unrelated claim should remain unchanged when only relation metadata changes.
+
+The recommendation is falsified if an existing claim consumer already preserves these distinctions and rejects the same missing-link and scope-mismatch cases. No product test or replay was run.
+
+**Pattern pass.** P02/P03: relation producer-to-claim bridge and visible surface. P04/P05: status and authority. P07/P08: source edition and distinct time roles. P10/P14: scope adequacy and evidence independence. P35: counts have named complete archive denominators. P37/P38: relation provenance and a distinguishing removal control.

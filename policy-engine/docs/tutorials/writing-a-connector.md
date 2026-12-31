@@ -11,9 +11,11 @@ Related how-to: [Add Data Source](../how-to/add-data-source.md). Related referen
     The previous revision recorded a dry-run connector scaffold and imports of
     `WorldBankConnector` / `HTTPConnectorBase` in the environment used at that
     time. This is not a receipt that the full tutorial or its tests were run.
-    Source paths were read at pin `bafca83bff9ff49eef1466bc491a8420b5cd1dbb`;
-    the production implementation under `src/polisyos/` has not changed since
-    that pin. The examples and tests were not run for this documentation refresh.
+    Source paths were read at pin `bafca83bff9ff49eef1466bc491a8420b5cd1dbb`.
+    The current checkout has changes in the connector implementation since that
+    pin, so this historical review does not establish that the code example
+    matches the current contract. The example and tests were not run for this
+    documentation refresh.
 
 This walkthrough does not cover every edge case in the connector platform. Its
 goal is to assemble a minimal production-shaped connector, register it in the

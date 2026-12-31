@@ -1,5 +1,5 @@
 site_name: PolicyOS Documentation
-site_description: AI-driven Policy Simulation System using JAX and Unified Data Fabric
+site_description: Policy design, evidence, simulation and the conditions for issuing or revising a recommendation.
 site_url: https://deniskopylov.github.io/polisyos/
 site_dir: _build/site
 repo_url: https://github.com/DenisKopylov/polisyos

@@ -1,0 +1,31 @@
+# A post-repeal control retains its cap history
+
+**Decision.** Should “never treated” in a post-1995 NMSL estimate mean no state limit increase after repeal, or no historical federal cap? Keep these contrasts separate. Estimate state and road-level uptake from US history. Treat withdrawal after the shared 1974–1995 cap history as a distinct target. A post-repeal control cannot stand for a never-cap place.
+
+## Confirmed record
+
+The 1995 National Highway System Designation Act repealed 23 U.S.C. §154 and its related federal compliance provision. The repeal applied to states on December 8, 1995, ten days after enactment, unless a state with a legislature out of session declared a later date before then. In that case it took effect 60 days after the legislature next convened. FHWA’s Q&A says most states needed their own action to change maximum limits, some could revert automatically, and states could retain existing limits. ([Public Law 104-59, §205(d)](https://www.govinfo.gov/content/pkg/PLAW-104publ59/pdf/PLAW-104publ59.pdf#page=11), [FHWA repeal Q&A](https://www.fhwa.dot.gov/legsregs/nhsqa.html))
+
+The 55-mph federal regime began in 1974. In 1987, states could set 65 mph on selected rural Interstate sections. Farmer, Retting, and Lund compared 24 states that raised Interstate limits after repeal with seven that did not. They reported 15% higher Interstate fatalities and a 17% higher rate after accounting for vehicle miles traveled. Deaths on other roads were essentially unchanged. ([Farmer et al., 1999](https://pubmed.ncbi.nlm.nih.gov/10440551/))
+
+Friedman, Hedeker, and Richter used Poisson mixed regression on 1990–2005 data and estimated +3.23% fatalities on all roads and +9.10% on rural Interstates associated with raised limits. Their table’s 10-state 65-mph “expansion with no change” group expanded the 1987–88 allowance from limited sections to most or all rural Interstate sections after repeal. Classify it as unchanged maximum with expanded coverage. ([Friedman et al., 2009, Tables 1–2](https://pmc.ncbi.nlm.nih.gov/articles/PMC2724439/)) Utah’s 1992–1999 time-series study found different dates by road class, with rural non-Interstate changes extending through 1997. It found adverse shifts in some crash categories and no major overall effect across Utah highways. ([Vernon et al., 2004](https://www.sciencedirect.com/science/article/abs/pii/S0001457502001513))
+
+FARS is a census of qualifying fatal crashes on public trafficways with death within 30 days, covering the 50 states, DC, and Puerto Rico since 1975. It does not supply the full-crash universe or VMT denominator, and posted limits do not show realized speeds. The studies overlap in periods and fatality outcomes, which limits their independence as replications. ([NHTSA FARS scope](https://www.nhtsa.gov/crash-data-systems/fatality-analysis-reporting-system))
+
+## Local path and inference
+
+`policy-engine/src/polisyos/foundry/methods/catalog/causal/did.py::_staggered_target_contract` accepts integer `treatment_timing` cohorts, defines `-1` as never treated, checks binary treatment against cohort membership, and binds outcome, treatment, timing, unit identities, time index, control, anticipation, and selected periods. `test_did_selected_participation.py::test_fixed_eligible_periods_change_target_and_binding` verifies that selected periods or unit identity change the binding. This is a reuse seam for state or road-level adoption.
+
+Here `never_treated` is relative to the supplied panel. The binding omits prior federal-cap exposure, state repeal dates and acts, posted-limit coverage, and realized speed. For this method contract, the source-to-treatment bridge is `bridge_missing`. This is a method-level finding. `runtime/quality/temporal_policy_baseline.py::TemporalPolicyBaselineRead` has enacted, continued-practice, empty-intervention, and draft simulation arms, while its authority boundary excludes empirical causal validation. Its empty arm is a local candidate simulation.
+
+If the federal date is known but state effective dates conflict or a speed survey is unavailable, keep the legal and behavior gaps separate. Bind repeal applicability by state, state acts, road-level limit dates and coverage, observed speeds, VMT, road class, FARS outcomes, and distinct effective, publication, observation, and data-known times. The output remains candidate evidence with no legal or publication authority.
+
+## Recommendation and discriminator
+
+A single national December 1995 interruption has no untreated US state for the common repeal and mixes that event with state uptake. Reuse staggered DiD for state and road-level limit changes. Support its assumptions about parallel trends, anticipation, and traffic spillovers. Name its estimate as the effect of post-repeal state or road limit increases. Keep withdrawal after prior federal exposure separate and unresolved without a supported comparator. A never-NMSL place needs external transport evidence or a declared structural model.
+
+For a small synthetic discriminator, set pre-period fatalities per 100 million VMT to 10 in two states. After repeal, the unchanged-limit state records 9 and the state adopting a higher limit records 12. The adoption contrast is `(12 − 10) − (9 − 10) = 3` fatalities per 100 million VMT. Both states share cap history, so this estimates uptake within that history. Friedman’s +3.23% all-road and +9.10% rural-Interstate figures are references for its original specification only.
+
+A negative control adds an effective-date record from an unrelated state while holding selected-state acts, road coverage, speeds, VMT, and outcomes fixed. Its target binding and estimate must stay unchanged. Falsify the extension if a persisted consumer already distinguishes uptake from never-cap history, retains legal and exposure bindings, and passes this wrong-state control. This replay was not run.
+
+**Pattern pass.** P05/P10 bound candidate authority and semantic adequacy. P08 separates legal, posting, observation, and data-known times. P14 cautions against counting overlapping FARS analyses as independent. P17/P19 cover traffic spillovers and state-to-road aggregation. P24 requires interpretation that accounts for driver and traffic adaptation.

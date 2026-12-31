@@ -13,18 +13,18 @@ describes the wider design direction.
 
 ## Current end-to-end status
 
-This handbook is a source-inspected map, not an end-to-end acceptance record.
-The implementation maps were inspected at source commit
-`bafca83bff9ff49eef1466bc491a8420b5cd1dbb` on 2026-10-14, while E02 integration
-was still underway. The [E02 documentation snapshot](reference/e02-documentation-snapshot.md)
-records the comparison scope and which selected maps need re-review. A source
-path or cited test identifies evidence to inspect; it does not mean that a test
-was freshly run or that a deployed system was observed.
+Use the [policy design and evidence boundaries](explanation/policy-design-evidence-boundaries.md)
+to distinguish a candidate, a verified result and permission to publish. The
+second cloud exercise ended with a hold. The local follow-up checked specific
+repairs. It did not establish general readiness, an independent evaluation or
+permission to publish. The [work plan and evidence guide](https://github.com/DenisKopylov/polisyos/tree/codex/policyos-unified/materials)
+separates those outcomes and names the remaining checks.
 
-The system is not functional end to end. The maps below describe bounded,
-inspected paths and identify missing bridges. Tutorials are blueprints or
-bounded smoke examples, not demonstrations of a complete policy-analysis,
-justification, or publication chain.
+The [October E02 snapshot](reference/e02-documentation-snapshot.md)
+dates the original implementation maps. Follow each map's own revision
+and evidence scope. Tutorial examples cover bounded paths. Readers can
+study them under the [proprietary study license](https://github.com/DenisKopylov/polisyos/blob/codex/policyos-unified/LICENSE).
+Running the software or tests requires separate permission.
 
 ## Choose a route
 

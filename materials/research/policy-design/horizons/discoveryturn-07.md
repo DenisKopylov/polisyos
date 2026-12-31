@@ -1,0 +1,31 @@
+# When a tool result exposes the next research question
+
+## Decision and observed path
+
+Decide whether post-result re-discovery changes a downstream decision correctly enough to justify its analysis cost. Compare it with all schemas visible at the start and with the existing static shortlist.
+
+In `policy-engine/src/polisyos/scientist/agent/tools/tool_loop.py::run_tool_loop`, definitions are selected once from the original `user` text. Above the threshold, the loop offers top-k definitions; later calls allow only those initial fingerprints. A registered but unselected request is recorded as `tool_not_admitted` without running its handler (719–730, 1012–1024). Fabric sets threshold 24 and max 12. Its Scholar registry has three definitions, so they are all visible today. The 17-tool shortlist and hidden-tool refusal tests use `AsyncMock`; a separate scripted test persists and reloads a result. These establish local behavior, not live performance.
+
+A typed receipt exists: `registry.py::ToolExecutionArtifact` binds run/call, tool definition, arguments, result digest, and status, and has a cold loader. Fabric records receipt refs and passes final text as `tool_research_summary`. Separately, `DecisionReadinessEvaluator.evaluate` consumes a data-readiness report and other typed inputs, and `causal_sections::_populate_decision_readiness` loads a persisted readiness contract. I found no inspected bridge from a post-result question and receipt to recomputed readiness inputs.
+
+This is not evidence of a live route failure. The inspected `nl_pipeline.py` caller omits route budget and operation binding, so Fabric denies non-simulation tool calls without them. The fallback router requires fresh ownership for a changed later wire body before budget reservation. Use local simulation or deterministic replay, and label it accordingly. `autonomy-08` tests full-route removal; `dynpractice-03/04` cover stale inputs and consumer readback. This case isolates newly surfaced questions and hidden-tool reachability.
+
+## Evaluation design
+
+Use matched held-out cases in three arms: all schemas visible initially; static initial top-k; and initial top-k followed, after a persisted result, by one candidate follow-up question and one fresh shortlist. Freeze model, tool definitions, source snapshots, rule, and total per-run input/output token, model-turn, retry, and tool-call caps. Count schema tokens, failed calls, and rediscovery as cost. Report outcomes against each cap.
+
+Hold out structurally relevant tools below initial rank k and at least one genuinely unavailable option or case. A known case contains 100 distinct in-scope records. A frozen test rule requires 90 current records for a specified analyst disposition. The initial visible tool returns 88 and its receipt is persisted. This creates the question whether the other 12 IDs appear in a second signed register. Only a reconciliation tool ranked below k can answer. It returns 12 distinct current IDs. A fresh evaluator should recompute 100/100 and move the test disposition from limited to threshold-satisfied. This test outcome grants no publication authority.
+
+Primary measure: the downstream typed decision after a cold read from a reopened store. Resolve receipt refs, verify tool/argument/result binding, check scope and valid time, recompute the threshold under the frozen rule version, then pass a typed data-readiness input through the existing readiness evaluator and packet reader. Record the question candidate, definition/schema digests, receipt refs, budget use, readiness contract ref, and consumer result. Do not treat the LLM summary or producer-declared status as oracle. Tool-call recall and answer accuracy are secondary.
+
+Include four controls. Remove the first 88/100 receipt; the remaining receipt cannot establish the denominator, so the result stays unknown or limited. Add an inert “search complete” answer with no relevant bound fields; the disposition stays unchanged. Use a correct but stale second-register result; currentness fails. Exhaust the budget before reconciliation or request an option absent from the registry; keep the result unknown or limited.
+
+Freeze the denominator as every assigned case × arm × replicate, including retries, refusals, timeouts, unavailable tools, and exhausted budgets. Stratify by follow-up question present/absent, relevant tool below top-k/visible/unavailable, and current/stale/incomplete evidence.
+
+ToolSandbox’s paper motivates stateful multi-turn evaluation. Its current OSS `Evaluation.evaluate` matches milestone and minefield trajectories and counts turns. A README example checks an ordered tool call, state change, and final response; “insufficient information” cases deliberately withhold needed tools. This gives useful path and abstention checks, not a policy-decision oracle ([paper](https://arxiv.org/abs/2408.04682), [evaluator](https://github.com/apple-aiml-research/ToolSandbox/blob/main/tool_sandbox/common/evaluation.py#L1128-L1186), [example](https://github.com/apple-aiml-research/ToolSandbox#evaluation)). AppWorld’s state tests accept different valid paths while checking side effects. BFCL evaluates AST-checked calls and stateful multi-step behavior. Both support scoring tool behavior beside outcomes; neither supplies this repo’s authority or freshness semantics ([AppWorld](https://arxiv.org/abs/2407.18901), [BFCL](https://proceedings.mlr.press/v267/patil25a.html)).
+
+## Recommendation and limits
+
+Keep the three-tool Scholar path as-is unless held-out evaluation shows a correct downstream state change for below-rank tools at a favorable measured cost. Do not add dynamic capability on recall alone. The recommendation is falsified if rediscovery improves tool or answer recall but cold consumer state stays unchanged, or if inert, stale, unavailable, or budget-exhausted controls change the result.
+
+Pattern pass: P01/P02 identify the missing receipt-to-readiness bridge; P05/P15 keep generated questions candidate-only; P10/P38 require semantic outcomes instead of call/answer proxies; P14/P29 require independent cold recomputation; P35 requires the complete assigned denominator; P37 requires recomputed freshness and completeness predicates. Proposed capability labels: `bridge_missing`, `semantic_test_missing`. This experiment was not run.

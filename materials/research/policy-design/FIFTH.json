@@ -1,0 +1,82 @@
+{
+  "selection": [
+    "Выбор при скудных наблюдениях",
+    "offline selection of best agent from confounded routing, unseen alternatives, uncertainty, minimum safe exploration",
+    "auction of complementary bundles vs task scheduling under expiring permissions and shared quota",
+    "order dependence of late objections, fast assent, async quorum, correction after provisional synthesis",
+    "reliability learning from abstentions, selection into checked cases, trigger independent adjudication",
+    "expertise acquisition when agents share a blind spot"
+  ],
+  "designlab": [
+    "Изобретение и проверка новых мер",
+    "mechanism design, actual public allocation with strategic misreporting",
+    "policy labs and service co-design, prototyping with real people, field test reverses choice",
+    "analogy across unfamiliar domains with disconfirming trial and causal transport, OSS",
+    "set-based design, morphological analysis vs locking into initial frame",
+    "remove, simplify or sunset rules as intervention, observed regulatory stock and interaction effects"
+  ],
+  "federation": [
+    "Границы полномочий в федерации",
+    "Swiss cantonal differences and multilevel referendum veto",
+    "EU directive transposition failed deadline, national and local enforcement",
+    "tribal self-governance compact and co-produced evidence under mixed US agencies",
+    "India finance commission grant conditions translated into gram panchayat execution",
+    "regional aid delegated authority across devolution settlements for youth or employment services"
+  ],
+  "resilience": [
+    "Каскадные последствия и восстановление",
+    "hydropower irrigation city water drought priority with reservoir constraints",
+    "district heat transition and affordability lock-in on incompatible infrastructure",
+    "public transport disruption contingency minimum service and restoration",
+    "shared subcontractor collapse across public portfolios and partial recovery, evidence propagation",
+    "food buffer stock rotation, waste and displacement of market storage"
+  ],
+  "persons": [
+    "От отдельных людей к группам",
+    "deduplication uncertainty across unofficial ID and segmented longitudinal service delivery",
+    "conflicting household definitions in welfare, tax and housing guidance",
+    "changing residency, cross-border use of services, commuters ignored by administrative denominator",
+    "synthetic population calibration preserving rare intersectional households and uncertainty, OSS",
+    "non-coverage of unhoused mobile populations, capture-recapture dependence in official counts"
+  ],
+  "verification": [
+    "Когда результату можно доверять",
+    "differential and metamorphic testing of open microsimulation engines with external data",
+    "empirical model discrepancy audits and residual blindspots under distribution shift",
+    "validation of large stochastic simulation, common random numbers intentional pairing vs cross-replicate dependence, OSS random streams",
+    "why clean CI misses semantic regressions, actual repository mutation testing and equivalence problem",
+    "invariant testing of event sourced projections with lost reordered and duplicated delivery, real reference implementations"
+  ],
+  "broker": [
+    "Архитектура получения знаний",
+    "active schema alignment under semantic ambiguity, ontology matching compared with maintained crosswalks",
+    "field-level unit arithmetic and deflators in policy-relevant data, OSS SDMX and quantity libraries",
+    "multilingual PDF tables header hierarchy footnote and page continuation recovery with abstention",
+    "official revision notices, corrigenda, errata, silent updates and linked coefficient invalidation",
+    "legal reuse conditions changing over time, derived data sharing and revocation, granular evidence path"
+  ],
+  "service": [
+    "Работа с пользователем",
+    "goal ambiguity repair one concise high-value question, avoid leading prompts and preference fabrication",
+    "consequences of policy communication and labeling effects on recipient behavior, field evidence",
+    "value of explanation and user contestability in citizen-facing algorithmic public policy",
+    "multilingual plain-language access and loss of qualifications in summary, evaluation experiment",
+    "progressive disclosure across expert, lay reviewer, decision owner roles, contradictory evidence recall"
+  ],
+  "structure": [
+    "Что определяет причинную структуру",
+    "uncertain graph orientation and causal effect equivalence sets, conservative policy choice",
+    "latent common causes, graph discovery with selection and nonstationarity, validation",
+    "expert elicitation causal structure disagreement vs observed interventions, practical tools",
+    "interacting feedback cycles time aggregation and equilibrium selection",
+    "distribution shift across pilot vs rollout and scaling intensity, capacity-induced confounding"
+  ],
+  "coordination": [
+    "Согласование задач и действий",
+    "municipal spatial planning and dependency cycles across permits, roads, sewerage and land assembly",
+    "multi-year capital programming under inflation and statutory debt cap when projects stretch",
+    "treaty reporting, conditional climate finance and double counting across governments",
+    "interoperability of outcome metrics in pooled health and social care budgets",
+    "outcomes-based contracting and independent verification, gaming incentives vs actual public benefit"
+  ]
+}

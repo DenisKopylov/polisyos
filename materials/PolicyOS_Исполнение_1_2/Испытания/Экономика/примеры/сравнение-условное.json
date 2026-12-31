@@ -1,0 +1,118 @@
+{
+  "schema_version": 1,
+  "label": "Условный демонстрационный набор; все суммы и частоты введены только для примера",
+  "currency": "EUR",
+  "foreign_currency": "USD",
+  "global": {
+    "target_gross_margin": 0.35,
+    "risk_reserve_pct": 0.20,
+    "labor_idle_share": 0.15,
+    "client_budget_cap": 40000,
+    "sensitivity": {
+      "model_multiplier": 1.5,
+      "compute_multiplier": 1.5,
+      "data_price_multiplier": 1.5,
+      "fx_multiplier": 1.1,
+      "human_rate_multiplier": 1.25,
+      "success_probability_drop": 0.10,
+      "activity_multiplier": 2.0,
+      "volume_multiplier": 2.0,
+      "private_infrastructure_multiplier": 1.25
+    }
+  },
+  "costs": {
+    "case_setup_hours": 0.5,
+    "case_setup_rate": 50,
+    "storage_per_case_month": 0.12,
+    "success_probability_per_attempt": 0.85,
+    "max_attempts": 3,
+    "per_attempt": {
+      "model": 1.5,
+      "compute": 1.0,
+      "data_local": 3.0,
+      "data_foreign_amount": 0.5,
+      "data_fx_rate": 0.92,
+      "analyst_hours": 0.55,
+      "analyst_rate": 60,
+      "data_prep_hours": 0.2,
+      "data_prep_rate": 45,
+      "reviewer_hours": 0.2,
+      "reviewer_rate": 70,
+      "other": 0.5
+    }
+  },
+  "deployments": {
+    "shared": {
+      "fixed_contract_month": 100,
+      "support_hours_month": 1.5,
+      "support_rate": 55
+    },
+    "private": {
+      "deployment_hours": 50,
+      "deployment_rate": 70,
+      "infrastructure_month": 400,
+      "ops_hours_month": 5,
+      "ops_rate": 70,
+      "support_hours_month": 3,
+      "support_rate": 55
+    }
+  },
+  "scenarios": [
+    {
+      "name": "Разовая выдача, общее размещение",
+      "mode": "one_off",
+      "placement": "shared",
+      "cases": 5,
+      "months": 1,
+      "retention_months": 12
+    },
+    {
+      "name": "Мониторинг событий, общее размещение",
+      "mode": "event_monitoring",
+      "placement": "shared",
+      "cases": 5,
+      "active_cases": 5,
+      "months": 12,
+      "retention_months": 12,
+      "events_per_case_month": 8,
+      "recompute_share": 0.10,
+      "ingest_cost_per_event": 0.03
+    },
+    {
+      "name": "Проверки интенсивности, общее размещение",
+      "mode": "intensity_monitoring",
+      "placement": "shared",
+      "cases": 5,
+      "active_cases": 5,
+      "months": 12,
+      "retention_months": 12,
+      "checks_per_case_month": 24,
+      "recompute_share": 0.02,
+      "screen_cost_per_check": 0.01
+    },
+    {
+      "name": "Мониторинг событий, частное размещение",
+      "mode": "event_monitoring",
+      "placement": "private",
+      "cases": 5,
+      "active_cases": 5,
+      "months": 12,
+      "retention_months": 12,
+      "events_per_case_month": 8,
+      "recompute_share": 0.10,
+      "ingest_cost_per_event": 0.03
+    },
+    {
+      "name": "Проверки интенсивности, частное размещение",
+      "mode": "intensity_monitoring",
+      "placement": "private",
+      "cases": 5,
+      "active_cases": 5,
+      "months": 12,
+      "retention_months": 12,
+      "checks_per_case_month": 24,
+      "recompute_share": 0.02,
+      "screen_cost_per_check": 0.01
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+# Policy access changes the evidence path before VOI can rank it
+
+## Decision
+
+Should PolicyOS extend measurement value-of-information so each policy action branch carries its own reachable population, comparator, signal law, deadline, and later action menu? Beyond the prior notes on ordinary delay and bounded waiting, this asks how access changes observation and later transitions.
+
+## Confirmed implementation
+
+`SimpleVOIScheduler.prioritize` in `policy-engine/src/polisyos/scientist/methods/search/voi_scheduler.py` ranks compute-stage tickets. Policy Blueprint reporting appends a separate comparison from `scientist/methods/search/measurement_voi.py`. `_signal_options` reuses one loss menu and `P(signal | state)`, while `_rank_request` uses one decision horizon. `MeasurementVOIRankingBinding` in `runtime/quality/acquisition_planner.py` reopens CAS for one exact gap, strategy, and objective. The handoff is advisory and leaves source freshness, version, permission, method, and sample plan unestablished.
+
+The action-sensitive `runtime/quality/rollout_evaluation.py::_study` already derives treated and comparison counts from a selected calendar and checks spillover and result timing. Exchangeability remains an assumption, and its projection does not establish a conducted study or returned effect. The gap is the join from that branch-specific assessment to the measurement signal law and actions reachable after the result.
+
+## Confirmed policy record and comparator evidence
+
+The 2019 DCA for pembrolizumab with chemotherapy names NICE and NHS England agreement managers and calls both co-signatories. It specifies ongoing randomized KEYNOTE-407 as the primary source, overall survival versus chemotherapy as an uncertainty, and says SACT would add no meaningful data in the collection window. NICE’s lifecycle policy calls for the MAA to be signed and started near final guidance. The public DCA exposes no executed signature page, so its terms and signatory roles are documented but the signature mark is not independently verified. [NICE DCA, sections 1–6](https://www.nice.org.uk/guidance/ta770/documents/managed-access-agreement-2#page=1) [NHS England CDF lifecycle](https://www.england.nhs.uk/wp-content/uploads/2024/04/appraisal-and-funding-of-cancer-drugs-from-July-2016.pdf#page=7)
+
+The 2022 TA770 review assessed later trial data and moved the recommendation to routine commissioning while preserving funding for people already treated through the CDF until they and their clinician decide to stop. This is a concrete change in the available transition set. [NICE TA770 review](https://www.nice.org.uk/guidance/ta770)
+
+NICE’s CDF specification permits SACT, ongoing trials, or new studies, with comparator outcomes collected when appropriate. NDRS matches Blueteq CDF patients to SACT and follows up missing or incomplete records. This improves accounting for the selected CDF cohort but does not itself supply an untreated counterfactual. [NICE CDF data-collection specification](https://www.nice.org.uk/Media/Default/About/what-we-do/NICE-guidance/NICE-technology-appraisal-guidance/cancer-drugs-fund/data-collection-specification.pdf#page=1) [NDRS CDF methodology](https://digital.nhs.uk/ndrs/data/data-sets/sact/sact-cdf-methodologies)
+
+Osimertinib TA653 shows the limitation. NICE compared 357 CDF-treated SACT patients with 419 randomized AURA3 participants. Median overall survival was 13.9 versus 26.8 months. Inference: performance-status and prior-therapy differences, plus missing comorbidity and metastasis information, create selection-confounding risk. The committee could not determine why outcomes differed. AURA3 also had 71% crossover from chemotherapy to osimertinib. The observational difference raises a generalisability question but does not identify a causal contrast or establish that managed access changed trial recruitment. [NICE TA653 review, sections 3.2–3.6](https://www.nice.org.uk/guidance/ta653/resources/osimertinib-for-treating-egfr-t790m-mutationpositive-advanced-nonsmallcell-lung-cancer-pdf-82609196975557#page=8)
+
+## Inference from a synthetic rank reversal
+
+Use equally likely states `H` and `L`, a safe fallback worth 0, and a risky action worth +20 in `H` and −20 in `L`. With symmetric signal accuracy `r`, choose the risky action only after a favorable signal. That happens half the time, so EVSI is `10 × (2r − 1)`. A continued randomized trial at `r = 0.90` gives 8 units. CDF observational data at `r = 0.65` gives 3. Routine observational data at `r = 0.55` gives 1. The accuracies are invented. SACT cannot estimate them without a defensible comparator and selection model.
+
+An evidence-only ranking prefers the trial. If CDF access also yields 8 expected immediate units for its eligible cohort, costs 2, and retains its 3-unit signal value, the total is 9. A smaller trial cohort is assigned 1 immediate unit, 8 information units, and 1 delay cost, for 8. Routine access with 8 immediate units, 1 information unit, and 2 cost units totals 7. The route ranking reverses when access and future transitions count. These are decision-mechanics values, not clinical estimates. Real arrangements may combine CDF access and an ongoing RCT, as TA770 did.
+
+## Proposal, authority, and test
+
+Extend the existing typed comparison with a branch key and reachable menu. Reuse rollout evaluation for calendar, treated/comparison counts, and spillover. Bind each branch to its selection rule, comparator, population, arrival time, cost, and authority. Compute `P(signal, arrival | state, branch)` only from supplied or independently verified inputs. Recompute later actions after each signal. Show the causal-comparator limitation beside each route. Keep stale, late, unavailable, or mixed evidence limited. The result remains a recommendation to authorized institutions. PolicyOS cannot authorize treatment, sign agreements, or issue NICE guidance.
+
+A distinguishing synthetic test should enumerate three routes, two states, and two signals against an exact reference calculation. Removing only the randomized comparator must preserve the CDF observation while removing the causal-comparison claim. Increasing the single-arm cohort may improve precision but cannot promote that claim. A late result stays in history but cannot add reachable exercise options for the expired decision. The experiment was not run. Falsify the extension if representative routes never change the population, comparator, arrival law, or later menu relevant to selection.
+
+Pattern pass: P02 for joining study assessment to the choice consumer, P05 for keeping access authority external, P08 for distinct collection and decision times, P10 for semantic adequacy, and P14 for evidence independence. For this branch-sensitive extension, the current state is `implemented_but_not_orchestrated`: rollout assessment exists but measurement VOI does not consume it. Acceptance requires a branch change to alter rank or limitation, with no causal upgrade from sample size alone.

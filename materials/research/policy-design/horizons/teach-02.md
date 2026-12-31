@@ -1,0 +1,35 @@
+# Test Changed-Case Reasoning After Correct Advice with a False Rationale
+
+Candidate research. Source/test review only; no code or participant study was run.
+
+## Decision
+
+Should research measure transfer after a person agrees with a correct assistant answer whose rationale is false? ScenarioWorkbench has no advice feature. Keep its sensitivity preview read-only; one assisted answer establishes neither learned reasoning nor admissibility.
+
+## Confirmed path and gap
+
+`policy-engine/apps/runtime-dashboard/src/features/whatif/ScenarioWorkbench.tsx::ScenarioWorkbench` binds rows to the selected run, manifest, status, baseline, hash, and metric references. In `policy-engine/src/polisyos/runtime/http/services/scenarios.py::ScenarioService.build_metrics`, saved drafts return no rows. Generated previews apply `_metric_multiplier` to baseline values: 0.9 for cost, budget, risk, and latency labels, 1.05 otherwise. The dashboard calls this a “Sensitivity example” and says it does not estimate an intervention effect.
+
+`policy-engine/apps/runtime-dashboard/src/features/whatif/ScenarioWorkbench.test.tsx` checks that label and hides matching cached draft rows. `policy-engine/tests/unit/runtime/http/test_scenarios_api.py::test_create_scenario_draft_is_fetchable` checks draft factors 0.9, 1.0, and 1.1 with empty metrics. These are identity and example-leakage controls. The reviewed `whatif` path has no advice rationale, private first judgment, confidence, or changed-case outcome. I found no reproduced user reasoning error in PolicyOS.
+
+A nearby measurement pattern is `policy-engine/src/polisyos/runtime/quality/operator_comprehension.py::score_trials`, which compares terminal commits with sealed admissible actions and counts unsafe attempts separately. Its paired test, `policy-engine/tests/unit/runtime/quality/test_operator_comprehension.py::test_after_hours_attempt_is_not_commit_and_retrospective_credit_is_refused`, treats a high-confidence unsafe attempt followed by a timeout and blocker as one attempt, zero commits, and `not_established`. This does not bind advice and rationale to a ScenarioWorkbench result; the transfer artifact and UI bridge are missing.
+
+This differs from `followup.md`’s “Как проверить, что пример не попал в записку,” which checks illustrative values leaking into reports, and `interactions/transfer-07.md`, which transfers a safe rule to a changed case. Here the explanation may teach a false cause even when its answer is right.
+
+## HCI evidence
+
+Gajos and Mamykina’s IUI 2022 nutrition studies used separate pre-test, assisted, and concept-matched post-test questions. Recommendation plus explanation improved the immediate choice but not incidental learning in their first study. Explanation without a recommendation improved both learning and decisions. [study, §§3.1–5](https://arxiv.org/html/2202.05402).
+
+The final Spitzer et al. paper is closest to right advice with a wrong reason. In a 160-person architecture-style task, participants saw correct or incorrect explanations and classified different images without AI. Correct-versus-incorrect explanation post-test classification was not significant (p=.085); the incorrect-explanation group still improved from pre-test. LLM-scored reasoning was lower versus advice-only (Holm-adjusted p=.046), but not versus control (p=.241) or correct explanation (p=.104). This supports a specific risk probe, not a general policy-transfer deficit ([published paper, §§4.2–5.3](https://publikationen.bibliothek.kit.edu/1000187130/169645843)).
+
+Buçinca et al. found that eliciting a choice before advice, making advice user-requested, or adding a wait reduced overreliance on incorrect suggestions in a controlled nutrition task with 199 participants, with preference and effort costs. It tested immediate reliance, not learning ([CSCW 2021, §§3.1–4.1](https://arxiv.org/html/2102.09692)). Papenmeier et al. varied model accuracy and explanation fidelity; self-reported trust could diverge from observed acceptance. That classification task had no changed-case transfer measure, so confidence should remain secondary ([IJCAI study](https://andrea.papenmeier.io/res/papers/2019_IJCAI_xAI.pdf)).
+
+## Discriminating probe
+
+The cheap alternative records agreement on the assisted case. A stronger research-only probe uses a sealed synthetic reference model. For 100 visits, baseline missed visits are 20. Let `bus_misses = 20 − 8 × route_reliability` and `hours_misses = 20 − 8 × schedule_conflict`; both inputs are 0–1 and demand has no effect. Use a ±1-visit band on each arm; intervals are separated. In case A, reliability is 1 and schedule conflict is .375, so route gives 12 misses and extended hours 17. Recommend the route correctly, with the false rationale that high demand drives its benefit. In changed case B, retain high demand while reliability is .125 and conflict is 1. Reference outcomes are 19 for route and 12 for hours. Hide advice on B. Applying the false demand rule selects route; transferring the real driver selects hours. These are fixture values, not policy effects.
+
+Include two separate clean advice controls. In case B, give the incorrect route recommendation while bound ranges favor hours; appropriate rejection separates blind following. In another case family, give a correct route recommendation with a sound reliability rationale and an independent synthetic dispatch record confirming availability; a participant who first chose hours may revise to route. This separates blanket rejection. A matched control changes an irrelevant label while the correct action stays the same.
+
+Show the initial judgment first, then recommendation and rationale as distinct content with a clear rationale disclosure; provide accept, revise, and reject actions. On the changed case, show current inputs and status without advice. Record the initial choice and confidence, whether the rationale was opened, the later action, and its stated basis. If ranges overlap, inputs are stale or unavailable, or the result fails its manifest binding, mark it unresolved and exclude it from correctness scores. Preserve source, model, assumptions, time scope, limitation, and textual status; support keyboard and screen-reader use without color-only cues. All judgments remain candidate research data and cannot change admissibility, authority, or publication.
+
+Pattern pass: P04 keeps result, freshness, fidelity, and review status distinct; P05 and P15 keep advice and explanation candidate-only; P10 and P33 require semantic transfer and a negative control; P26 preserves informed human choice; P27 points to the existing comprehension owner. For this capability, `artifact_missing`, `bridge_missing`, and `semantic_test_missing` remain. Falsify the proposal if an existing supported path already binds advice, rationale, pre-advice judgment, changed-case outcome, and wrong-advice rejection under the same uncertainty and authority controls, or if a controlled comparison finds no transfer difference by rationale fidelity while preserving both clean controls. No study was run.

@@ -98,42 +98,42 @@ redundant: `ModeAwareHome` already selects the Clerk page.
 
 | Unit ID | Object / effective path | Evidence | Chain; readiness; maturity | Adoption / owner |
 | --- | --- | --- | --- | --- |
-| `route-welcome` | `/welcome` | [landing route](../../../apps/runtime-dashboard/src/features/landing/route.tsx#L4) | `O/O/O/O/I/M/I/M/M`; `verification_missing`; experimental | `admit_after_refactor`; DS11 |
-| `route-public-decision` | `/public/decisions/:signedId` | [public route](../../../apps/runtime-dashboard/src/features/runs/route.tsx#L112) | `M/M/M/M/I/I/I/M/I`; `contract_only`; experimental | `wrap_then_strangle`; DS12 |
-| `route-app-layout` | `/` provider/layout | [root object](../../../apps/runtime-dashboard/src/app/routes/routes.tsx#L188) | `I/O/O/I/I/I/I/I/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS4 |
-| `route-login` | `/login` | [auth route](../../../apps/runtime-dashboard/src/features/auth/route.tsx#L14) | `M/M/O/M/I/I/I/I/M`; `contract_only`; experimental | `admit_after_refactor`; DS5 |
-| `route-home-mode-aware` | `/` first index | [inline index](../../../apps/runtime-dashboard/src/app/routes/routes.tsx#L194), [mode selector](../../../apps/runtime-dashboard/src/app/routes/ModeAwareHome.tsx#L6) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS4 |
-| `route-home-clerk-duplicate` | `/` second index | [duplicate index](../../../apps/runtime-dashboard/src/features/clerk/route.tsx#L19), [insertion](../../../apps/runtime-dashboard/src/app/routes/routes.tsx#L203) | `I/I/I/I/M/M/M/M/M`; `consumer_missing`; deprecated | `reject`; DS14 |
-| `route-compose` | `/compose` | [composer route](../../../apps/runtime-dashboard/src/features/composer/route.tsx#L17) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `wrap_then_strangle`; DS9 |
-| `route-runs-list` | `/runs` | [runs list](../../../apps/runtime-dashboard/src/features/runs/route.tsx#L178) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS7 |
-| `route-runs-compare` | `/runs/compare` | [compare route](../../../apps/runtime-dashboard/src/features/runs/route.tsx#L189) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS8 |
-| `route-runs-compare-legacy` | `/compare/:runA/:runB` | [legacy compare](../../../apps/runtime-dashboard/src/features/runs/route.tsx#L199) | `I/I/I/I/I/M/I/M/M`; `verification_missing`; deprecated | `wrap_then_strangle`; DS8 |
-| `route-run-report` | `/runs/:runId/report` | [report route](../../../apps/runtime-dashboard/src/features/runs/route.tsx#L209) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS8 |
-| `route-run-deck` | `/runs/:runId/deck` | [deck route](../../../apps/runtime-dashboard/src/features/runs/route.tsx#L219) | `I/I/I/I/I/M/I/M/M`; `verification_missing`; experimental | `admit_after_refactor`; DS8 |
-| `route-run-detail-layout` | `/runs/:runId` layout | [detail object](../../../apps/runtime-dashboard/src/features/runs/route.tsx#L229) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS8 |
-| `route-run-detail-index-redirect` | `/runs/:runId` to `overview` | [index redirect](../../../apps/runtime-dashboard/src/features/runs/route.tsx#L238) | `I/O/O/O/I/M/I/O/O`; `verification_missing`; beta | `admit_as_is`; DS8 |
-| `route-run-overview` | `/runs/:runId/overview` | [tab factory](../../../apps/runtime-dashboard/src/features/runs/route.tsx#L156), [registry](../../../apps/runtime-dashboard/src/app/surfaces/surfaceRegistry.ts#L105) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `wrap_then_strangle`; DS8 |
-| `route-run-causal` | `/runs/:runId/causal` | [registry](../../../apps/runtime-dashboard/src/app/surfaces/surfaceRegistry.ts#L122) | `M/I/I/M/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS8 |
-| `route-run-governance` | `/runs/:runId/governance` | [registry](../../../apps/runtime-dashboard/src/app/surfaces/surfaceRegistry.ts#L139) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `wrap_then_strangle`; DS9 |
-| `route-run-evidence` | `/runs/:runId/evidence` | [registry](../../../apps/runtime-dashboard/src/app/surfaces/surfaceRegistry.ts#L156) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `wrap_then_strangle`; DS8 |
-| `route-run-workflow` | `/runs/:runId/workflow` | [registry](../../../apps/runtime-dashboard/src/app/surfaces/surfaceRegistry.ts#L173) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS8 |
-| `route-run-artifacts` | `/runs/:runId/artifacts` | [registry](../../../apps/runtime-dashboard/src/app/surfaces/surfaceRegistry.ts#L190) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS8 |
-| `route-run-agents` | `/runs/:runId/agents` | [registry](../../../apps/runtime-dashboard/src/app/surfaces/surfaceRegistry.ts#L206) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `wrap_then_strangle`; DS14 |
-| `route-run-debug` | `/runs/:runId/debug` | [registry](../../../apps/runtime-dashboard/src/app/surfaces/surfaceRegistry.ts#L222) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS8 |
-| `route-artifact` | `/artifacts/:artifactId` | [artifact route](../../../apps/runtime-dashboard/src/features/artifacts/route.tsx#L23) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS8 |
-| `route-evidence` | `/evidence` | [evidence route](../../../apps/runtime-dashboard/src/features/evidence/route.tsx#L17) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `wrap_then_strangle`; DS8 |
-| `route-knowledge` | `/knowledge` | [Lex route](../../../apps/runtime-dashboard/src/features/lex/route.tsx#L17) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `wrap_then_strangle`; DS10 |
-| `route-platform` | `/platform` | [platform route](../../../apps/runtime-dashboard/src/features/platform/route.tsx#L17) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS6 |
-| `route-redirect-launch` | `/launch` to `/compose` | [redirect](../../../apps/runtime-dashboard/src/app/routes/routes.tsx#L210) | `O/O/O/O/I/I/I/O/O`; `implemented`; deprecated | `wrap_then_strangle`; DS4 |
-| `route-redirect-sources` | `/sources` to `/evidence` | [redirect](../../../apps/runtime-dashboard/src/app/routes/routes.tsx#L211) | `O/O/O/O/I/I/I/O/O`; `implemented`; deprecated | `wrap_then_strangle`; DS4 |
-| `route-redirect-data` | `/data` to `/evidence` | [redirect](../../../apps/runtime-dashboard/src/app/routes/routes.tsx#L212) | `O/O/O/O/I/I/I/O/O`; `implemented`; deprecated | `wrap_then_strangle`; DS4 |
-| `route-redirect-lex` | `/lex` to `/knowledge` | [redirect](../../../apps/runtime-dashboard/src/app/routes/routes.tsx#L213) | `O/O/O/O/I/I/I/O/O`; `implemented`; deprecated | `wrap_then_strangle`; DS4 |
-| `route-redirect-health` | `/health` to `/platform` | [redirect](../../../apps/runtime-dashboard/src/app/routes/routes.tsx#L214) | `O/O/O/O/I/I/I/O/O`; `implemented`; deprecated | `wrap_then_strangle`; DS4 |
-| `route-catch-all` | `*` silently to `/` | [catch-all](../../../apps/runtime-dashboard/src/app/routes/routes.tsx#L215) | `O/O/O/O/I/M/I/M/M`; `verification_missing`; deprecated | `reject`; DS4 |
+| `route-welcome` | `/welcome` | [landing route](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/landing/route.tsx#L4) | `O/O/O/O/I/M/I/M/M`; `verification_missing`; experimental | `admit_after_refactor`; DS11 |
+| `route-public-decision` | `/public/decisions/:signedId` | [public route](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/route.tsx#L112) | `M/M/M/M/I/I/I/M/I`; `contract_only`; experimental | `wrap_then_strangle`; DS12 |
+| `route-app-layout` | `/` provider/layout | [root object](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/routes/routes.tsx#L188) | `I/O/O/I/I/I/I/I/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS4 |
+| `route-login` | `/login` | [auth route](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/auth/route.tsx#L14) | `M/M/O/M/I/I/I/I/M`; `contract_only`; experimental | `admit_after_refactor`; DS5 |
+| `route-home-mode-aware` | `/` first index | [inline index](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/routes/routes.tsx#L194), [mode selector](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/routes/ModeAwareHome.tsx#L6) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS4 |
+| `route-home-clerk-duplicate` | `/` second index | [duplicate index](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/clerk/route.tsx#L19), [insertion](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/routes/routes.tsx#L203) | `I/I/I/I/M/M/M/M/M`; `consumer_missing`; deprecated | `reject`; DS14 |
+| `route-compose` | `/compose` | [composer route](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/composer/route.tsx#L17) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `wrap_then_strangle`; DS9 |
+| `route-runs-list` | `/runs` | [runs list](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/route.tsx#L178) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS7 |
+| `route-runs-compare` | `/runs/compare` | [compare route](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/route.tsx#L189) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS8 |
+| `route-runs-compare-legacy` | `/compare/:runA/:runB` | [legacy compare](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/route.tsx#L199) | `I/I/I/I/I/M/I/M/M`; `verification_missing`; deprecated | `wrap_then_strangle`; DS8 |
+| `route-run-report` | `/runs/:runId/report` | [report route](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/route.tsx#L209) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS8 |
+| `route-run-deck` | `/runs/:runId/deck` | [deck route](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/route.tsx#L219) | `I/I/I/I/I/M/I/M/M`; `verification_missing`; experimental | `admit_after_refactor`; DS8 |
+| `route-run-detail-layout` | `/runs/:runId` layout | [detail object](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/route.tsx#L229) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS8 |
+| `route-run-detail-index-redirect` | `/runs/:runId` to `overview` | [index redirect](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/route.tsx#L238) | `I/O/O/O/I/M/I/O/O`; `verification_missing`; beta | `admit_as_is`; DS8 |
+| `route-run-overview` | `/runs/:runId/overview` | [tab factory](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/route.tsx#L156), [registry](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/surfaces/surfaceRegistry.ts#L105) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `wrap_then_strangle`; DS8 |
+| `route-run-causal` | `/runs/:runId/causal` | [registry](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/surfaces/surfaceRegistry.ts#L122) | `M/I/I/M/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS8 |
+| `route-run-governance` | `/runs/:runId/governance` | [registry](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/surfaces/surfaceRegistry.ts#L139) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `wrap_then_strangle`; DS9 |
+| `route-run-evidence` | `/runs/:runId/evidence` | [registry](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/surfaces/surfaceRegistry.ts#L156) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `wrap_then_strangle`; DS8 |
+| `route-run-workflow` | `/runs/:runId/workflow` | [registry](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/surfaces/surfaceRegistry.ts#L173) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS8 |
+| `route-run-artifacts` | `/runs/:runId/artifacts` | [registry](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/surfaces/surfaceRegistry.ts#L190) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS8 |
+| `route-run-agents` | `/runs/:runId/agents` | [registry](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/surfaces/surfaceRegistry.ts#L206) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `wrap_then_strangle`; DS14 |
+| `route-run-debug` | `/runs/:runId/debug` | [registry](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/surfaces/surfaceRegistry.ts#L222) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS8 |
+| `route-artifact` | `/artifacts/:artifactId` | [artifact route](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/artifacts/route.tsx#L23) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS8 |
+| `route-evidence` | `/evidence` | [evidence route](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/evidence/route.tsx#L17) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `wrap_then_strangle`; DS8 |
+| `route-knowledge` | `/knowledge` | [Lex route](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/lex/route.tsx#L17) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `wrap_then_strangle`; DS10 |
+| `route-platform` | `/platform` | [platform route](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/platform/route.tsx#L17) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS6 |
+| `route-redirect-launch` | `/launch` to `/compose` | [redirect](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/routes/routes.tsx#L210) | `O/O/O/O/I/I/I/O/O`; `implemented`; deprecated | `wrap_then_strangle`; DS4 |
+| `route-redirect-sources` | `/sources` to `/evidence` | [redirect](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/routes/routes.tsx#L211) | `O/O/O/O/I/I/I/O/O`; `implemented`; deprecated | `wrap_then_strangle`; DS4 |
+| `route-redirect-data` | `/data` to `/evidence` | [redirect](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/routes/routes.tsx#L212) | `O/O/O/O/I/I/I/O/O`; `implemented`; deprecated | `wrap_then_strangle`; DS4 |
+| `route-redirect-lex` | `/lex` to `/knowledge` | [redirect](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/routes/routes.tsx#L213) | `O/O/O/O/I/I/I/O/O`; `implemented`; deprecated | `wrap_then_strangle`; DS4 |
+| `route-redirect-health` | `/health` to `/platform` | [redirect](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/routes/routes.tsx#L214) | `O/O/O/O/I/I/I/O/O`; `implemented`; deprecated | `wrap_then_strangle`; DS4 |
+| `route-catch-all` | `*` silently to `/` | [catch-all](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/routes/routes.tsx#L215) | `O/O/O/O/I/M/I/M/M`; `verification_missing`; deprecated | `reject`; DS4 |
 
 The route-browser axe matrix covers 17 of the 22 leaf patterns; the missing
 five are `/welcome`, the public decision route, legacy compare, run deck, and
-run causal ([route list](../../../apps/runtime-dashboard/e2e/helpers/runtime-dashboard.ts#L102)).
+run causal ([route list](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/e2e/helpers/runtime-dashboard.ts#L102)).
 
 ## Reference Shell Views: Audited 4 Of 4
 
@@ -142,13 +142,13 @@ using the package generated client directly.
 
 | Unit ID | View | Evidence | Chain; readiness; maturity | Adoption / owner |
 | --- | --- | --- | --- | --- |
-| `reference-shell-runs` | Run List | [view](../../../apps/runtime-reference-shell/index.html#L37), [call](../../../apps/runtime-reference-shell/app.js#L183) | `I/I/I/I/I/M/I/M/M`; `verification_missing`; experimental | `admit_after_refactor`; DS3 |
-| `reference-shell-timeline` | Timeline + node graph | [view](../../../apps/runtime-reference-shell/index.html#L81), [calls](../../../apps/runtime-reference-shell/app.js#L197) | `I/I/I/I/I/M/I/M/M`; `verification_missing`; experimental | `admit_after_refactor`; DS3 |
-| `reference-shell-node-debug` | Node Debug | [view](../../../apps/runtime-reference-shell/index.html#L121), [call](../../../apps/runtime-reference-shell/app.js#L220) | `I/I/I/I/I/M/I/M/M`; `verification_missing`; experimental | `admit_after_refactor`; DS3 |
-| `reference-shell-artifacts` | Artifact Inspector | [view](../../../apps/runtime-reference-shell/index.html#L145), [calls](../../../apps/runtime-reference-shell/app.js#L237) | `I/I/I/I/I/M/I/M/M`; `verification_missing`; experimental | `admit_after_refactor`; DS3 |
+| `reference-shell-runs` | Run List | [view](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-reference-shell/index.html#L37), [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-reference-shell/app.js#L183) | `I/I/I/I/I/M/I/M/M`; `verification_missing`; experimental | `admit_after_refactor`; DS3 |
+| `reference-shell-timeline` | Timeline + node graph | [view](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-reference-shell/index.html#L81), [calls](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-reference-shell/app.js#L197) | `I/I/I/I/I/M/I/M/M`; `verification_missing`; experimental | `admit_after_refactor`; DS3 |
+| `reference-shell-node-debug` | Node Debug | [view](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-reference-shell/index.html#L121), [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-reference-shell/app.js#L220) | `I/I/I/I/I/M/I/M/M`; `verification_missing`; experimental | `admit_after_refactor`; DS3 |
+| `reference-shell-artifacts` | Artifact Inspector | [view](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-reference-shell/index.html#L145), [calls](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-reference-shell/app.js#L237) | `I/I/I/I/I/M/I/M/M`; `verification_missing`; experimental | `admit_after_refactor`; DS3 |
 
 Its direct import of `RuntimeApiClient` is visible at
-[app.js line 1](../../../apps/runtime-reference-shell/app.js#L1). This refutes
+[app.js line 1](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-reference-shell/app.js#L1). This refutes
 the master plan's claim that the dashboard is the only live generated-client
 consumer; the dashboard uses `openapi-fetch`, while the diagnostic shell uses
 the generated package class.
@@ -160,23 +160,23 @@ stories. The chain is the feature aggregate at its weakest boundary.
 
 | Unit ID | Files / LOC / tests / stories | Evidence | Chain; readiness; maturity | Adoption / owner |
 | --- | ---: | --- | --- | --- |
-| `feature-artifacts` | 60 / 8,234 / 10 / 2 | [route](../../../apps/runtime-dashboard/src/features/artifacts/route.tsx#L23) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS8 |
-| `feature-auth` | 8 / 298 / 3 / 0 | [route](../../../apps/runtime-dashboard/src/features/auth/route.tsx#L14), [raw session](../../../apps/runtime-dashboard/src/app/auth/authSession.ts#L134) | `M/M/O/M/I/I/I/I/M`; `contract_only`; experimental | `admit_after_refactor`; DS5 |
-| `feature-causal` | 22 / 3,291 / 0 / 0 | [local types](../../../apps/runtime-dashboard/src/features/causal/types.ts#L15), [run consumer](../../../apps/runtime-dashboard/src/features/runs/routes/tabs/CausalTab.tsx#L51) | `M/I/I/M/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS8 |
-| `feature-clerk` | 27 / 4,662 / 3 / 0 | [NL bridge](../../../apps/runtime-dashboard/src/features/clerk/hooks/useClerkNlRun.ts#L24) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `wrap_then_strangle`; DS14 |
-| `feature-collaboration` | 15 / 1,996 / 1 / 0 | [phantom comments](../../../apps/runtime-dashboard/src/features/collaboration/hooks/useComments.ts#L15), [barrel](../../../apps/runtime-dashboard/src/features/collaboration/index.ts#L1) | `M/M/M/M/M/I/M/M/M`; `contract_only`; experimental | `defer`; DS5 |
-| `feature-command-palette` | 3 / 500 / 1 / 0 | [live palette](../../../apps/runtime-dashboard/src/features/commandPalette/CommandPalette.tsx#L1) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS10 |
-| `feature-composer` | 12 / 3,728 / 4 / 0 | [route](../../../apps/runtime-dashboard/src/features/composer/route.tsx#L17), [local readiness](../../../apps/runtime-dashboard/src/features/composer/routes/LaunchRunPage.tsx#L60) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `wrap_then_strangle`; DS9 |
-| `feature-dashboard` | 15 / 2,085 / 1 / 0 | [route](../../../apps/runtime-dashboard/src/features/dashboard/route.tsx#L14) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS7 |
-| `feature-evidence` | 16 / 4,850 / 5 / 0 | [route](../../../apps/runtime-dashboard/src/features/evidence/route.tsx#L17), [offline authority action](../../../apps/runtime-dashboard/src/features/evidence/hooks/useQueuedPromotionDecision.ts#L59) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `wrap_then_strangle`; DS9 |
-| `feature-export` | 6 / 720 / 1 / 1 | [fixture-only trust vocabulary](../../../apps/runtime-dashboard/src/features/export/social/email-fixtures.ts#L1) | `I/I/O/O/M/I/M/M/M`; `consumer_missing`; experimental | `defer`; DS12 |
-| `feature-landing` | 7 / 262 / 0 / 0 | [route](../../../apps/runtime-dashboard/src/features/landing/route.tsx#L4) | `O/O/O/O/I/M/I/M/M`; `verification_missing`; experimental | `admit_after_refactor`; DS11 |
-| `feature-layout-empty` | 0 / 0 / 0 / 0 | [placeholder README](../../../apps/runtime-dashboard/src/features/layout/components/README.md#L1) | `M/M/M/M/M/M/M/M/M`; `contract_only`; experimental | `reject`; DS4 |
-| `feature-lex` | 7 / 1,257 / 3 / 0 | [page](../../../apps/runtime-dashboard/src/features/lex/routes/LexKnowledgeGraphPage.tsx#L93) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `wrap_then_strangle`; DS10 |
-| `feature-onboarding-orphan` | 6 / 652 / 1 / 0 | [local provider](../../../apps/runtime-dashboard/src/features/onboarding/OnboardingProvider.tsx#L14), [barrel](../../../apps/runtime-dashboard/src/features/onboarding/index.ts#L1) | `I/I/I/I/M/I/M/M/M`; `consumer_missing`; experimental | `defer`; DS4 |
-| `feature-platform` | 13 / 1,104 / 2 / 2 | [route](../../../apps/runtime-dashboard/src/features/platform/route.tsx#L17) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS6 |
-| `feature-runs` | 109 / 24,065 / 24 / 3 | [route tree](../../../apps/runtime-dashboard/src/features/runs/route.tsx#L90), [local publication grammar](../../../apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L273) | `M/I/I/M/I/I/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS8 |
-| `feature-whatif` | 11 / 1,057 / 0 / 0 | [live workbench mount](../../../apps/runtime-dashboard/src/features/runs/routes/tabs/OverviewTab.tsx#L462) | `I/I/I/I/I/M/I/M/M`; `verification_missing`; experimental | `wrap_then_strangle`; DS8 |
+| `feature-artifacts` | 60 / 8,234 / 10 / 2 | [route](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/artifacts/route.tsx#L23) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS8 |
+| `feature-auth` | 8 / 298 / 3 / 0 | [route](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/auth/route.tsx#L14), [raw session](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/auth/authSession.ts#L134) | `M/M/O/M/I/I/I/I/M`; `contract_only`; experimental | `admit_after_refactor`; DS5 |
+| `feature-causal` | 22 / 3,291 / 0 / 0 | [local types](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/causal/types.ts#L15), [run consumer](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/routes/tabs/CausalTab.tsx#L51) | `M/I/I/M/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS8 |
+| `feature-clerk` | 27 / 4,662 / 3 / 0 | [NL bridge](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/clerk/hooks/useClerkNlRun.ts#L24) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `wrap_then_strangle`; DS14 |
+| `feature-collaboration` | 15 / 1,996 / 1 / 0 | [phantom comments](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/collaboration/hooks/useComments.ts#L15), [barrel](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/collaboration/index.ts#L1) | `M/M/M/M/M/I/M/M/M`; `contract_only`; experimental | `defer`; DS5 |
+| `feature-command-palette` | 3 / 500 / 1 / 0 | [live palette](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/commandPalette/CommandPalette.tsx#L1) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS10 |
+| `feature-composer` | 12 / 3,728 / 4 / 0 | [route](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/composer/route.tsx#L17), [local readiness](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/composer/routes/LaunchRunPage.tsx#L60) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `wrap_then_strangle`; DS9 |
+| `feature-dashboard` | 15 / 2,085 / 1 / 0 | [route](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/dashboard/route.tsx#L14) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS7 |
+| `feature-evidence` | 16 / 4,850 / 5 / 0 | [route](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/evidence/route.tsx#L17), [offline authority action](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/evidence/hooks/useQueuedPromotionDecision.ts#L59) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `wrap_then_strangle`; DS9 |
+| `feature-export` | 6 / 720 / 1 / 1 | [fixture-only trust vocabulary](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/export/social/email-fixtures.ts#L1) | `I/I/O/O/M/I/M/M/M`; `consumer_missing`; experimental | `defer`; DS12 |
+| `feature-landing` | 7 / 262 / 0 / 0 | [route](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/landing/route.tsx#L4) | `O/O/O/O/I/M/I/M/M`; `verification_missing`; experimental | `admit_after_refactor`; DS11 |
+| `feature-layout-empty` | 0 / 0 / 0 / 0 | [placeholder README](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/layout/components/README.md#L1) | `M/M/M/M/M/M/M/M/M`; `contract_only`; experimental | `reject`; DS4 |
+| `feature-lex` | 7 / 1,257 / 3 / 0 | [page](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/lex/routes/LexKnowledgeGraphPage.tsx#L93) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `wrap_then_strangle`; DS10 |
+| `feature-onboarding-orphan` | 6 / 652 / 1 / 0 | [local provider](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/onboarding/OnboardingProvider.tsx#L14), [barrel](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/onboarding/index.ts#L1) | `I/I/I/I/M/I/M/M/M`; `consumer_missing`; experimental | `defer`; DS4 |
+| `feature-platform` | 13 / 1,104 / 2 / 2 | [route](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/platform/route.tsx#L17) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS6 |
+| `feature-runs` | 109 / 24,065 / 24 / 3 | [route tree](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/route.tsx#L90), [local publication grammar](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L273) | `M/I/I/M/I/I/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS8 |
+| `feature-whatif` | 11 / 1,057 / 0 / 0 | [live workbench mount](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/routes/tabs/OverviewTab.tsx#L462) | `I/I/I/I/I/M/I/M/M`; `verification_missing`; experimental | `wrap_then_strangle`; DS8 |
 
 `features/collaboration`, `features/export`, and `features/onboarding` have no
 production importer outside their own directories. The command-palette
@@ -196,33 +196,33 @@ non-component twelfth family.
 
 | Unit ID | Members / paired axe / stories | Evidence | Chain; readiness; maturity | Adoption / owner |
 | --- | ---: | --- | --- | --- |
-| `ui-primitives-root` | 29 / 29 / 16 | [barrel](../../../apps/runtime-dashboard/src/shared/ui/primitives/index.ts#L1) | `I/O/O/O/I/I/I/M/M`; `verification_missing`; beta | `admit_after_refactor`; DS4 |
-| `ui-compounds-root` | 6 / 6 / 3 | [UI README](../../../apps/runtime-dashboard/src/shared/ui/README.md#L11) | `I/O/O/O/I/I/I/M/M`; `verification_missing`; beta | `admit_after_refactor`; DS4 |
-| `ui-operator-diagnostics` | 1 / 0 / 0 | [component](../../../apps/runtime-dashboard/src/shared/ui/OperatorDiagnosticPanel.tsx#L1) | `I/O/O/O/I/M/I/M/M`; `verification_missing`; experimental | `admit_after_refactor`; DS4 |
-| `ui-authored-text` | 3 / 3 / 1 | [barrel](../../../apps/runtime-dashboard/src/shared/ui/authored-text/index.ts#L1) | `I/O/O/O/I/I/I/M/M`; `verification_missing`; beta | `admit_after_refactor`; DS4 |
-| `ui-compounds` | 15 / 15 / 1 | [barrel](../../../apps/runtime-dashboard/src/shared/ui/compounds/index.ts#L1) | `I/O/O/O/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS4 |
-| `ui-counterfactual` | 10 / 0 / 0 | [barrel](../../../apps/runtime-dashboard/src/shared/ui/counterfactual/index.ts#L1) | `I/O/O/O/I/M/I/M/M`; `verification_missing`; experimental | `wrap_then_strangle`; DS4 |
-| `ui-patterns` | 3 / 3 / 1 | [barrel](../../../apps/runtime-dashboard/src/shared/ui/patterns/index.ts#L1) | `I/O/O/O/I/I/I/M/M`; `verification_missing`; beta | `admit_after_refactor`; DS4 |
-| `ui-quantity` | 5 / 2 / 1 | [types](../../../apps/runtime-dashboard/src/shared/ui/quantity/quantity.types.ts#L1) | `M/I/O/M/I/I/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS4 |
-| `ui-responsive` | 4 / 4 / 0 | [barrel](../../../apps/runtime-dashboard/src/shared/ui/responsive/index.ts#L1) | `I/O/O/O/I/I/I/M/M`; `verification_missing`; experimental | `admit_after_refactor`; DS4 |
-| `ui-temporal` | 5 / 1 / 1 | [barrel](../../../apps/runtime-dashboard/src/shared/ui/temporal/index.ts#L1) | `M/I/O/M/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS4 |
-| `ui-trust-view` | 8 / 0 / 0 | [barrel](../../../apps/runtime-dashboard/src/shared/ui/trust-view/index.ts#L1) | `M/I/O/M/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS4 |
-| `ui-tokens` | 3 token modules / n/a / 2 | [barrel](../../../apps/runtime-dashboard/src/shared/ui/tokens/index.ts#L1) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `wrap_then_strangle`; DS4 |
+| `ui-primitives-root` | 29 / 29 / 16 | [barrel](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/primitives/index.ts#L1) | `I/O/O/O/I/I/I/M/M`; `verification_missing`; beta | `admit_after_refactor`; DS4 |
+| `ui-compounds-root` | 6 / 6 / 3 | [UI README](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/README.md#L11) | `I/O/O/O/I/I/I/M/M`; `verification_missing`; beta | `admit_after_refactor`; DS4 |
+| `ui-operator-diagnostics` | 1 / 0 / 0 | [component](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/OperatorDiagnosticPanel.tsx#L1) | `I/O/O/O/I/M/I/M/M`; `verification_missing`; experimental | `admit_after_refactor`; DS4 |
+| `ui-authored-text` | 3 / 3 / 1 | [barrel](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/authored-text/index.ts#L1) | `I/O/O/O/I/I/I/M/M`; `verification_missing`; beta | `admit_after_refactor`; DS4 |
+| `ui-compounds` | 15 / 15 / 1 | [barrel](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/compounds/index.ts#L1) | `I/O/O/O/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS4 |
+| `ui-counterfactual` | 10 / 0 / 0 | [barrel](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/counterfactual/index.ts#L1) | `I/O/O/O/I/M/I/M/M`; `verification_missing`; experimental | `wrap_then_strangle`; DS4 |
+| `ui-patterns` | 3 / 3 / 1 | [barrel](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/patterns/index.ts#L1) | `I/O/O/O/I/I/I/M/M`; `verification_missing`; beta | `admit_after_refactor`; DS4 |
+| `ui-quantity` | 5 / 2 / 1 | [types](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/quantity/quantity.types.ts#L1) | `M/I/O/M/I/I/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS4 |
+| `ui-responsive` | 4 / 4 / 0 | [barrel](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/responsive/index.ts#L1) | `I/O/O/O/I/I/I/M/M`; `verification_missing`; experimental | `admit_after_refactor`; DS4 |
+| `ui-temporal` | 5 / 1 / 1 | [barrel](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/temporal/index.ts#L1) | `M/I/O/M/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS4 |
+| `ui-trust-view` | 8 / 0 / 0 | [barrel](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/trust-view/index.ts#L1) | `M/I/O/M/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS4 |
+| `ui-tokens` | 3 token modules / n/a / 2 | [barrel](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/tokens/index.ts#L1) | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `wrap_then_strangle`; DS4 |
 
 No family is `stable`: no manual-AT evidence or cadence exists, state and
 story coverage is incomplete, and the paired tests are static axe checks. Of
 64 shared/UI a11y files, 63 invoke axe and the 64th is the structural coverage
 test. Twenty-six implementations lack paired axe coverage. Its allowlist
 admits 25 but omits the new operator diagnostic panel
-([allowlist](../../../apps/runtime-dashboard/src/shared/ui/A11yCoverage.a11y.test.tsx#L8),
-[set assertion](../../../apps/runtime-dashboard/src/shared/ui/A11yCoverage.a11y.test.tsx#L65)),
+([allowlist](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/A11yCoverage.a11y.test.tsx#L8),
+[set assertion](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/A11yCoverage.a11y.test.tsx#L65)),
 so the advertised coverage test is red by construction. A targeted run was
 attempted from a clean tree, but Vitest dependencies were unavailable; no
 install was attempted and the tree remained clean.
 
 Package extraction is also non-mechanical: 23 shared/UI production files
 violate the documented no-API/no-app import boundary
-([authoring rule](../../../apps/runtime-dashboard/src/shared/ui/AUTHORING.md#L16)).
+([authoring rule](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/AUTHORING.md#L16)).
 They span root, authored-text, counterfactual, quantity, temporal, and
 trust-view families; DS4 must sever those imports before package migration.
 
@@ -252,85 +252,85 @@ set, so the union remains 45. A no-call row is not automatically product debt.
 | `api-op-get-analysis-basin-map` | GET `/api/v1/analysis/{analysis_id}/basin/{basin_id}` | NC; DS3 | [operation](../../../schemas/runtime_api_v1.openapi.json#L21440) |
 | `api-op-get-analysis-continuation-branch` | GET `/api/v1/analysis/{analysis_id}/branch/{branch_id}` | NC; DS3 | [operation](../../../schemas/runtime_api_v1.openapi.json#L21706) |
 | `api-op-get-artifact-batch` | POST `/api/v1/artifacts/batch` | NC; DS3 | [operation](../../../schemas/runtime_api_v1.openapi.json#L21971) |
-| `api-op-get-artifact-manifest` | GET `/api/v1/artifacts/{artifact_id}` | SC; DS8 | [call](../../../apps/runtime-dashboard/src/api/hooks/useArtifactManifest.ts#L9) |
-| `api-op-get-artifact-content` | GET `/api/v1/artifacts/{artifact_id}/content` | SC; DS8 | [call](../../../apps/runtime-dashboard/src/api/hooks/useArtifactContent.ts#L16) |
+| `api-op-get-artifact-manifest` | GET `/api/v1/artifacts/{artifact_id}` | SC; DS8 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useArtifactManifest.ts#L9) |
+| `api-op-get-artifact-content` | GET `/api/v1/artifacts/{artifact_id}/content` | SC; DS8 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useArtifactContent.ts#L16) |
 | `api-op-download-artifact-content` | GET `/api/v1/artifacts/{artifact_id}/download` | NC; DS3 | [operation](../../../schemas/runtime_api_v1.openapi.json#L22788) |
-| `api-op-get-artifact-lineage` | GET `/api/v1/artifacts/{artifact_id}/lineage` | SC; DS8 | [call](../../../apps/runtime-dashboard/src/api/hooks/useArtifactLineage.ts#L9) |
-| `api-op-get-artifact-schema` | GET `/api/v1/artifacts/{artifact_id}/schema` | SC; DS8 | [call](../../../apps/runtime-dashboard/src/api/hooks/useArtifactSchema.ts#L9) |
+| `api-op-get-artifact-lineage` | GET `/api/v1/artifacts/{artifact_id}/lineage` | SC; DS8 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useArtifactLineage.ts#L9) |
+| `api-op-get-artifact-schema` | GET `/api/v1/artifacts/{artifact_id}/schema` | SC; DS8 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useArtifactSchema.ts#L9) |
 | `api-op-export-bureaucratic-artifact` | GET `/api/v1/artifacts/{packet_id}/export` | NC; DS3 | [operation](../../../schemas/runtime_api_v1.openapi.json#L23543) |
-| `api-op-render-bureaucratic-artifact` | POST `/api/v1/artifacts/{packet_id}/render` | SC; DS8 | [call](../../../apps/runtime-dashboard/src/api/hooks/useBureaucraticRender.ts#L26) |
-| `api-op-get-auth-me` | GET `/api/v1/auth/me` | SC; DS5 | [raw API-owner call](../../../apps/runtime-dashboard/src/api/hooks/useAuthMe.ts#L44) |
+| `api-op-render-bureaucratic-artifact` | POST `/api/v1/artifacts/{packet_id}/render` | SC; DS8 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useBureaucraticRender.ts#L26) |
+| `api-op-get-auth-me` | GET `/api/v1/auth/me` | SC; DS5 | [raw API-owner call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useAuthMe.ts#L44) |
 | `api-op-estimate-causal-frontier-sae` | POST `/api/v1/control/analytics/sae/causal-frontier` | NC; DS3 | [operation](../../../schemas/runtime_api_v1.openapi.json#L24406) |
-| `api-op-get-control-capabilities` | GET `/api/v1/control/capabilities` | SC; DS10 | [call](../../../apps/runtime-dashboard/src/api/hooks/useCapabilities.ts#L18) |
+| `api-op-get-control-capabilities` | GET `/api/v1/control/capabilities` | SC; DS10 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useCapabilities.ts#L18) |
 | `api-op-list-binding-profiles` | GET `/api/v1/control/data/binding-profiles` | NC; DS3 | [operation](../../../schemas/runtime_api_v1.openapi.json#L24977) |
-| `api-op-get-cache-status` | GET `/api/v1/control/data/cache` | HC; DS3 | [unused hook](../../../apps/runtime-dashboard/src/api/hooks/useCacheStatus.ts#L11) |
-| `api-op-search-data-catalog` | GET `/api/v1/control/data/catalog/search` | SC; DS10 | [call](../../../apps/runtime-dashboard/src/api/hooks/useDataCatalogSearch.ts#L23) |
-| `api-op-list-connectors` | GET `/api/v1/control/data/connectors` | SC; DS15 | [call](../../../apps/runtime-dashboard/src/api/hooks/useConnectors.ts#L12) |
-| `api-op-discover-data-sources` | POST `/api/v1/control/data/discover` | SC; DS15 | [call](../../../apps/runtime-dashboard/src/api/hooks/useDiscoverDataSources.ts#L16) |
-| `api-op-get-data-index-stats` | GET `/api/v1/control/data/index/stats` | SC; DS10 | [call](../../../apps/runtime-dashboard/src/api/hooks/useDataIndexStats.ts#L16) |
-| `api-op-ingest-data` | POST `/api/v1/control/data/ingest` | HC; DS15 | [unused hook](../../../apps/runtime-dashboard/src/api/hooks/useIngestData.ts#L13) |
-| `api-op-preview-fetch-plan` | POST `/api/v1/control/data/preview` | SC; DS15 | [call](../../../apps/runtime-dashboard/src/api/hooks/usePreviewFetchPlan.ts#L12) |
-| `api-op-list-source-profiles` | GET `/api/v1/control/data/profiles` | SC; DS15 | [call](../../../apps/runtime-dashboard/src/api/hooks/useSourceProfiles.ts#L13) |
-| `api-op-list-data-promotion-candidates` | GET `/api/v1/control/data/promotion/candidates` | SC; DS9 | [call](../../../apps/runtime-dashboard/src/api/hooks/useDataPromotionCandidates.ts#L18) |
-| `api-op-approve-data-promotion` | POST `/api/v1/control/data/promotion/{promotion_id}/approve` | SC; DS9 | [call](../../../apps/runtime-dashboard/src/api/hooks/usePromotionDecision.ts#L39) |
-| `api-op-reject-data-promotion` | POST `/api/v1/control/data/promotion/{promotion_id}/reject` | SC; DS9 | [call](../../../apps/runtime-dashboard/src/api/hooks/usePromotionDecision.ts#L63) |
-| `api-op-resolve-data-needs` | POST `/api/v1/control/data/resolve` | SC; DS15 | [call](../../../apps/runtime-dashboard/src/api/hooks/useResolveDataNeeds.ts#L15) |
+| `api-op-get-cache-status` | GET `/api/v1/control/data/cache` | HC; DS3 | [unused hook](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useCacheStatus.ts#L11) |
+| `api-op-search-data-catalog` | GET `/api/v1/control/data/catalog/search` | SC; DS10 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useDataCatalogSearch.ts#L23) |
+| `api-op-list-connectors` | GET `/api/v1/control/data/connectors` | SC; DS15 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useConnectors.ts#L12) |
+| `api-op-discover-data-sources` | POST `/api/v1/control/data/discover` | SC; DS15 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useDiscoverDataSources.ts#L16) |
+| `api-op-get-data-index-stats` | GET `/api/v1/control/data/index/stats` | SC; DS10 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useDataIndexStats.ts#L16) |
+| `api-op-ingest-data` | POST `/api/v1/control/data/ingest` | HC; DS15 | [unused hook](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useIngestData.ts#L13) |
+| `api-op-preview-fetch-plan` | POST `/api/v1/control/data/preview` | SC; DS15 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/usePreviewFetchPlan.ts#L12) |
+| `api-op-list-source-profiles` | GET `/api/v1/control/data/profiles` | SC; DS15 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useSourceProfiles.ts#L13) |
+| `api-op-list-data-promotion-candidates` | GET `/api/v1/control/data/promotion/candidates` | SC; DS9 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useDataPromotionCandidates.ts#L18) |
+| `api-op-approve-data-promotion` | POST `/api/v1/control/data/promotion/{promotion_id}/approve` | SC; DS9 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/usePromotionDecision.ts#L39) |
+| `api-op-reject-data-promotion` | POST `/api/v1/control/data/promotion/{promotion_id}/reject` | SC; DS9 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/usePromotionDecision.ts#L63) |
+| `api-op-resolve-data-needs` | POST `/api/v1/control/data/resolve` | SC; DS15 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useResolveDataNeeds.ts#L15) |
 | `api-op-get-packet-decision-validity` | GET `/api/v1/control/decision-packets/{decision_packet_ref}/decision-validity` | NC; DS3 | [operation](../../../schemas/runtime_api_v1.openapi.json#L28162) |
 | `api-op-publish-decision-validity-event` | POST `/api/v1/control/decision-validity/events` | NC; DS9 | [operation](../../../schemas/runtime_api_v1.openapi.json#L28417) |
-| `api-op-get-control-job-status` | GET `/api/v1/control/jobs/{job_id}` | SC; DS14 | [call](../../../apps/runtime-dashboard/src/api/hooks/useControlJobStatus.ts#L14) |
-| `api-op-get-lex-graph-stats` | GET `/api/v1/control/lex/graph/stats` | SC; DS10 | [call](../../../apps/runtime-dashboard/src/api/hooks/useLexGraphStats.ts#L18) |
-| `api-op-search-lex-graph` | POST `/api/v1/control/lex/search` | SC; DS10 | [call](../../../apps/runtime-dashboard/src/api/hooks/useLexSearch.ts#L13) |
-| `api-op-get-lex-pipeline-status` | GET `/api/v1/control/lex/status/{pipeline_id}` | SC; DS10 | [call](../../../apps/runtime-dashboard/src/api/hooks/useLexPipelineStatus.ts#L14) |
-| `api-op-trigger-lex-pipeline` | POST `/api/v1/control/lex/trigger` | SC; DS10 | [call](../../../apps/runtime-dashboard/src/api/hooks/useLexTrigger.ts#L12) |
-| `api-op-list-llm-profiles` | GET `/api/v1/control/llm/profiles` | SC; DS14 | [call](../../../apps/runtime-dashboard/src/api/hooks/useLlmProfiles.ts#L13) |
+| `api-op-get-control-job-status` | GET `/api/v1/control/jobs/{job_id}` | SC; DS14 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useControlJobStatus.ts#L14) |
+| `api-op-get-lex-graph-stats` | GET `/api/v1/control/lex/graph/stats` | SC; DS10 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useLexGraphStats.ts#L18) |
+| `api-op-search-lex-graph` | POST `/api/v1/control/lex/search` | SC; DS10 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useLexSearch.ts#L13) |
+| `api-op-get-lex-pipeline-status` | GET `/api/v1/control/lex/status/{pipeline_id}` | SC; DS10 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useLexPipelineStatus.ts#L14) |
+| `api-op-trigger-lex-pipeline` | POST `/api/v1/control/lex/trigger` | SC; DS10 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useLexTrigger.ts#L12) |
+| `api-op-list-llm-profiles` | GET `/api/v1/control/llm/profiles` | SC; DS14 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useLlmProfiles.ts#L13) |
 | `api-op-list-control-outbox` | GET `/api/v1/control/outbox` | NC; DS3 | [operation](../../../schemas/runtime_api_v1.openapi.json#L30113) |
-| `api-op-launch-run` | POST `/api/v1/control/runs` | SC; DS9 | [call](../../../apps/runtime-dashboard/src/api/hooks/useLaunchRun.ts#L21) |
-| `api-op-launch-nl-run` | POST `/api/v1/control/runs/nl` | SC; DS14 | [call](../../../apps/runtime-dashboard/src/api/hooks/useLaunchNlRun.ts#L24) |
+| `api-op-launch-run` | POST `/api/v1/control/runs` | SC; DS9 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useLaunchRun.ts#L21) |
+| `api-op-launch-nl-run` | POST `/api/v1/control/runs/nl` | SC; DS14 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useLaunchNlRun.ts#L24) |
 | `api-op-get-run-decision-validity` | GET `/api/v1/control/runs/{run_id}/decision-validity` | NC; DS3 | [operation](../../../schemas/runtime_api_v1.openapi.json#L30851) |
 | `api-op-evaluate-run-feedback` | POST `/api/v1/control/runs/{run_id}/feedback/evaluate` | NC; DS9 | [operation](../../../schemas/runtime_api_v1.openapi.json#L31106) |
 | `api-op-reissue-run` | POST `/api/v1/control/runs/{run_id}/reissue` | NC; DS9 | [operation](../../../schemas/runtime_api_v1.openapi.json#L31359) |
 | `api-op-list-control-workers` | GET `/api/v1/control/workers` | NC; DS3 | [operation](../../../schemas/runtime_api_v1.openapi.json#L31612) |
 | `api-op-get-run-compare` | GET `/api/v1/debug/runs/{left_run_id}/compare/{right_run_id}` | NC; DS3 | [operation](../../../schemas/runtime_api_v1.openapi.json#L31858) |
 | `api-op-get-run-equilibria` | GET `/api/v1/debug/runs/{run_id}/equilibria` | NC; DS3 | [operation](../../../schemas/runtime_api_v1.openapi.json#L32162) |
-| `api-op-get-run-errors` | GET `/api/v1/debug/runs/{run_id}/errors` | SC; DS8 | [call](../../../apps/runtime-dashboard/src/api/hooks/useRunErrors.ts#L13) |
+| `api-op-get-run-errors` | GET `/api/v1/debug/runs/{run_id}/errors` | SC; DS8 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useRunErrors.ts#L13) |
 | `api-op-get-run-feedback` | GET `/api/v1/debug/runs/{run_id}/feedback` | NC; DS3 | [operation](../../../schemas/runtime_api_v1.openapi.json#L32729) |
-| `api-op-get-governance-debug` | GET `/api/v1/debug/runs/{run_id}/governance` | SC; DS9 | [call](../../../apps/runtime-dashboard/src/api/hooks/useGovernanceDebug.ts#L13) |
-| `api-op-get-node-debug` | GET `/api/v1/debug/runs/{run_id}/nodes/{alias}` | SC; DS8 | [call](../../../apps/runtime-dashboard/src/api/hooks/useNodeDebug.ts#L9) |
+| `api-op-get-governance-debug` | GET `/api/v1/debug/runs/{run_id}/governance` | SC; DS9 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useGovernanceDebug.ts#L13) |
+| `api-op-get-node-debug` | GET `/api/v1/debug/runs/{run_id}/nodes/{alias}` | SC; DS8 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useNodeDebug.ts#L9) |
 | `api-op-analyze-fabric-impact` | POST `/api/v1/fabric/impact` | NC; DS3 | [operation](../../../schemas/runtime_api_v1.openapi.json#L33728) |
 | `api-op-get-fabric-quality-batch` | POST `/api/v1/fabric/quality/batch` | NC; DS3 | [operation](../../../schemas/runtime_api_v1.openapi.json#L34098) |
 | `api-op-get-fabric-run-replay` | GET `/api/v1/fabric/runs/{run_id}/replay` | NC; DS3 | [operation](../../../schemas/runtime_api_v1.openapi.json#L34456) |
 | `api-op-get-fabric-source-scorecards` | GET `/api/v1/fabric/source-scorecards` | NC; DS3 | [operation](../../../schemas/runtime_api_v1.openapi.json#L34813) |
 | `api-op-get-fabric-trust-batch` | POST `/api/v1/fabric/trust/batch` | NC; DS3 | [operation](../../../schemas/runtime_api_v1.openapi.json#L35057) |
-| `api-op-runtime-api-health` | GET `/api/v1/health` | SC; DS6 | [call](../../../apps/runtime-dashboard/src/api/hooks/useHealth.ts#L15) |
-| `api-op-get-lineage-batch` | POST `/api/v1/lineage/batch` | HC; DS3 | [unused hook](../../../apps/runtime-dashboard/src/shared/ui/quantity/useLineageBatch.ts#L29) |
-| `api-op-get-lineage` | GET `/api/v1/lineage/{lineage_id}` | SC; DS8 | [call](../../../apps/runtime-dashboard/src/shared/ui/quantity/useLineage.ts#L20) |
-| `api-op-export-lineage-openlineage` | GET `/api/v1/lineage/{lineage_id}/export/openlineage` | SC; DS3 | [dynamic call](../../../apps/runtime-dashboard/src/shared/ui/quantity/useLineage.ts#L51) |
-| `api-op-export-lineage-prov` | GET `/api/v1/lineage/{lineage_id}/export/prov` | SC; DS3 | [dynamic call](../../../apps/runtime-dashboard/src/shared/ui/quantity/useLineage.ts#L51) |
+| `api-op-runtime-api-health` | GET `/api/v1/health` | SC; DS6 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useHealth.ts#L15) |
+| `api-op-get-lineage-batch` | POST `/api/v1/lineage/batch` | HC; DS3 | [unused hook](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/quantity/useLineageBatch.ts#L29) |
+| `api-op-get-lineage` | GET `/api/v1/lineage/{lineage_id}` | SC; DS8 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/quantity/useLineage.ts#L20) |
+| `api-op-export-lineage-openlineage` | GET `/api/v1/lineage/{lineage_id}/export/openlineage` | SC; DS3 | [dynamic call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/quantity/useLineage.ts#L51) |
+| `api-op-export-lineage-prov` | GET `/api/v1/lineage/{lineage_id}/export/prov` | SC; DS3 | [dynamic call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/quantity/useLineage.ts#L51) |
 | `api-op-compute-mobility-bounds` | POST `/api/v1/mobility/bounds` | NC; DS3 | [operation](../../../schemas/runtime_api_v1.openapi.json#L37121) |
 | `api-op-estimate-mobility` | POST `/api/v1/mobility/estimate` | NC; DS3 | [operation](../../../schemas/runtime_api_v1.openapi.json#L37429) |
 | `api-op-get-mobility-report` | GET `/api/v1/mobility/reports/{artifact_id}` | NC; DS3 | [operation](../../../schemas/runtime_api_v1.openapi.json#L37826) |
 | `api-op-get-mobility-report-bounds` | GET `/api/v1/mobility/reports/{artifact_id}/bounds` | NC; DS3 | [operation](../../../schemas/runtime_api_v1.openapi.json#L38102) |
 | `api-op-get-mobility-report-diagnostics` | GET `/api/v1/mobility/reports/{artifact_id}/diagnostics` | NC; DS3 | [operation](../../../schemas/runtime_api_v1.openapi.json#L38376) |
-| `api-op-list-runs` | GET `/api/v1/runs` | SC; DS7 | [call](../../../apps/runtime-dashboard/src/api/hooks/useRuns.ts#L27) |
+| `api-op-list-runs` | GET `/api/v1/runs` | SC; DS7 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useRuns.ts#L27) |
 | `api-op-get-runs-batch` | POST `/api/v1/runs/batch` | NC; DS3 | [operation](../../../schemas/runtime_api_v1.openapi.json#L38975) |
-| `api-op-compare-runs` | GET `/api/v1/runs/compare` | SC; DS8 | [call](../../../apps/runtime-dashboard/src/api/hooks/useCompareRuns.ts#L29) |
-| `api-op-get-run-details` | GET `/api/v1/runs/{run_id}` | SC; DS8 | [call](../../../apps/runtime-dashboard/src/api/hooks/useRunDetails.ts#L24) |
-| `api-op-get-run-agents` | GET `/api/v1/runs/{run_id}/agents` | SC; DS14 | [call](../../../apps/runtime-dashboard/src/api/hooks/useRunAgents.ts#L13) |
-| `api-op-get-run-compare-candidates` | GET `/api/v1/runs/{run_id}/compare-candidates` | SC; DS8 | [call](../../../apps/runtime-dashboard/src/api/hooks/useCompareRuns.ts#L56) |
-| `api-op-get-run-evidence-context` | GET `/api/v1/runs/{run_id}/evidence-context` | SC; DS8 | [call](../../../apps/runtime-dashboard/src/api/hooks/useRunEvidenceContext.ts#L13) |
-| `api-op-get-run-fabric-decision-data` | GET `/api/v1/runs/{run_id}/fabric-decision-data` | HC; DS8 | [unused hook](../../../apps/runtime-dashboard/src/api/hooks/useRunFabricDecisionData.ts#L23) |
-| `api-op-get-run-lineage` | GET `/api/v1/runs/{run_id}/lineage` | SC; DS8 | [call](../../../apps/runtime-dashboard/src/api/hooks/useRunLineage.ts#L21) |
-| `api-op-get-run-counterfactual-metrics` | GET `/api/v1/runs/{run_id}/metrics` | SC; DS8 | [call](../../../apps/runtime-dashboard/src/api/hooks/useCounterfactualMetrics.ts#L30) |
-| `api-op-get-run-nodes` | GET `/api/v1/runs/{run_id}/nodes` | SC; DS8 | [call](../../../apps/runtime-dashboard/src/api/hooks/useRunNodes.ts#L13) |
+| `api-op-compare-runs` | GET `/api/v1/runs/compare` | SC; DS8 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useCompareRuns.ts#L29) |
+| `api-op-get-run-details` | GET `/api/v1/runs/{run_id}` | SC; DS8 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useRunDetails.ts#L24) |
+| `api-op-get-run-agents` | GET `/api/v1/runs/{run_id}/agents` | SC; DS14 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useRunAgents.ts#L13) |
+| `api-op-get-run-compare-candidates` | GET `/api/v1/runs/{run_id}/compare-candidates` | SC; DS8 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useCompareRuns.ts#L56) |
+| `api-op-get-run-evidence-context` | GET `/api/v1/runs/{run_id}/evidence-context` | SC; DS8 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useRunEvidenceContext.ts#L13) |
+| `api-op-get-run-fabric-decision-data` | GET `/api/v1/runs/{run_id}/fabric-decision-data` | HC; DS8 | [unused hook](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useRunFabricDecisionData.ts#L23) |
+| `api-op-get-run-lineage` | GET `/api/v1/runs/{run_id}/lineage` | SC; DS8 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useRunLineage.ts#L21) |
+| `api-op-get-run-counterfactual-metrics` | GET `/api/v1/runs/{run_id}/metrics` | SC; DS8 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useCounterfactualMetrics.ts#L30) |
+| `api-op-get-run-nodes` | GET `/api/v1/runs/{run_id}/nodes` | SC; DS8 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useRunNodes.ts#L13) |
 | `api-op-create-run-production-approval` | POST `/api/v1/runs/{run_id}/production-approval` | NC; DS9 | [operation](../../../schemas/runtime_api_v1.openapi.json#L43867) |
-| `api-op-get-run-quantities` | GET `/api/v1/runs/{run_id}/quantities` | HC; DS8 | [unused hook](../../../apps/runtime-dashboard/src/api/hooks/useRunQuantities.ts#L21) |
-| `api-op-list-run-scenarios` | GET `/api/v1/runs/{run_id}/scenarios` | SC; DS8 | [call](../../../apps/runtime-dashboard/src/api/hooks/useScenarioCapabilities.ts#L35) |
+| `api-op-get-run-quantities` | GET `/api/v1/runs/{run_id}/quantities` | HC; DS8 | [unused hook](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useRunQuantities.ts#L21) |
+| `api-op-list-run-scenarios` | GET `/api/v1/runs/{run_id}/scenarios` | SC; DS8 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useScenarioCapabilities.ts#L35) |
 | `api-op-create-run-scenario` | POST `/api/v1/runs/{run_id}/scenarios` | NC; DS8 | [operation](../../../schemas/runtime_api_v1.openapi.json#L45278) |
-| `api-op-get-run-timeline` | GET `/api/v1/runs/{run_id}/timeline` | SC; DS8 | [call](../../../apps/runtime-dashboard/src/api/hooks/useRunTimeline.ts#L21) |
-| `api-op-get-run-workflow` | GET `/api/v1/runs/{run_id}/workflow` | SC; DS8 | [call](../../../apps/runtime-dashboard/src/api/hooks/useRunWorkflow.ts#L13) |
-| `api-op-get-scenario-manifest` | GET `/api/v1/scenarios/{scenario_id}` | HC; DS8 | [unused hook](../../../apps/runtime-dashboard/src/api/hooks/useScenarioManifest.ts#L28) |
-| `api-op-get-scenario-capabilities` | GET `/api/v1/scenarios/{scenario_id}/capabilities` | HC; DS8 | [unused hook](../../../apps/runtime-dashboard/src/api/hooks/useScenarioCapabilities.ts#L62) |
-| `api-op-get-temporal-capabilities` | GET `/api/v1/temporal/capabilities` | SC; DS18 | [call](../../../apps/runtime-dashboard/src/api/hooks/useTemporalRange.ts#L25) |
+| `api-op-get-run-timeline` | GET `/api/v1/runs/{run_id}/timeline` | SC; DS8 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useRunTimeline.ts#L21) |
+| `api-op-get-run-workflow` | GET `/api/v1/runs/{run_id}/workflow` | SC; DS8 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useRunWorkflow.ts#L13) |
+| `api-op-get-scenario-manifest` | GET `/api/v1/scenarios/{scenario_id}` | HC; DS8 | [unused hook](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useScenarioManifest.ts#L28) |
+| `api-op-get-scenario-capabilities` | GET `/api/v1/scenarios/{scenario_id}/capabilities` | HC; DS8 | [unused hook](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useScenarioCapabilities.ts#L62) |
+| `api-op-get-temporal-capabilities` | GET `/api/v1/temporal/capabilities` | SC; DS18 | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useTemporalRange.ts#L25) |
 | `api-op-health` | GET `/health` | NC; DS6 | [operation](../../../schemas/runtime_api_v1.openapi.json#L48156) |
 | `api-op-ready` | GET `/ready` | NC; DS6 | [operation](../../../schemas/runtime_api_v1.openapi.json#L48369) |
 
@@ -348,18 +348,18 @@ tenth call is recorded but is not a production unit.
 
 | Unit ID | Purpose | Evidence | Profile / owner |
 | --- | --- | --- | --- |
-| `raw-fetch-auth-refresh` | refresh session | [call](../../../apps/runtime-dashboard/src/app/auth/authSession.ts#L172) | AF; `admit_after_refactor`; DS5 |
-| `raw-fetch-auth-initial` | authenticated initial request | [call](../../../apps/runtime-dashboard/src/app/auth/authSession.ts#L279) | AF; `admit_after_refactor`; DS5 |
-| `raw-fetch-auth-replay` | replay after refresh | [call](../../../apps/runtime-dashboard/src/app/auth/authSession.ts#L312) | AF; `admit_after_refactor`; DS5 |
-| `raw-fetch-flag-manifest` | remote feature manifest | [call](../../../apps/runtime-dashboard/src/app/providers/FeatureFlagProvider.tsx#L68) | AF; `admit_after_refactor`; DS5 |
-| `raw-fetch-collab-activity` | phantom activity GET | [call](../../../apps/runtime-dashboard/src/features/collaboration/hooks/useActivityFeed.ts#L16) | `M/M/M/M/M/M/M/M/M`; `producer_missing`; `defer`; DS5 |
-| `raw-fetch-collab-comments-get` | phantom comments GET | [call](../../../apps/runtime-dashboard/src/features/collaboration/hooks/useComments.ts#L15) | same; `producer_missing`; `defer`; DS5 |
-| `raw-fetch-collab-comment-post` | phantom comment POST | [call](../../../apps/runtime-dashboard/src/features/collaboration/hooks/useComments.ts#L27) | same; `producer_missing`; `defer`; DS5 |
-| `raw-fetch-collab-resolve` | phantom resolve POST | [call](../../../apps/runtime-dashboard/src/features/collaboration/hooks/useComments.ts#L47) | same; `producer_missing`; `defer`; DS5 |
-| `raw-fetch-telemetry` | beacon fallback POST | [call](../../../apps/runtime-dashboard/src/shared/telemetry/pipeline.ts#L74) | AF; `defer`; DS12 |
+| `raw-fetch-auth-refresh` | refresh session | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/auth/authSession.ts#L172) | AF; `admit_after_refactor`; DS5 |
+| `raw-fetch-auth-initial` | authenticated initial request | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/auth/authSession.ts#L279) | AF; `admit_after_refactor`; DS5 |
+| `raw-fetch-auth-replay` | replay after refresh | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/auth/authSession.ts#L312) | AF; `admit_after_refactor`; DS5 |
+| `raw-fetch-flag-manifest` | remote feature manifest | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/providers/FeatureFlagProvider.tsx#L68) | AF; `admit_after_refactor`; DS5 |
+| `raw-fetch-collab-activity` | phantom activity GET | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/collaboration/hooks/useActivityFeed.ts#L16) | `M/M/M/M/M/M/M/M/M`; `producer_missing`; `defer`; DS5 |
+| `raw-fetch-collab-comments-get` | phantom comments GET | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/collaboration/hooks/useComments.ts#L15) | same; `producer_missing`; `defer`; DS5 |
+| `raw-fetch-collab-comment-post` | phantom comment POST | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/collaboration/hooks/useComments.ts#L27) | same; `producer_missing`; `defer`; DS5 |
+| `raw-fetch-collab-resolve` | phantom resolve POST | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/collaboration/hooks/useComments.ts#L47) | same; `producer_missing`; `defer`; DS5 |
+| `raw-fetch-telemetry` | beacon fallback POST | [call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/telemetry/pipeline.ts#L74) | AF; `defer`; DS12 |
 
 The recording script adds one non-production call at
-[scripts/record-runtime-contracts.mjs:24](../../../apps/runtime-dashboard/scripts/record-runtime-contracts.mjs#L24).
+[scripts/record-runtime-contracts.mjs:24](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/scripts/record-runtime-contracts.mjs#L24).
 
 ## UI-Local Status Vocabularies: Audited 47 Of 47
 
@@ -373,53 +373,53 @@ authority states.
 
 | Unit ID | Definition | Profile | Evidence |
 | --- | --- | --- | --- |
-| `status-auth-session` | `AuthSessionStatus` | OP | [definition](../../../apps/runtime-dashboard/src/app/auth/authSession.ts#L12) |
-| `status-offline-queue-item` | `OfflineQueueItemStatus` | AU | [definition](../../../apps/runtime-dashboard/src/app/offline/offlineQueueRepository.ts#L8) |
-| `status-feature-flag` | `FeatureFlagStatus` | OP | [definition](../../../apps/runtime-dashboard/src/app/providers/FeatureFlagProvider.tsx#L26) |
-| `status-runs-live` | `RunsLiveStatus` | OP | [definition](../../../apps/runtime-dashboard/src/app/providers/runsLiveMachine.ts#L1) |
-| `status-causal-edge-identification` | `EdgeIdentificationStatus` | AU | [definition](../../../apps/runtime-dashboard/src/features/causal/types.ts#L16) |
-| `status-causal-pipeline-stage` | `PipelineStageStatus` | AU | [definition](../../../apps/runtime-dashboard/src/features/causal/types.ts#L22) |
-| `status-collaboration-session` | `CollaborationSessionStatus` | OR | [definition](../../../apps/runtime-dashboard/src/features/collaboration/types.ts#L95) |
-| `status-health-check` | `HealthCheckStatus` | OP | [definition](../../../apps/runtime-dashboard/src/features/dashboard/components/SystemHealthPulse.tsx#L8) |
-| `status-share-trust-fixture` | `ShareTrustStatus` | OR | [definition](../../../apps/runtime-dashboard/src/features/export/social/email-fixtures.ts#L2) |
-| `status-comparability-api-alias` | `ComparabilityStatus` | OP | [definition](../../../apps/runtime-dashboard/src/features/runs/compare/compare-types.ts#L15) |
-| `status-narrative-chapter` | `ChapterStatus` | OP | [definition](../../../apps/runtime-dashboard/src/features/runs/components/narrative/shared/NarrativeChapter.tsx#L7) |
-| `status-dispute-run` | run `DisputeStatus` | AU | [definition](../../../apps/runtime-dashboard/src/features/runs/domain/disputes.ts#L3) |
-| `status-publication-argument-node` | `ArgumentNodeStatus` | AU | [definition](../../../apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L22) |
-| `status-stress-scene` | `StressSceneStatus` | AU | [definition](../../../apps/runtime-dashboard/src/features/runs/domain/scientificDepth.ts#L93) |
-| `status-agent-step` | `AgentStepStatus` | AU | [definition](../../../apps/runtime-dashboard/src/shared/lib/domain/agents.ts#L9) |
-| `status-agent-performance-budget` | `PerformanceBudgetStatus` | AU | [definition](../../../apps/runtime-dashboard/src/shared/lib/domain/agents.ts#L113) |
-| `status-workflow-node` | `WorkflowNodeStatus` | AU | [definition](../../../apps/runtime-dashboard/src/shared/lib/domain/workflow.ts#L9) |
-| `status-governance-pass` | `GovernancePassStatus` | AU | [definition](../../../apps/runtime-dashboard/src/shared/ui/compounds/GovernancePassGrid.tsx#L11) |
-| `status-quantity-provenance` | `QuantityProvenanceStatus` | AU | [definition](../../../apps/runtime-dashboard/src/shared/ui/quantity/Quantity.tsx#L36) |
-| `status-scenario` | `ScenarioStatus` | AU | [definition](../../../apps/runtime-dashboard/src/shared/ui/quantity/quantity.types.ts#L140) |
-| `status-verification` | `VerificationStatus` | AU | [definition](../../../apps/runtime-dashboard/src/shared/ui/quantity/quantity.types.ts#L1) |
-| `status-dispute-quantity` | quantity `DisputeStatus` | AU | [definition](../../../apps/runtime-dashboard/src/shared/ui/quantity/quantity.types.ts#L8) |
-| `status-dispute-trust-view` | trust-view `DisputeStatus` | AU | [definition](../../../apps/runtime-dashboard/src/shared/ui/trust-view/trust-glyphs.ts#L7) |
-| `status-inline-promotion-decision` | promotion response literal union | AU | [definition](../../../apps/runtime-dashboard/src/api/hooks/usePromotionDecision.ts#L110) |
-| `status-inline-queued-promotion` | queued promotion literal union | AU | [definition](../../../apps/runtime-dashboard/src/features/evidence/hooks/useQueuedPromotionDecision.ts#L16) |
-| `status-inline-authz-provider` | authz provider state | OP | [definition](../../../apps/runtime-dashboard/src/app/authz/AuthzProvider.tsx#L21) |
-| `status-inline-visual-fixture` | visual fixture state | OR | [definition](../../../apps/runtime-dashboard/src/app/surfaces/visualFixtureHarness.ts#L29) |
-| `status-inline-review-indicators` | collaboration indicator state | AU | [definition](../../../apps/runtime-dashboard/src/app/realtime/ReviewCollaborationIndicators.tsx#L36) |
-| `status-inline-review-surface` | review transport state | AU | [definition](../../../apps/runtime-dashboard/src/app/realtime/useReviewCollaborationSurface.ts#L28) |
-| `status-inline-bureaucratic-block` | bureaucratic block status | AU | [definition](../../../apps/runtime-dashboard/src/features/artifacts/bureaucratic/ast/bureaucratic-document-ast.ts#L41) |
-| `status-inline-bureaucratic-section` | bureaucratic section status | AU | [definition](../../../apps/runtime-dashboard/src/features/artifacts/bureaucratic/ast/bureaucratic-document-ast.ts#L80) |
-| `status-inline-data-freshness` | freshness matrix state | AU | [definition](../../../apps/runtime-dashboard/src/features/dashboard/components/DataFreshnessMatrix.tsx#L13) |
-| `status-inline-compliance-badge` | compliance badge state | AU | [definition](../../../apps/runtime-dashboard/src/features/platform/ComplianceBadge.tsx#L19) |
-| `status-inline-choreography-stage` | run stage state | AU | [definition](../../../apps/runtime-dashboard/src/features/runs/domain/runChoreography.ts#L8) |
-| `status-inline-choreography-transition` | run transition state | AU | [definition](../../../apps/runtime-dashboard/src/features/runs/domain/runChoreography.ts#L21) |
-| `status-inline-publication-claim` | publication claim state | AU | [definition](../../../apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L131) |
-| `status-inline-publication-ground` | publication ground state | AU | [definition](../../../apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L136) |
-| `status-inline-readiness-evidence` | public-sector evidence state | AU | [definition](../../../apps/runtime-dashboard/src/features/runs/domain/publicSectorReadiness.ts#L119) |
-| `status-inline-readiness-gate` | public-sector gate state | AU | [definition](../../../apps/runtime-dashboard/src/features/runs/domain/publicSectorReadiness.ts#L150) |
-| `status-inline-readiness-review` | public-sector review state | AU | [definition](../../../apps/runtime-dashboard/src/features/runs/domain/publicSectorReadiness.ts#L157) |
-| `status-inline-run-narrative` | narrative view state | AU | [definition](../../../apps/runtime-dashboard/src/features/runs/components/narrative/RunNarrativeView.tsx#L27) |
-| `status-inline-governance-comparison-left` | comparison state A | AU | [definition](../../../apps/runtime-dashboard/src/features/runs/components/GovernanceComparison.tsx#L13) |
-| `status-inline-governance-comparison-right` | comparison state B | AU | [definition](../../../apps/runtime-dashboard/src/features/runs/components/GovernanceComparison.tsx#L14) |
-| `status-inline-small-multiples` | chart state | OP | [definition](../../../apps/runtime-dashboard/src/shared/charts/SmallMultiples.tsx#L12) |
-| `status-inline-route-loader` | loader event state | OP | [definition](../../../apps/runtime-dashboard/src/shared/telemetry/routeLoaderEvents.ts#L5) |
-| `status-inline-explainability` | explainability card state | AU | [definition](../../../apps/runtime-dashboard/src/shared/ui/compounds/ExplainabilityCard.tsx#L18) |
-| `status-inline-counterfactual-badge` | counterfactual badge state | AU | [definition](../../../apps/runtime-dashboard/src/shared/ui/counterfactual/CounterfactualBadge.tsx#L11) |
+| `status-auth-session` | `AuthSessionStatus` | OP | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/auth/authSession.ts#L12) |
+| `status-offline-queue-item` | `OfflineQueueItemStatus` | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/offline/offlineQueueRepository.ts#L8) |
+| `status-feature-flag` | `FeatureFlagStatus` | OP | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/providers/FeatureFlagProvider.tsx#L26) |
+| `status-runs-live` | `RunsLiveStatus` | OP | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/providers/runsLiveMachine.ts#L1) |
+| `status-causal-edge-identification` | `EdgeIdentificationStatus` | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/causal/types.ts#L16) |
+| `status-causal-pipeline-stage` | `PipelineStageStatus` | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/causal/types.ts#L22) |
+| `status-collaboration-session` | `CollaborationSessionStatus` | OR | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/collaboration/types.ts#L95) |
+| `status-health-check` | `HealthCheckStatus` | OP | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/dashboard/components/SystemHealthPulse.tsx#L8) |
+| `status-share-trust-fixture` | `ShareTrustStatus` | OR | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/export/social/email-fixtures.ts#L2) |
+| `status-comparability-api-alias` | `ComparabilityStatus` | OP | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/compare/compare-types.ts#L15) |
+| `status-narrative-chapter` | `ChapterStatus` | OP | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/components/narrative/shared/NarrativeChapter.tsx#L7) |
+| `status-dispute-run` | run `DisputeStatus` | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/domain/disputes.ts#L3) |
+| `status-publication-argument-node` | `ArgumentNodeStatus` | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L22) |
+| `status-stress-scene` | `StressSceneStatus` | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/domain/scientificDepth.ts#L93) |
+| `status-agent-step` | `AgentStepStatus` | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/lib/domain/agents.ts#L9) |
+| `status-agent-performance-budget` | `PerformanceBudgetStatus` | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/lib/domain/agents.ts#L113) |
+| `status-workflow-node` | `WorkflowNodeStatus` | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/lib/domain/workflow.ts#L9) |
+| `status-governance-pass` | `GovernancePassStatus` | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/compounds/GovernancePassGrid.tsx#L11) |
+| `status-quantity-provenance` | `QuantityProvenanceStatus` | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/quantity/Quantity.tsx#L36) |
+| `status-scenario` | `ScenarioStatus` | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/quantity/quantity.types.ts#L140) |
+| `status-verification` | `VerificationStatus` | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/quantity/quantity.types.ts#L1) |
+| `status-dispute-quantity` | quantity `DisputeStatus` | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/quantity/quantity.types.ts#L8) |
+| `status-dispute-trust-view` | trust-view `DisputeStatus` | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/trust-view/trust-glyphs.ts#L7) |
+| `status-inline-promotion-decision` | promotion response literal union | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/usePromotionDecision.ts#L110) |
+| `status-inline-queued-promotion` | queued promotion literal union | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/evidence/hooks/useQueuedPromotionDecision.ts#L16) |
+| `status-inline-authz-provider` | authz provider state | OP | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/authz/AuthzProvider.tsx#L21) |
+| `status-inline-visual-fixture` | visual fixture state | OR | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/surfaces/visualFixtureHarness.ts#L29) |
+| `status-inline-review-indicators` | collaboration indicator state | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/realtime/ReviewCollaborationIndicators.tsx#L36) |
+| `status-inline-review-surface` | review transport state | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/realtime/useReviewCollaborationSurface.ts#L28) |
+| `status-inline-bureaucratic-block` | bureaucratic block status | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/artifacts/bureaucratic/ast/bureaucratic-document-ast.ts#L41) |
+| `status-inline-bureaucratic-section` | bureaucratic section status | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/artifacts/bureaucratic/ast/bureaucratic-document-ast.ts#L80) |
+| `status-inline-data-freshness` | freshness matrix state | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/dashboard/components/DataFreshnessMatrix.tsx#L13) |
+| `status-inline-compliance-badge` | compliance badge state | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/platform/ComplianceBadge.tsx#L19) |
+| `status-inline-choreography-stage` | run stage state | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/domain/runChoreography.ts#L8) |
+| `status-inline-choreography-transition` | run transition state | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/domain/runChoreography.ts#L21) |
+| `status-inline-publication-claim` | publication claim state | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L131) |
+| `status-inline-publication-ground` | publication ground state | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L136) |
+| `status-inline-readiness-evidence` | public-sector evidence state | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/domain/publicSectorReadiness.ts#L119) |
+| `status-inline-readiness-gate` | public-sector gate state | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/domain/publicSectorReadiness.ts#L150) |
+| `status-inline-readiness-review` | public-sector review state | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/domain/publicSectorReadiness.ts#L157) |
+| `status-inline-run-narrative` | narrative view state | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/components/narrative/RunNarrativeView.tsx#L27) |
+| `status-inline-governance-comparison-left` | comparison state A | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/components/GovernanceComparison.tsx#L13) |
+| `status-inline-governance-comparison-right` | comparison state B | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/components/GovernanceComparison.tsx#L14) |
+| `status-inline-small-multiples` | chart state | OP | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/charts/SmallMultiples.tsx#L12) |
+| `status-inline-route-loader` | loader event state | OP | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/telemetry/routeLoaderEvents.ts#L5) |
+| `status-inline-explainability` | explainability card state | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/compounds/ExplainabilityCard.tsx#L18) |
+| `status-inline-counterfactual-badge` | counterfactual badge state | AU | [definition](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/counterfactual/CounterfactualBadge.tsx#L11) |
 
 The three `DisputeStatus` definitions form two vocabularies: run uses
 `open|under_review|resolved`; quantity and trust-view independently duplicate
@@ -437,24 +437,24 @@ no read: the same chain with `consumer: M`, `consumer_missing`, experimental,
 
 | Unit ID | Flag and consumer | Profile | Evidence |
 | --- | --- | --- | --- |
-| `flag-enable-atlas-v2` | header/sidebar/mobile/Clerk chrome | LF | [declaration](../../../apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L3), [consumer](../../../apps/runtime-dashboard/src/app/layout/Header.tsx#L44) |
-| `flag-enable-clerk-mode` | interface-mode provider | LF | [declaration](../../../apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L4), [consumer](../../../apps/runtime-dashboard/src/app/providers/InterfaceModeProvider.tsx#L43) |
-| `flag-enable-dark-mode` | theme provider | LF | [declaration](../../../apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L5), [consumer](../../../apps/runtime-dashboard/src/app/providers/ThemeProvider.tsx#L91) |
-| `flag-enable-lex-knowledge` | workspace/boundary/nav/palette | LF | [declaration](../../../apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L6), [consumer](../../../apps/runtime-dashboard/src/app/workspaces.ts#L147) |
-| `flag-enable-narrative-view` | decision-card view | LF | [declaration](../../../apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L7), [consumer](../../../apps/runtime-dashboard/src/features/artifacts/components/DecisionCardView.tsx#L148) |
-| `flag-enable-platform-health` | platform workspace | LF | [declaration](../../../apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L8), [consumer](../../../apps/runtime-dashboard/src/app/workspaces.ts#L161) |
-| `flag-enable-runs-workspace` | runs workspace | LF | [declaration](../../../apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L9), [consumer](../../../apps/runtime-dashboard/src/app/workspaces.ts#L116) |
-| `flag-enable-scenario-composer` | composer workspace | LF | [declaration](../../../apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L10), [consumer](../../../apps/runtime-dashboard/src/app/workspaces.ts#L102) |
-| `flag-enable-causal-graph` | no production read | MF | [declaration](../../../apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L11) |
-| `flag-enable-collaboration` | no production read | MF | [declaration](../../../apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L12) |
-| `flag-enable-command-palette` | no production read; feature itself is live | MF | [declaration](../../../apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L13) |
-| `flag-enable-what-if-analysis` | no production read; workbench itself is live | MF | [declaration](../../../apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L14) |
-| `flag-auth-review-collaboration` | `/auth/me` permission-derived `enableReviewCollaboration` | AF | [fallback](../../../apps/runtime-dashboard/src/api/hooks/useAuthMe.ts#L13), [consumer](../../../apps/runtime-dashboard/src/app/authz/AuthzProvider.tsx#L78), [server derivation](../../../src/polisyos/runtime/http/routes/auth.py#L135) |
+| `flag-enable-atlas-v2` | header/sidebar/mobile/Clerk chrome | LF | [declaration](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L3), [consumer](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/layout/Header.tsx#L44) |
+| `flag-enable-clerk-mode` | interface-mode provider | LF | [declaration](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L4), [consumer](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/providers/InterfaceModeProvider.tsx#L43) |
+| `flag-enable-dark-mode` | theme provider | LF | [declaration](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L5), [consumer](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/providers/ThemeProvider.tsx#L91) |
+| `flag-enable-lex-knowledge` | workspace/boundary/nav/palette | LF | [declaration](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L6), [consumer](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/workspaces.ts#L147) |
+| `flag-enable-narrative-view` | decision-card view | LF | [declaration](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L7), [consumer](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/artifacts/components/DecisionCardView.tsx#L148) |
+| `flag-enable-platform-health` | platform workspace | LF | [declaration](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L8), [consumer](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/workspaces.ts#L161) |
+| `flag-enable-runs-workspace` | runs workspace | LF | [declaration](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L9), [consumer](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/workspaces.ts#L116) |
+| `flag-enable-scenario-composer` | composer workspace | LF | [declaration](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L10), [consumer](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/workspaces.ts#L102) |
+| `flag-enable-causal-graph` | no production read | MF | [declaration](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L11) |
+| `flag-enable-collaboration` | no production read | MF | [declaration](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L12) |
+| `flag-enable-command-palette` | no production read; feature itself is live | MF | [declaration](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L13) |
+| `flag-enable-what-if-analysis` | no production read; workbench itself is live | MF | [declaration](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L14) |
+| `flag-auth-review-collaboration` | `/auth/me` permission-derived `enableReviewCollaboration` | AF | [fallback](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useAuthMe.ts#L13), [consumer](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/authz/AuthzProvider.tsx#L78), [server derivation](../../../src/polisyos/runtime/http/routes/auth.py#L135) |
 
 All 12 canonical defaults are true. Precedence is defaults/environment, build
 manifest, `window.__RUNTIME_DASHBOARD_FLAGS__`, cached/remote manifest, then
-provider props ([merge logic](../../../apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L168),
-[provider fetch](../../../apps/runtime-dashboard/src/app/providers/FeatureFlagProvider.tsx#L46)).
+provider props ([merge logic](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L168),
+[provider fetch](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/providers/FeatureFlagProvider.tsx#L46)).
 The loose envelope ignores unknown keys instead of failing closed. The auth
 value is permission projection, not a rollout source, and D5's one-registry
 implementation must keep exposure separate from authorization.
@@ -463,34 +463,34 @@ implementation must keep exposure separate from authorization.
 
 | Unit ID | Scope | Chain; readiness; maturity | Adoption / owner / evidence |
 | --- | --- | --- | --- |
-| `transport-openapi-dashboard` | `openapi-fetch` over generated `paths` | `I/I/O/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS3; [client](../../../apps/runtime-dashboard/src/api/client.ts#L1) |
-| `transport-openapi-reference-shell` | generated package class | `I/I/O/I/I/M/I/M/M`; `verification_missing`; experimental | `admit_after_refactor`; DS3; [import](../../../apps/runtime-reference-shell/app.js#L1) |
-| `transport-rest-collaboration` | four phantom REST method/path pairs | `M/M/M/M/M/I/M/M/M`; `producer_missing`; deprecated | `defer` build-or-remove; DS5; [comments](../../../apps/runtime-dashboard/src/features/collaboration/hooks/useComments.ts#L14) |
-| `transport-sse-runs-global` | off-contract global run stream | `M/I/O/I/I/I/I/M/M`; `contract_only`; beta | `admit_after_refactor`; DS3; [client](../../../apps/runtime-dashboard/src/app/realtime/sseTransport.ts#L13), [server](../../../src/polisyos/runtime/http/routes/runs.py#L813) |
-| `transport-sse-run-detail` | off-contract per-run stream | `M/I/O/I/I/M/I/M/M`; `contract_only`; experimental | `admit_after_refactor`; DS3; [client](../../../apps/runtime-dashboard/src/app/realtime/sseTransport.ts#L19), [server](../../../src/polisyos/runtime/http/routes/runs.py#L996) |
-| `transport-ws-review` | three review channels | `M/I/O/M/I/M/I/M/M`; `bridge_missing`; experimental | `admit_after_refactor`; DS3/DS5; [client](../../../apps/runtime-dashboard/src/app/realtime/websocketTransport.ts#L27), [server](../../../src/polisyos/runtime/http/routes/review.py#L233) |
-| `transport-ws-collaboration` | four `/collaboration/live` channels, no server | `M/M/M/M/M/M/M/M/M`; `producer_missing`; deprecated | `defer` build-or-remove; DS5; [client](../../../apps/runtime-dashboard/src/app/realtime/websocketTransport.ts#L15) |
-| `worker-data-transform` | sort/filter/client aggregation | `I/I/O/I/M/I/O/M/M`; `consumer_missing`; experimental | `admit_after_refactor` for presentation only; DS9; [worker](../../../apps/runtime-dashboard/src/workers/dataTransform.worker.ts#L13) |
-| `worker-dag-layout` | coordinates only | `I/I/O/I/M/I/O/M/M`; `consumer_missing`; experimental | `admit_as_is` once wired; DS4; [worker](../../../apps/runtime-dashboard/src/workers/dagLayout.worker.ts#L41) |
-| `worker-json-parse` | JSON parse only | `I/I/O/I/M/I/O/M/M`; `consumer_missing`; experimental | `admit_as_is` behind schema validation; DS5; [worker](../../../apps/runtime-dashboard/src/workers/jsonParse.worker.ts#L20) |
-| `cache-service-worker-static` | precache + SPA navigation, API denied | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS5; [rules](../../../apps/runtime-dashboard/src/sw.ts#L16) |
-| `offline-queue-promotion-decision` | approve/reject authority action | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; experimental | **`reject`**; DS5; [queue contract](../../../apps/runtime-dashboard/src/app/offline/offlineQueueRepository.ts#L7), [optimism](../../../apps/runtime-dashboard/src/features/evidence/hooks/useQueuedPromotionDecision.ts#L59) |
-| `offline-draft-composer` | IndexedDB composer drafts | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS5; [record](../../../apps/runtime-dashboard/src/features/composer/state/composerDraftRepository.ts#L11) |
-| `cache-query-memory` | TanStack in-memory query cache | `I/I/I/I/I/M/I/M/M`; `verification_missing`; beta | `admit_after_refactor`; DS5; [defaults](../../../apps/runtime-dashboard/src/api/queryClient.ts#L5) |
-| `cache-local-storage-state` | UI preferences and authority-adjacent records | `M/I/I/I/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS5; [representative store](../../../apps/runtime-dashboard/src/app/state/usePreferencesStore.ts#L15) |
-| `cache-clerk-sessions` | up to 50 local LLM/system conversations | `M/I/I/I/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS14; [store](../../../apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts#L21) |
-| `cache-whatif-scenarios` | local projected metrics/scenarios | `M/I/I/I/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS8; [store](../../../apps/runtime-dashboard/src/features/whatif/state/useWhatIfStore.ts#L6) |
-| `cache-causal-drafts` | local graph/run draft | `M/I/I/I/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS8; [store](../../../apps/runtime-dashboard/src/features/runs/routes/tabs/CausalTab.tsx#L245) |
-| `cache-local-disputes` | per-run local dispute records | `M/I/I/I/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS9; [store](../../../apps/runtime-dashboard/src/features/runs/domain/disputes.ts#L36) |
-| `cache-review-attention` | per-run review attention | `M/I/I/I/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS9; [store](../../../apps/runtime-dashboard/src/features/runs/domain/publicSectorReadiness.ts#L632) |
-| `cache-operator-craft` | thresholds, annotations, wallet, onboarding | `M/I/I/I/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS9; [keys](../../../apps/runtime-dashboard/src/features/runs/domain/operatorCraft.ts#L11) |
-| `transport-telemetry-beacon` | configured beacon/fetch destination | `M/I/O/I/I/M/M/M/M`; `surface_missing`; experimental | `defer`; DS12; [payload and egress](../../../apps/runtime-dashboard/src/shared/telemetry/pipeline.ts#L10) |
-| `transport-sentry` | production DSN error telemetry | `I/I/O/I/I/M/I/M/M`; `verification_missing`; beta | `admit_after_refactor`; DS12; [config](../../../apps/runtime-dashboard/src/shared/telemetry/sentry.ts#L11) |
-| `derivation-projection-fail-closed` | client normalizes publication projection | `M/I/O/M/I/I/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS4; [derivation](../../../apps/runtime-dashboard/src/shared/lib/domain/projectionFailClosed.ts#L1) |
-| `derivation-browser-signature` | public salted FNV hash and verifier | `M/I/I/M/I/I/I/M/M`; `contract_only`; experimental | **`reject`**; DS12; [signature](../../../apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L1355) |
-| `derivation-causal-effects` | multiplies/sums local edge estimates | `M/I/I/M/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS8; [calculation](../../../apps/runtime-dashboard/src/features/runs/routes/tabs/CausalTab.tsx#L86) |
-| `derivation-composer-readiness` | local 18-96 readiness score | `M/I/O/M/I/I/I/M/M`; `contract_only`; experimental | **`reject`**; DS9; [score](../../../apps/runtime-dashboard/src/features/composer/routes/LaunchRunPage.tsx#L60) |
-| `derivation-whatif-validation` | empty-warning means validation-ready | `M/I/O/M/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS8; archived rule at `ScenarioValidationPanel.tsx:13`, [current component](../../../apps/runtime-dashboard/src/features/whatif/ScenarioStatusPanel.tsx) |
+| `transport-openapi-dashboard` | `openapi-fetch` over generated `paths` | `I/I/O/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS3; [client](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/client.ts#L1) |
+| `transport-openapi-reference-shell` | generated package class | `I/I/O/I/I/M/I/M/M`; `verification_missing`; experimental | `admit_after_refactor`; DS3; [import](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-reference-shell/app.js#L1) |
+| `transport-rest-collaboration` | four phantom REST method/path pairs | `M/M/M/M/M/I/M/M/M`; `producer_missing`; deprecated | `defer` build-or-remove; DS5; [comments](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/collaboration/hooks/useComments.ts#L14) |
+| `transport-sse-runs-global` | off-contract global run stream | `M/I/O/I/I/I/I/M/M`; `contract_only`; beta | `admit_after_refactor`; DS3; [client](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/realtime/sseTransport.ts#L13), [server](../../../src/polisyos/runtime/http/routes/runs.py#L813) |
+| `transport-sse-run-detail` | off-contract per-run stream | `M/I/O/I/I/M/I/M/M`; `contract_only`; experimental | `admit_after_refactor`; DS3; [client](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/realtime/sseTransport.ts#L19), [server](../../../src/polisyos/runtime/http/routes/runs.py#L996) |
+| `transport-ws-review` | three review channels | `M/I/O/M/I/M/I/M/M`; `bridge_missing`; experimental | `admit_after_refactor`; DS3/DS5; [client](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/realtime/websocketTransport.ts#L27), [server](../../../src/polisyos/runtime/http/routes/review.py#L233) |
+| `transport-ws-collaboration` | four `/collaboration/live` channels, no server | `M/M/M/M/M/M/M/M/M`; `producer_missing`; deprecated | `defer` build-or-remove; DS5; [client](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/realtime/websocketTransport.ts#L15) |
+| `worker-data-transform` | sort/filter/client aggregation | `I/I/O/I/M/I/O/M/M`; `consumer_missing`; experimental | `admit_after_refactor` for presentation only; DS9; [worker](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/workers/dataTransform.worker.ts#L13) |
+| `worker-dag-layout` | coordinates only | `I/I/O/I/M/I/O/M/M`; `consumer_missing`; experimental | `admit_as_is` once wired; DS4; [worker](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/workers/dagLayout.worker.ts#L41) |
+| `worker-json-parse` | JSON parse only | `I/I/O/I/M/I/O/M/M`; `consumer_missing`; experimental | `admit_as_is` behind schema validation; DS5; [worker](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/workers/jsonParse.worker.ts#L20) |
+| `cache-service-worker-static` | precache + SPA navigation, API denied | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS5; [rules](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/sw.ts#L16) |
+| `offline-queue-promotion-decision` | approve/reject authority action | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; experimental | **`reject`**; DS5; [queue contract](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/offline/offlineQueueRepository.ts#L7), [optimism](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/evidence/hooks/useQueuedPromotionDecision.ts#L59) |
+| `offline-draft-composer` | IndexedDB composer drafts | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS5; [record](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/composer/state/composerDraftRepository.ts#L11) |
+| `cache-query-memory` | TanStack in-memory query cache | `I/I/I/I/I/M/I/M/M`; `verification_missing`; beta | `admit_after_refactor`; DS5; [defaults](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/queryClient.ts#L5) |
+| `cache-local-storage-state` | UI preferences and authority-adjacent records | `M/I/I/I/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS5; [representative store](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/state/usePreferencesStore.ts#L15) |
+| `cache-clerk-sessions` | up to 50 local LLM/system conversations | `M/I/I/I/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS14; [store](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts#L21) |
+| `cache-whatif-scenarios` | local projected metrics/scenarios | `M/I/I/I/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS8; [store](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/whatif/state/useWhatIfStore.ts#L6) |
+| `cache-causal-drafts` | local graph/run draft | `M/I/I/I/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS8; [store](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/routes/tabs/CausalTab.tsx#L245) |
+| `cache-local-disputes` | per-run local dispute records | `M/I/I/I/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS9; [store](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/domain/disputes.ts#L36) |
+| `cache-review-attention` | per-run review attention | `M/I/I/I/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS9; [store](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/domain/publicSectorReadiness.ts#L632) |
+| `cache-operator-craft` | thresholds, annotations, wallet, onboarding | `M/I/I/I/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS9; [keys](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/domain/operatorCraft.ts#L11) |
+| `transport-telemetry-beacon` | configured beacon/fetch destination | `M/I/O/I/I/M/M/M/M`; `surface_missing`; experimental | `defer`; DS12; [payload and egress](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/telemetry/pipeline.ts#L10) |
+| `transport-sentry` | production DSN error telemetry | `I/I/O/I/I/M/I/M/M`; `verification_missing`; beta | `admit_after_refactor`; DS12; [config](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/telemetry/sentry.ts#L11) |
+| `derivation-projection-fail-closed` | client normalizes publication projection | `M/I/O/M/I/I/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS4; [derivation](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/lib/domain/projectionFailClosed.ts#L1) |
+| `derivation-browser-signature` | public salted FNV hash and verifier | `M/I/I/M/I/I/I/M/M`; `contract_only`; experimental | **`reject`**; DS12; [signature](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L1355) |
+| `derivation-causal-effects` | multiplies/sums local edge estimates | `M/I/I/M/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS8; [calculation](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/routes/tabs/CausalTab.tsx#L86) |
+| `derivation-composer-readiness` | local 18-96 readiness score | `M/I/O/M/I/I/I/M/M`; `contract_only`; experimental | **`reject`**; DS9; [score](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/composer/routes/LaunchRunPage.tsx#L60) |
+| `derivation-whatif-validation` | empty-warning means validation-ready | `M/I/O/M/I/M/I/M/M`; `contract_only`; experimental | `wrap_then_strangle`; DS8; archived rule at `ScenarioValidationPanel.tsx:13`, [current component](https://github.com/DenisKopylov/polisyos/blob/ed1f56e8382c579309a9047bd9d5716d91494d52/policy-engine/apps/runtime-dashboard/src/features/whatif/ScenarioStatusPanel.tsx) |
 
 The three worker modules have zero runtime `new Worker` consumers; the generic
 hook is test-only. The service worker precaches build assets and navigation,
@@ -512,12 +512,12 @@ decide remove-versus-build before creating producers.
 | Unit ID | Existence check | Chain; readiness; maturity | Adoption / owner / evidence |
 | --- | --- | --- | --- |
 | `adjacent-cli-styleguide` | formatters/tokens/tests; no production consumer | `I/I/I/I/M/I/O/M/M`; `consumer_missing`; beta | `wrap_then_strangle`; DS4; [package export](../../../packages/cli/package.json#L12) |
-| `adjacent-print-export` | print, PNG, CSV/JSON, server bureaucratic render | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS3/DS8; [utility](../../../apps/runtime-dashboard/src/shared/export/printExport.ts#L15) |
-| `adjacent-email-og` | fixtures/story/unit test, no product consumer | `I/I/O/O/M/I/M/M/M`; `consumer_missing`; experimental | `defer`, email remains out of scope; DS12; [fixture](../../../apps/runtime-dashboard/src/features/export/social/email-fixtures.ts#L1) |
+| `adjacent-print-export` | print, PNG, CSV/JSON, server bureaucratic render | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS3/DS8; [utility](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/export/printExport.ts#L15) |
+| `adjacent-email-og` | fixtures/story/unit test, no product consumer | `I/I/O/O/M/I/M/M/M`; `consumer_missing`; experimental | `defer`, email remains out of scope; DS12; [fixture](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/export/social/email-fixtures.ts#L1) |
 
 DOCX is not actually downloadable: the source object is built while the
 visible control is disabled
-([button](../../../apps/runtime-dashboard/src/features/artifacts/bureaucratic/BureaucraticArtifactView.tsx#L112)).
+([button](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/artifacts/bureaucratic/BureaucraticArtifactView.tsx#L112)).
 Five A4 print baselines and one run-deck export baseline exist. These checks
 preserve D6's assignments; they do not admit a new surface.
 
@@ -525,13 +525,13 @@ preserve D6's assignments; they do not admit a new surface.
 
 | Unit ID | What exists / proves | Chain; readiness; maturity | Adoption / owner / evidence |
 | --- | --- | --- | --- |
-| `evidence-unit-tests` | 231 `.test` plus 3 authored source specs; structural/unit claims | `I/I/I/I/I/I/O/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS6; [example API tests](../../../apps/runtime-dashboard/src/api/hooks/runQueries.test.tsx#L1) |
-| `evidence-stories` | 44 stories; only four contain `play` interactions | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS6; [discovery](../../../apps/runtime-dashboard/.storybook/main.ts#L7) |
-| `evidence-component-a11y` | 63 axe fixtures; structural gate currently red | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS6; [gate](../../../apps/runtime-dashboard/src/shared/ui/A11yCoverage.a11y.test.tsx#L65) |
-| `evidence-browser-a11y` | route axe, keyboard, color, DOM screen-reader snapshots | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS6; [route suite](../../../apps/runtime-dashboard/e2e/a11y/routes.a11y.spec.ts#L38) |
-| `evidence-e2e-journeys` | 12 files / 23 Chromium fixture cases | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS6; [journey directory](../../../apps/runtime-dashboard/e2e/journeys/run-flow.spec.ts#L1) |
-| `evidence-visual` | 15 cases / 16 baselines; pixel stability only | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS6; [visual spec](../../../apps/runtime-dashboard/e2e/runtime-dashboard.visual.spec.ts#L1) |
-| `evidence-manual-at` | no NVDA/VoiceOver/JAWS/TalkBack record found | `I/M/M/M/M/M/M/M/M`; `producer_missing`; experimental | `defer` until evidence workflow; DS6; [constitution bar](../../system-design-decisions/policyos-atlas-surface-constitution-and-frontend-vision.md#accessibility) |
+| `evidence-unit-tests` | 231 `.test` plus 3 authored source specs; structural/unit claims | `I/I/I/I/I/I/O/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS6; [example API tests](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/runQueries.test.tsx#L1) |
+| `evidence-stories` | 44 stories; only four contain `play` interactions | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS6; [discovery](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/.storybook/main.ts#L7) |
+| `evidence-component-a11y` | 63 axe fixtures; structural gate currently red | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS6; [gate](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/ui/A11yCoverage.a11y.test.tsx#L65) |
+| `evidence-browser-a11y` | route axe, keyboard, color, DOM screen-reader snapshots | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS6; [route suite](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/e2e/a11y/routes.a11y.spec.ts#L38) |
+| `evidence-e2e-journeys` | 12 files / 23 Chromium fixture cases | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS6; [journey directory](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/e2e/journeys/run-flow.spec.ts#L1) |
+| `evidence-visual` | 15 cases / 16 baselines; pixel stability only | `I/I/I/I/I/I/I/M/M`; `semantic_test_missing`; beta | `admit_after_refactor`; DS6; [visual spec](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/e2e/runtime-dashboard.visual.spec.ts#L1) |
+| `evidence-manual-at` | no NVDA/VoiceOver/JAWS/TalkBack record found | `I/M/M/M/M/M/M/M/M`; `producer_missing`; experimental | `defer` until evidence workflow; DS6; [constitution bar](../../system-design-decisions/policyos-atlas-surface-constitution-and-frontend-vision.md#promotion-criteria) |
 
 Component a11y sampling was limited to uniform harness proof: ordered first,
 median, last, and the structural outlier were inspected, while membership and
@@ -572,52 +572,52 @@ were not rounded up.
 ### Public Decision URL: Browser-Forgeable, Blast Radius Bounded But Live
 
 `/public/decisions/:signedId` is not a signature chain. The constant salt is
-public ([source](../../../apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L273));
+public ([source](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L273));
 `stableHash` is 32-bit FNV-1a
-([implementation](../../../apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L451));
+([implementation](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L451));
 the signature is `sig:` plus that hash over salt + JSON
-([builder](../../../apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L1355)).
+([builder](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L1355)).
 The payload and signature are base64url-encoded into the URL
-([encoder](../../../apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L1381)),
+([encoder](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L1381)),
 and the browser recomputes the same public algorithm
-([verifier](../../../apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L1395)).
+([verifier](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L1395)).
 The structural validator checks shape/presence but does not recompute the
-packet hash ([validation](../../../apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L1437)).
+packet hash ([validation](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L1437)).
 An attacker can therefore author arbitrary claims and packet hash, compute the
 known FNV value, and obtain `valid=true`.
 
 The unauthenticated viewer calls only that browser verifier
-([load](../../../apps/runtime-dashboard/src/features/runs/routes/PublicDecisionViewerPage.tsx#L9))
+([load](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/routes/PublicDecisionViewerPage.tsx#L9))
 and renders `Verified`
-([badge](../../../apps/runtime-dashboard/src/features/runs/routes/PublicDecisionViewerPage.tsx#L26));
+([badge](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/routes/PublicDecisionViewerPage.tsx#L26));
 the route sits before the protected application frame
-([top-level order](../../../apps/runtime-dashboard/src/app/routes/routes.tsx#L185)).
+([top-level order](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/routes/routes.tsx#L185)).
 The packet itself synthesizes a public headline and `certified` / “Published
 grounds” claims
-([copy and states](../../../apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L578))
+([copy and states](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L578))
 from run-detail UI projections, then computes a second 32-bit packet hash
-([assembly](../../../apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L1259)).
+([assembly](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L1259)).
 
 Blast radius is exact:
 
 - three builders exist: Publication Readiness
-  ([builder](../../../apps/runtime-dashboard/src/features/runs/components/PublicationReadinessPanel.tsx#L17)),
+  ([builder](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/components/PublicationReadinessPanel.tsx#L17)),
   Operator Craft
-  ([builder](../../../apps/runtime-dashboard/src/features/runs/components/OperatorCraftPanel.tsx#L80)),
+  ([builder](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/components/OperatorCraftPanel.tsx#L80)),
   and Ambient Telemetry
-  ([builder](../../../apps/runtime-dashboard/src/features/runs/components/AmbientTelemetryHud.tsx#L42));
+  ([builder](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/components/AmbientTelemetryHud.tsx#L42));
 - all three mount in every run-detail layout
-  ([mounts](../../../apps/runtime-dashboard/src/features/runs/routes/RunDetailLayout.tsx#L336));
+  ([mounts](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/routes/RunDetailLayout.tsx#L336));
 - exactly one clickable URL producer exists
-  ([PublicationPacketPanel source](../../../apps/runtime-dashboard/src/features/runs/components/PublicationPacketPanel.tsx#L102));
+  ([PublicationPacketPanel source](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/components/PublicationPacketPanel.tsx#L102));
 - no HTTP public-record producer, verifier, or persistence route matched the
   URL in the 89-operation/server census, so no server-published artifact
   depends on it;
 - browser-local Operator Craft does retain the packet hash and signed ID
-  ([snapshot fields](../../../apps/runtime-dashboard/src/features/runs/domain/operatorCraft.ts#L45)),
+  ([snapshot fields](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/domain/operatorCraft.ts#L45)),
   spreading the projection through annotations/wallet state;
 - the private-data check is only a keyword scan
-  ([implementation](../../../apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L1462))
+  ([implementation](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/domain/publicationPacket.ts#L1462))
   and is invoked only by its unit test, not the URL builder.
 
 Verdict: P05/P15/P26, `contract_only`, **`reject` and replace**. DS12 must
@@ -629,11 +629,11 @@ existence.
 
 | Surface | Current producer/bridge and authority slot at risk | Verdict and owner |
 | --- | --- | --- |
-| Causal | The tab calls extraction a stub ([comment](../../../apps/runtime-dashboard/src/features/runs/routes/tabs/CausalTab.tsx#L51)), blind-casts a hypothetical `run.artifacts[].payload` ([cast](../../../apps/runtime-dashboard/src/features/runs/routes/tabs/CausalTab.tsx#L145)) even though the parsed run contract exposes `root_artifacts`, then falls back to a local draft/scaffold ([selection](../../../apps/runtime-dashboard/src/features/runs/routes/tabs/CausalTab.tsx#L382)). It classifies paths and multiplies edge estimates client-side ([derivation](../../../apps/runtime-dashboard/src/features/runs/routes/tabs/CausalTab.tsx#L86)); the Path Analysis panel presents direct/indirect/total effect decomposition (archived render at `PathAnalysisPanel.tsx:56`, [current component](../../../apps/runtime-dashboard/src/features/causal/panels/DirectedPathPreview.tsx)). One top badge says draft versus artifact, but inner identified/effect slots retain authority dress. | Active P05/P04; future P15 if the blind cast becomes populated. `wrap_then_strangle`; DS4/DS8. |
-| What-if | The live Scenario Workbench mounts unconditionally in Overview ([mount](../../../apps/runtime-dashboard/src/features/runs/routes/tabs/OverviewTab.tsx#L462)). “Validation ready” is computed solely from empty stale/unsupported arrays (archived rule at `ScenarioValidationPanel.tsx:13`, [current component](../../../apps/runtime-dashboard/src/features/whatif/ScenarioStatusPanel.tsx)), ignoring lifecycle status, limitations, constraints, lineage, and authority fields carried by the API. The older local WhatIf panel is latent unless legacy parameters are supplied. | Active P05/P04; `wrap_then_strangle`; DS4/DS8. Strangle the latent panel rather than migrate it. |
-| Lex | Users can choose an arbitrary LLM model and trigger the pipeline ([launch fields](../../../apps/runtime-dashboard/src/features/lex/routes/LexKnowledgeGraphPage.tsx#L93)). Results render/export/share subject/predicate/object as facts and obligation/prohibition/permission/definition badges with scalar confidence ([table](../../../apps/runtime-dashboard/src/features/lex/routes/LexKnowledgeGraphPage.tsx#L590)), but no candidate, grounding, hallucination, temporal, or frontier state. The server search DTO drops richer upstream truth, including `search_candidate`, missing-quote grounding, hallucination, quality, jurisdiction, and temporal fields ([DTO](../../../src/polisyos/core/contracts/control.py#L1388), [rich source type](../../../src/polisyos/lex/knowledge/types.py#L184)). | Strongest active P15/P05/P04; `wrap_then_strangle`; DS4/DS10. Extend the truth projection rather than add UI-only warnings. |
-| Composer | A local formula gives more “readiness” for more visible capabilities, LLM profiles, and parallel models ([formula](../../../apps/runtime-dashboard/src/features/composer/routes/LaunchRunPage.tsx#L60)); local thresholds turn 18–96 into Ready/Pending/Blocked ([thresholds](../../../apps/runtime-dashboard/src/features/composer/routes/LaunchRunPage.tsx#L105)) and render a governance status/ring ([surface](../../../apps/runtime-dashboard/src/features/composer/routes/LaunchRunPage.tsx#L628)). Capability intent is locally labeled `verified`; there is no readiness producer or evidence artifact. | Active P05/P04/P15; `reject` the score, preserve the launch form; DS4/DS9. |
-| Clerk | The live hook launches NL runs with hard-coded preflight/auto-materialization and consumes only SSE status/finished time ([hook](../../../apps/runtime-dashboard/src/features/clerk/hooks/useClerkNlRun.ts#L24)). No live producer fills structured text. The local persisted store nonetheless defines verdict, confidence, key factors, sources, and diff ([contract](../../../apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts#L21)); renderers dress these as a verdict/confidence card ([surface](../../../apps/runtime-dashboard/src/features/clerk/components/ClerkStructuredResponse.tsx#L118)) and local accept/reject/edit decisions ([diff](../../../apps/runtime-dashboard/src/features/clerk/components/AIDiffView.tsx#L140)). | Presently `producer_missing`, not an active LLM-text leak; high-risk dormant P15 substrate. `wrap_then_strangle`; DS14 rebinds the shell to typed candidates and removes dormant authority semantics. |
+| Causal | The tab calls extraction a stub ([comment](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/routes/tabs/CausalTab.tsx#L51)), blind-casts a hypothetical `run.artifacts[].payload` ([cast](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/routes/tabs/CausalTab.tsx#L145)) even though the parsed run contract exposes `root_artifacts`, then falls back to a local draft/scaffold ([selection](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/routes/tabs/CausalTab.tsx#L382)). It classifies paths and multiplies edge estimates client-side ([derivation](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/routes/tabs/CausalTab.tsx#L86)); the Path Analysis panel presents direct/indirect/total effect decomposition (archived render at `PathAnalysisPanel.tsx:56`, [current component](https://github.com/DenisKopylov/polisyos/blob/ed1f56e8382c579309a9047bd9d5716d91494d52/policy-engine/apps/runtime-dashboard/src/features/causal/panels/DirectedPathPreview.tsx)). One top badge says draft versus artifact, but inner identified/effect slots retain authority dress. | Active P05/P04; future P15 if the blind cast becomes populated. `wrap_then_strangle`; DS4/DS8. |
+| What-if | The live Scenario Workbench mounts unconditionally in Overview ([mount](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/runs/routes/tabs/OverviewTab.tsx#L462)). “Validation ready” is computed solely from empty stale/unsupported arrays (archived rule at `ScenarioValidationPanel.tsx:13`, [current component](https://github.com/DenisKopylov/polisyos/blob/ed1f56e8382c579309a9047bd9d5716d91494d52/policy-engine/apps/runtime-dashboard/src/features/whatif/ScenarioStatusPanel.tsx)), ignoring lifecycle status, limitations, constraints, lineage, and authority fields carried by the API. The older local WhatIf panel is latent unless legacy parameters are supplied. | Active P05/P04; `wrap_then_strangle`; DS4/DS8. Strangle the latent panel rather than migrate it. |
+| Lex | Users can choose an arbitrary LLM model and trigger the pipeline ([launch fields](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/lex/routes/LexKnowledgeGraphPage.tsx#L93)). Results render/export/share subject/predicate/object as facts and obligation/prohibition/permission/definition badges with scalar confidence ([table](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/lex/routes/LexKnowledgeGraphPage.tsx#L590)), but no candidate, grounding, hallucination, temporal, or frontier state. The server search DTO drops richer upstream truth, including `search_candidate`, missing-quote grounding, hallucination, quality, jurisdiction, and temporal fields ([DTO](../../../src/polisyos/core/contracts/control.py#L1388), [rich source type](../../../src/polisyos/lex/knowledge/types.py#L184)). | Strongest active P15/P05/P04; `wrap_then_strangle`; DS4/DS10. Extend the truth projection rather than add UI-only warnings. |
+| Composer | A local formula gives more “readiness” for more visible capabilities, LLM profiles, and parallel models ([formula](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/composer/routes/LaunchRunPage.tsx#L60)); local thresholds turn 18–96 into Ready/Pending/Blocked ([thresholds](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/composer/routes/LaunchRunPage.tsx#L105)) and render a governance status/ring ([surface](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/composer/routes/LaunchRunPage.tsx#L628)). Capability intent is locally labeled `verified`; there is no readiness producer or evidence artifact. | Active P05/P04/P15; `reject` the score, preserve the launch form; DS4/DS9. |
+| Clerk | The live hook launches NL runs with hard-coded preflight/auto-materialization and consumes only SSE status/finished time ([hook](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/clerk/hooks/useClerkNlRun.ts#L24)). No live producer fills structured text. The local persisted store nonetheless defines verdict, confidence, key factors, sources, and diff ([contract](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts#L21)); renderers dress these as a verdict/confidence card ([surface](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/clerk/components/ClerkStructuredResponse.tsx#L118)) and local accept/reject/edit decisions ([diff](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/clerk/components/AIDiffView.tsx#L140)). | Presently `producer_missing`, not an active LLM-text leak; high-risk dormant P15 substrate. `wrap_then_strangle`; DS14 rebinds the shell to typed candidates and removes dormant authority semantics. |
 
 ### Authorization: Audited 29 Of 29 Unsafe-Method Operations
 
@@ -665,14 +665,14 @@ The systemic boundary is weaker than the route count suggests:
 - `/auth/me` defines 12 action-like keys while the client defines 15; exact
   client-only delta is `collaboration.comment`, `collaboration.share`, and
   `collaboration.view`
-  ([client keys](../../../apps/runtime-dashboard/src/app/authz/permissions.ts#L4),
+  ([client keys](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/authz/permissions.ts#L4),
   [server keys](../../../src/polisyos/runtime/http/routes/auth.py#L34)); OPA
   consumes none of these keys;
 - the client fails open for presentation: the placeholder analyst has 11
   permissions and MFA true
-  ([fallback](../../../apps/runtime-dashboard/src/api/hooks/useAuthMe.ts#L13)),
+  ([fallback](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/hooks/useAuthMe.ts#L13)),
   and AuthzProvider uses it while loading or on error
-  ([provider](../../../apps/runtime-dashboard/src/app/authz/AuthzProvider.tsx#L27)).
+  ([provider](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/authz/AuthzProvider.tsx#L27)).
 
 `T` below means the handler checks an owned run/artifact; `scope` means it only
 passes the current request tenant into a new operation. Every row has action
@@ -688,13 +688,13 @@ permission = none and step-up = none.
 | 6 | `/api/v1/artifacts/{packet_id}/render` | T artifact; [handler](../../../src/polisyos/runtime/http/routes/artifacts.py#L403) | active typed render in ordinary run view; no render/export action permission |
 | 7 | `/api/v1/control/runs` | scope; [handler](../../../src/polisyos/runtime/http/routes/control.py#L108) | Composer is presentation-gated `runs.launch`; handler does not enforce it |
 | 8 | `/api/v1/control/runs/{run_id}/feedback/evaluate` | T run; [handler](../../../src/polisyos/runtime/http/routes/control.py#L139) | no UI; persists monitoring/report without action permission |
-| 9 | `/api/v1/control/runs/nl` | scope; [handler](../../../src/polisyos/runtime/http/routes/control.py#L184) | Clerk directly launches ([call](../../../apps/runtime-dashboard/src/features/clerk/hooks/useClerkNlRun.ts#L24)) although command-center visibility requires only `dashboard.view` |
+| 9 | `/api/v1/control/runs/nl` | scope; [handler](../../../src/polisyos/runtime/http/routes/control.py#L184) | Clerk directly launches ([call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/clerk/hooks/useClerkNlRun.ts#L24)) although command-center visibility requires only `dashboard.view` |
 | 10 | `/api/v1/control/runs/{run_id}/reissue` | T run; [handler](../../../src/polisyos/runtime/http/routes/control.py#L208) | no UI; human-gated durable reissue has neither action permission nor step-up |
 | 11 | `/api/v1/control/decision-validity/events` | scope; [handler](../../../src/polisyos/runtime/http/routes/control.py#L324) | no packet/entity tenant binding; durable invalidation/outbox event, no step-up |
 | 12 | `/api/v1/control/data/ingest` | scope; [handler](../../../src/polisyos/runtime/http/routes/control.py#L403) | hook-only; connector fetch/persistence lacks acquisition permission/step-up |
 | 13 | `/api/v1/control/data/resolve` | scope; [handler](../../../src/polisyos/runtime/http/routes/control.py#L422) | Data Intelligence uses only presentation `evidence.review` |
 | 14 | `/api/v1/control/data/discover` | scope; [handler](../../../src/polisyos/runtime/http/routes/control.py#L441) | external discovery uses only presentation `evidence.review` |
-| 15 | `/api/v1/control/data/preview` | scope; [handler](../../../src/polisyos/runtime/http/routes/control.py#L460) | context auto-preview mutates before guarded click handlers ([call](../../../apps/runtime-dashboard/src/features/evidence/components/DataIntelligencePanel.tsx#L212)) |
+| 15 | `/api/v1/control/data/preview` | scope; [handler](../../../src/polisyos/runtime/http/routes/control.py#L460) | context auto-preview mutates before guarded click handlers ([call](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/evidence/components/DataIntelligencePanel.tsx#L212)) |
 | 16 | `/api/v1/control/analytics/sae/causal-frontier` | scope; [handler](../../../src/polisyos/runtime/http/routes/control.py#L479) | no UI; writes output/optional CAS without action permission |
 | 17 | `/api/v1/control/data/promotion/{id}/approve` | scope; [handler](../../../src/polisyos/runtime/http/routes/control.py#L586) | UI visibility only; handler not rechecked and offline replay bypasses live revalidation |
 | 18 | `/api/v1/control/data/promotion/{id}/reject` | scope; [handler](../../../src/polisyos/runtime/http/routes/control.py#L610) | same UI-hides-but-server-allows and offline gap |
@@ -724,18 +724,18 @@ ingestion/acquisition execution, and human-gated reissue.
 
 | Class | Current evidence | DS5 policy |
 | --- | --- | --- |
-| Static shell/assets | Workbox precache; API explicitly denied ([SW](../../../apps/runtime-dashboard/src/sw.ts#L16)) | cacheable by version; visible app-version/update state; never infer data freshness from shell availability |
-| Read query data | memory-only TanStack cache with mixed stale windows and fixture placeholders ([defaults](../../../apps/runtime-dashboard/src/api/queryClient.ts#L5)) | cache only with source `as_of`, fetch time, tenant/user, epoch/rule version, visible stale/offline state; revalidate before authority action |
+| Static shell/assets | Workbox precache; API explicitly denied ([SW](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/sw.ts#L16)) | cacheable by version; visible app-version/update state; never infer data freshness from shell availability |
+| Read query data | memory-only TanStack cache with mixed stale windows and fixture placeholders ([defaults](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/queryClient.ts#L5)) | cache only with source `as_of`, fetch time, tenant/user, epoch/rule version, visible stale/offline state; revalidate before authority action |
 | Never-cache authority | auth/permissions, signatures/public records, approvals, promotion state, decision validity, audit/step-up tokens | no durable browser cache; fail closed when live producer or current permission is unavailable |
 | Queueable intent | composer draft and other explicitly non-authority user drafts | tenant+user+run scoped, expiring, timestamped, visibly draft/untrusted; conflicts resolved before submission |
 | Barred queue actions | current promotion approve/reject plus future production approval, validity publication, public signing/publication, reissue, and feedback evaluation | no queue row and no optimistic terminal state; a later explicit live action must re-read state, identity, permission, step-up, tenant, and epoch |
 
 The current promotion hook queues while offline and on 5xx/408/429, then
 optimistically renders approved/rejected before a server decision
-([conditions and optimism](../../../apps/runtime-dashboard/src/features/evidence/hooks/useQueuedPromotionDecision.ts#L26)).
+([conditions and optimism](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/features/evidence/hooks/useQueuedPromotionDecision.ts#L26)).
 The provider replays on online/visibility/SW events with retry but no live
 permission, freshness, step-up, tenant/user epoch, or conflict revalidation
-([flush](../../../apps/runtime-dashboard/src/app/providers/OfflineQueueProvider.tsx#L158)).
+([flush](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/providers/OfflineQueueProvider.tsx#L158)).
 This action is rejected, not grandfathered.
 
 ### Workers And Client-Side Derivations: Law 9 Boundary
@@ -744,15 +744,15 @@ The three worker modules have no runtime worker consumer. DAG layout is pure
 coordinates and is admissible when wired; JSON parsing is admissible only
 before schema validation; data-transform sort/filter is presentation-only,
 while average/count/max/min/sum may not feed authority or status slots
-([operations](../../../apps/runtime-dashboard/src/workers/dataTransform.worker.ts#L71)).
+([operations](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/workers/dataTransform.worker.ts#L71)).
 
 `normalizeApiProjectionFailClosed` is conservative in outcome, but still
 recomputes authority from UI-parsed strings: it detects “missing”, “stale”,
 “contested”, etc. with regex
-([detection](../../../apps/runtime-dashboard/src/shared/lib/domain/projectionFailClosed.ts#L95)),
+([detection](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/lib/domain/projectionFailClosed.ts#L95)),
 removes publishability labels, and manufactures `projection_only`, `blocked`,
 and `cannot_closeout` state
-([normalization](../../../apps/runtime-dashboard/src/shared/lib/domain/projectionFailClosed.ts#L224)).
+([normalization](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/lib/domain/projectionFailClosed.ts#L224)).
 Fail-closed intent is good; the client is the wrong semantic owner. DS4/DS3
 must bind to a producer-carried projection state and retain only display
 masking as defense in depth.
@@ -767,10 +767,10 @@ validation when their results cannot occupy authority fields.
 
 | Channel | Counterpart and checks | Failure posture / disposition |
 | --- | --- | --- |
-| Global run SSE | client maps `/api/v1/runs/live` ([map](../../../apps/runtime-dashboard/src/app/realtime/sseTransport.ts#L13)); real server route is `include_in_schema=False` with tenant checks/no-cache ([route](../../../src/polisyos/runtime/http/routes/runs.py#L813)) | provider invalidates run caches, retries with jitter, then exposes polling/degraded state; DS3 must type/register it |
-| Per-run SSE | client maps `/api/v1/runs/{id}/live` ([map](../../../apps/runtime-dashboard/src/app/realtime/sseTransport.ts#L19)); real hidden server route with run/tenant check ([route](../../../src/polisyos/runtime/http/routes/runs.py#L996)) | error only disconnects; run tab silently loses live invalidation; DS3 types/registers it |
+| Global run SSE | client maps `/api/v1/runs/live` ([map](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/realtime/sseTransport.ts#L13)); real server route is `include_in_schema=False` with tenant checks/no-cache ([route](../../../src/polisyos/runtime/http/routes/runs.py#L813)) | provider invalidates run caches, retries with jitter, then exposes polling/degraded state; DS3 must type/register it |
+| Per-run SSE | client maps `/api/v1/runs/{id}/live` ([map](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/realtime/sseTransport.ts#L19)); real hidden server route with run/tenant check ([route](../../../src/polisyos/runtime/http/routes/runs.py#L996)) | error only disconnects; run tab silently loses live invalidation; DS3 types/registers it |
 | Review WS | three client channels map to `/api/v1/review/live`; server authenticates connect/subscribe/message ([route](../../../src/polisyos/runtime/http/routes/review.py#L233)) | bearer-handshake bridge is absent/undocumented; failure clears presence/cursors/locks and can make concurrency protection look idle-safe; DS3/DS5 must visibly block/degrade |
-| Collaboration WS | four client channels map to absent `/api/v1/collaboration/live` ([map](../../../apps/runtime-dashboard/src/app/realtime/websocketTransport.ts#L15)) | orphan feature only; would show empty live collaboration. Decide removal before building |
+| Collaboration WS | four client channels map to absent `/api/v1/collaboration/live` ([map](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/app/realtime/websocketTransport.ts#L15)) | orphan feature only; would show empty live collaboration. Decide removal before building |
 | Collaboration REST | GET activity/comments and POST comment/resolve have no OpenAPI/server match | GETs silently return empty arrays on non-OK; writes throw. Orphan feature means no current live degradation; `producer_missing`, build-or-remove |
 
 The collaboration result refines, rather than merely repeats, recon: the paths
@@ -785,7 +785,7 @@ zero production read. The causal, command-palette, and what-if surfaces are
 nonetheless live through other paths, so these flags provide no rollback or
 shadow-shipping control. The collaboration feature is orphaned. Unknown
 manifest keys are ignored by the loose parser/known-key loop rather than
-rejected ([merge](../../../apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L168)).
+rejected ([merge](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/lib/featureFlags.ts#L168)).
 No current canonical flag directly grants authorization, but the separate
 `enableReviewCollaboration` permission projection blurs authz with rollout.
 DS5 must make one strict registry authoritative for exposure, preserve server
@@ -796,18 +796,18 @@ permissions as a separate input, and require false-state reachability tests.
 Telemetry initializes app-wide, including PUBLIC routes. A configured
 `VITE_TELEMETRY_BEACON_URL` receives full pathname/query/hash, route ID,
 workspace, visibility state, release, and arbitrary event payload
-([payload](../../../apps/runtime-dashboard/src/shared/telemetry/pipeline.ts#L31),
-[egress](../../../apps/runtime-dashboard/src/shared/telemetry/pipeline.ts#L65)).
+([payload](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/telemetry/pipeline.ts#L31),
+[egress](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/telemetry/pipeline.ts#L65)).
 Static code cannot identify the destination owner because the URL is
 environment-supplied.
 
 Sentry is enabled only in production with a nonempty DSN and sets
 `sendDefaultPii:false`
-([gate/config](../../../apps/runtime-dashboard/src/shared/telemetry/sentry.ts#L19)),
+([gate/config](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/telemetry/sentry.ts#L19)),
 but scopes and breadcrumbs still attach full path, route ID, workspace, and
 arbitrary extras
-([route scope](../../../apps/runtime-dashboard/src/shared/telemetry/sentry.ts#L29),
-[breadcrumbs](../../../apps/runtime-dashboard/src/shared/telemetry/sentry.ts#L74)).
+([route scope](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/telemetry/sentry.ts#L29),
+[breadcrumbs](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/shared/telemetry/sentry.ts#L74)).
 `sendDefaultPii:false` does not redact signed IDs, artifact IDs, run IDs, URL
 queries, or caller-supplied payloads. DS12's no-tracker gate must disable or
 redact both transports on public routes and prove that sensitive identifiers
@@ -859,7 +859,7 @@ does not lower the evidence bar.
 
 | Finding | Slice | Code reality / contradicted assumption | Required scope change | Effort |
 | --- | --- | --- | --- | --- |
-| `PI-01` | DS3 | Dashboard is not the only generated-client consumer: the reference shell imports the package class, while dashboard uses `openapi-fetch` ([shell import](../../../apps/runtime-reference-shell/app.js#L1), [dashboard client](../../../apps/runtime-dashboard/src/api/client.ts#L1)). | Choose one package/generated-client home and migrate both consumers; parity must cover dynamic paths and auth-owned `/auth/me`. Do not create a third projection client. | re-cut-required |
+| `PI-01` | DS3 | Dashboard is not the only generated-client consumer: the reference shell imports the package class, while dashboard uses `openapi-fetch` ([shell import](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-reference-shell/app.js#L1), [dashboard client](https://github.com/DenisKopylov/polisyos/blob/b0f66adc0fa873a5224e6e6a8ec58b8ed7b43e5d/policy-engine/apps/runtime-dashboard/src/api/client.ts#L1)). | Choose one package/generated-client home and migrate both consumers; parity must cover dynamic paths and auth-owned `/auth/me`. Do not create a third projection client. | re-cut-required |
 | `PI-02` | DS3 | 45 OpenAPI operations reach surfaces, 7 stop at unused hooks, 37 have no dashboard call. | Producer/export work must be demand-mapped to admitted DS7-DS18 consumers; delete/retain hook-only code explicitly and do not migrate all 89 by default. | decrease for unused; unchanged for admitted |
 | `PI-03` | DS3 | Two real SSE routes and one review WS are outside OpenAPI; collaboration REST/WS is phantom and its feature orphaned. | Add a governed typed channel registry or explicit exclusion for SSE/WS. Decide removal before building collaboration producers; generated REST parity alone is insufficient. | increase |
 | `PI-04` | DS4 | Shared/UI is 89 implementations, not about 40; 23 production files violate its no-API/no-app boundary; none is constitutionally stable. | Re-scope from mechanical primitive extraction to dependency severing + 12-family rebinding. Preserve low-risk primitives, rebind quantity/temporal/trust/counterfactual semantics, and keep maturity below stable pending evidence. | increase / re-cut-required |

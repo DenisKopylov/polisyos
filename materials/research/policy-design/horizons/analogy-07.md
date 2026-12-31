@@ -1,0 +1,33 @@
+# Analogy 07 — Bind corrections to the mapped consequence
+
+## Decision (proposal)
+
+Bind structural correspondence to the exact source relation occurrence, target frame, and candidate consequence it supports. A correction should reopen only candidate consequences whose mapping used the corrected occurrence; preserve independent target claims and the old record for historical replay. The binding needs source version and content identity, relation plus argument/field occurrence, target-frame identity, candidate consequence, producer/rule version, and relevant use/check times. If correction scope cannot be resolved, use broader source expiry or limitation. A document citation alone cannot prove unaffectedness.
+
+This is a research recommendation, not a current capability claim. Gentner’s structure-mapping theory treats analogy as relational correspondence; causal transportability depends on stated commonality and difference assumptions. Neither makes a policy conclusion authoritative. [Gentner 1983](https://onlinelibrary.wiley.com/doi/pdfdirect/10.1207/s15516709cog0702_3); [Bareinboim and Pearl 2013](https://www.degruyterbrill.com/document/doi/10.1515/jci-2012-0004/html).
+
+## Confirmed code path and gap
+
+The served N4 first-draft advisory path is a provenance baseline. In runtime/http/services/control/advisory_memory_use.py, _n4_advisory_preparer validates request and admission scope, resolves a LessonCard source, prepares the verified advisory, hashes the prepared input, reads back the influence artifact, rechecks source currentness, and emits ADVISORY_MEMORY_PRE_USE_COMMITTED with request and source refs. Memory authority checks identity, profile, tenant/cell/run scope, bytes, applicability, and expiry. RecordingLLMClient in runtime/quality/design_generation.py adds the advisory to the exact prepared prompt as untrusted candidate-only text and commits only after checking the actual prepared input.
+
+This binds advisory use to an input and source, but not to a structural relation mapped to a target frame or consequence. In control/generation_cycle.py around line 3492, the opted-in preparer is passed to the generic root N4 port. The distinct no-substrate generate_design_candidate_proposal_under_a branch around line 3663 accepts no preparer, so the served route does not cover every candidate path. Tests test_advisory_read_revalidates_current_partition_and_publishes_before_use and test_current_n4_draft_applies_one_verified_advisory_or_keeps_exact_input exercise stale/removed-source and refusal controls for the advisory route.
+
+A typed reuse point exists in core/contracts/variable_binding.py: ScopedCorrespondenceBasis binds an occurrence and target port, and foundry/data_plane/bindings.py reloads and replays it. Its semantics are same-definition measurement binding, not cross-domain causal analogy. RegisteredDerivedGraphCorrespondence similarly binds graph-derived candidate inputs to target obligations, but does not provide correction-scoped structural-relation invalidation. The missing link is an artifact and consumer that bind one corrected relation occurrence to a target mapping and candidate consequence, then reopen that consequence at next check without changing independent target claims.
+
+## Correction timeline and distinguishing check
+
+The World Journal of Surgery published the original article online 27 March 2019. A correction appeared online 15 April 2019 (issue date 15 July): the last three column headings in Table 3 were mislabeled, and the original was corrected. The notice gives the corrected table. It does not say the study conclusion changed, so this example supports a changed table mapping, not a changed effect conclusion. [Correction record](https://link.springer.com/article/10.1007/s00268-019-05002-1).
+
+At t0, a candidate may use one of those Table 3 headings in a source-to-target mapping. At t1, resolve the correction and exact revised source version. At next check, if the notice arrived but corrected bytes are missing or partial, hold mapped candidates stale. Once the exact revised source resolves, replay only candidates that consumed the corrected headings; keep a neutral control claim—such as an independently evidenced local target-capacity fact with no Table 3 lineage—unchanged. Preserve the old source and decision for historical replay.
+
+The consumer negative should remove or swap the corrected heading and show that the dependent candidate consequence is recomputed or held, while an unrelated source relation and independent target control remain unchanged. Whole-source attribution plus expiry is simpler when scope is unclear, but over-invalidates unrelated relations and descendants. Occurrence binding is more precise only if the consumer checks exact source identity and recomputes relation meaning, target frame, and consequence; row labels or citations alone are insufficient.
+
+W3C PROV-O supplies entity, derivation, and revision vocabulary, but does not select semantic invalidation scope. Crossref records correction/update relations between publication records, not their relation-level effect on a consumer. ICMJE recommends correction notices, version labels, and archives for journal publishing; that is useful version practice, not a PolicyOS authority rule. [W3C PROV-O](https://www.w3.org/TR/prov-o/); [Crossref updates](https://www.crossref.org/documentation/register-maintain-records/maintaining-your-metadata/registering-updates/); [ICMJE version control](https://www.icmje.org/recommendations/browse/publishing-and-editorial-issues/corrections-and-version-control.html).
+
+## Boundary and pattern pass
+
+The publisher remains authority for its correction. PolicyOS consumes it as typed evidence and owns only its candidate’s status and admissibility. It must not rewrite an independent target claim or promote advisory/LLM text to evidence. This differs from precedent-03 method requalification: that work concerns a changed shared computation primitive; this case concerns one corrected source relation and its mapped consequence.
+
+Relevant patterns: P02 producer/bridge; P05 authority; P07/P08 version and distinct times; P09 reopen lifecycle; P10 semantic adequacy; P31/P32 chokepoint and content-bound evidence; P37/P38 predicate provenance and semantic negative; P15 if an LLM proposes the mapping. Proposed-route gaps: artifact_missing, bridge_missing, semantic_test_missing. Surface is out_of_scope here until an actual consumer and audience are selected.
+
+**Falsifier:** if the correction cannot resolve the affected relation occurrence or the consumer cannot replay its target consequence from recorded inputs, occurrence-level invalidation is unjustified. Use broader expiry/limitation and keep the candidate unresolved.

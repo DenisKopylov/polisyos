@@ -1,0 +1,35 @@
+# Frontiers 02 — A second release needs the first in view
+
+## Decision
+
+Should each public statistic pass its own disclosure check, or should an institutional release owner admit every served output against prior outputs from the same protected population across versions and channels?
+
+## Confirmed path in this checkout
+
+`scientist/governance/passes/privacy_pass.py::PrivacyPass.validate` reads `pii_tier` and `data_view_requests`. It warns on high or sensitive PII tiers, sensitive access, and unknown access tiers. There is no output identity, protected-population scope, version, channel, or served history.
+
+`runtime/quality/public_export.py::build_public_export_bundle` normalizes and scans one bundle, redacts secrets and PII, checks candidate and authority surfaces, and builds one public projection. `runtime/http/routes/public_decisions.py::issue_public_decision_record` calls it on one decision packet, hashes the document, binds idempotency, and persists it through `PublicDecisionVerificationService.issue`. The service stores the document, signed report, and per-record issuance index. `verify_public_decision_record` authenticates an exact record. Verified PVR JSON can include its matching document, while the binary attachment helper admits governed-record responses only. These per-record consumers do not compose disclosure history across records or channels.
+
+`ir/analytics/dp_robustness.py::DPRobustnessCertificate` records one mechanism and release scope for evaluating proof validity under DP distortion. `DPMechanismSpec.composition_accountant` uses the `DPCompositionAccountant` enum as per-mechanism metadata. The checked analytics path has no served-history owner. `governed_public_record` verifies exact source snapshots and bounds its disclosure proof to the source tree and public proof metadata.
+
+Within this inspected path, cumulative admission is not demonstrated end to end. A shared history artifact and producer, serving bridge, consumer check, operator surface, verification, and semantic test are missing (`artifact_missing`, `producer_missing`, `bridge_missing`, `consumer_missing`, `verification_missing`, `surface_missing`, `semantic_test_missing`). A complete endpoint census remains unestablished.
+
+## External operating evidence
+
+ONS checks public and recipient-specific outputs, weighs sensitivity and benefit across datasets, considers publication medium, and logs data, recipient, decision, and justification. The Census Bureau describes complementary suppression for cells whose values could be inferred from other published cells. Its 2020 Census handbook describes a global privacy-loss budget allocated across all published products. That is a documented design for that census vintage, not a universal rule. NIST SP 800-188 recommends a Disclosure Review Board that retains release and method records. A board may cover multiple releases for a limited duration, so active scoped approval can avoid a human reapproval for every output.
+
+[ONS statistical disclosure control policy](https://www.ons.gov.uk/aboutus/transparencyandgovernance/datastrategy/datapolicies/statisticaldisclosurecontrol) · [Census Bureau cell-suppression overview](https://www.census.gov/topics/business-economy/disclosure/about.html) · [Census Bureau 2020 disclosure-avoidance handbook](https://www2.census.gov/library/publications/decennial/2020/2020-census-disclosure-avoidance-handbook.pdf#page=12) · [NIST SP 800-188, Disclosure Review Boards](https://nvlpubs.nist.gov/nistpubs/specialpublications/nist.sp.800-188.pdf#page=53)
+
+## Recommendation and boundary
+
+Keep per-output content checks and extend the publication owner with an institution-scoped cumulative admission handshake. Before serving, bind the candidate digest to a custodian-authorized population scope, source vintage and period, disclosure method and rule version, audience and channel, and actual served history. The institution decides whether history follows a DP composition budget, approved suppression set, or review requirement. Identical public bytes can reuse approval only when the active custodian rule says they add no disclosure. A wider audience or changed content must be evaluated. Measure-03 defines per-cell suppression semantics. Product-06 covers audience filtering. Neither decides cumulative release admission.
+
+Reserve approval atomically before egress and count it against the allowed budget while the response is in flight. Settle it as `served` when the serving owner confirms egress. An ambiguous result remains `delivery_unknown` with its reservation until owner reconciliation. An idempotent retry resolves the same attempt. Release a reservation after failure only when the owner establishes that egress did not occur. This prevents simultaneous channels from treating an incomplete served log as zero prior releases.
+
+The operator sees `candidate`, `review_required`, `held`, `ready`, `reserved`, `delivery_unknown`, `blocked`, and `served`. Missing, stale, or unavailable history becomes `held`. Show population scope, last relevant served versions, governing rule, state, and reason before action. Offer `submit for disclosure review`, `revise the release`, and `serve under this approval` only when resolved approval covers the candidate. Unknown history or a concurrent request cannot reach the serving adapter as `ready`. Keyboard and screen-reader users get text states and reasons without color-only cues or required motion. This prevents new releases. It does not erase prior copies, and enclave access verification remains separate.
+
+The institution or data custodian owns permission to disclose and method acceptability. PolicyOS can enforce and expose that scoped decision at its serving boundary. It cannot grant institutional disclosure authority or certify an enclave. Relevant patterns are P02 (bridge), P04 and P09 (status and warning lifecycle), P05 and P32 (authority-bound evidence), P07 and P08 (rule and time versions), P12 and P31 (one producer handshake), P14 (shared-source independence), and P35 (bounded endpoint census).
+
+## Distinguishing experiment
+
+Use a synthetic history. Serve A for population P under an approved method. Candidate B is individually admissible but cannot be served after A under the shared rule. Submit them concurrently across two channels and verify that one current history reserves the allowance. Output C for a separately bound population Q remains admissible under its own approval. Repeat with A’s history stale or unavailable. B becomes `held` or `review_required`, never a clean slate. Force a timeout after reservation and before settlement. B remains `delivery_unknown` until owner reconciliation, and retrying the same key cannot create a second release. Inspect the actual response and durable owner record. Removing A’s event must change B’s decision, while changing only Q must not. The recommendation is falsified for an identical delivery of approved bytes to the same audience if the custodian’s active method explicitly classifies it as adding no disclosure.

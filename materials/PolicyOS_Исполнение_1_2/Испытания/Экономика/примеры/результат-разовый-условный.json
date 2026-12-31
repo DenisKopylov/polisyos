@@ -1,0 +1,204 @@
+{
+  "all_inputs_are_user_supplied": true,
+  "artifact_status": "conditional_simulation_only",
+  "authority_note": "Результат — кандидат для внутреннего расчёта, не тариф, обязательство или разрешение на публикацию.",
+  "currency": "EUR",
+  "foreign_currency": "EUR",
+  "global_assumptions": {
+    "client_budget_cap": 1000.0,
+    "labor_idle_share": 0.1,
+    "risk_reserve_pct": 0.1,
+    "target_gross_margin": 0.3
+  },
+  "label": "Условный минимальный пример одной разовой выдачи",
+  "pricing_rule": "(modeled_cost * (1 + risk_reserve_pct)) / (1 - target_gross_margin)",
+  "scenarios": [
+    {
+      "active_case_months": 0.0,
+      "billing_basis": "разовый объём cases с целью получить указанное число принятых результатов",
+      "budget_guard": {
+        "action_if_cap_is_reached": "остановить новые платные операции и запросить согласование",
+        "client_budget_cap": 1000.0,
+        "contract_price_within_cap": true,
+        "enforced_by_calculator": false,
+        "max_modeled_cost_at_cap": 636.36,
+        "price_over_cap": 0.0
+      },
+      "costs": {
+        "contingency_reserve": 5.11,
+        "deployment_and_service_support": 0.0,
+        "initial_delivery": 50.82,
+        "monitoring_activity": 0.0,
+        "private_deployment_setup": 0.0,
+        "risk_adjusted_cost": 56.23,
+        "storage": 0.3,
+        "storage_months_charged": 3,
+        "total_before_reserve": 51.12
+      },
+      "currency": "EUR",
+      "initial_target_deliveries": 1,
+      "inputs_are_conditional": true,
+      "limitations": [
+        "Значения — условные входы; расчёт не является рыночной котировкой или обещанием эффекта.",
+        "Ожидаемые события и проверки не являются прогнозом хвоста распределения; отдельный стресс-предел задаёт заказчик.",
+        "Резерв — введённый пользователем процент, а не оценка вероятности убытка.",
+        "Калькулятор не измеряет производительность продукта, спрос, качество решения или допустимость рекомендации.",
+        "Бюджетный предел только сигнализирует о превышении; технический запрет расходов находится вне этого планировщика."
+      ],
+      "mode": "one_off",
+      "monitoring": {
+        "expected_successful_updates": 0.0,
+        "expected_unsuccessful_updates": 0.0,
+        "ingest_or_screen_cost": 0.0,
+        "marginal_cost_per_event_or_check": null,
+        "marginal_price_per_event_or_check": null,
+        "raw_events_or_checks": 0.0,
+        "recomputation_cost": 0.0,
+        "recompute_candidates": 0.0
+      },
+      "name": "Один условный разовый анализ",
+      "per_attempt_cost": {
+        "case_setup_cost_per_requested_job": 11.11,
+        "components": {
+          "analyst": 25.0,
+          "compute": 0.5,
+          "data_preparation": 3.89,
+          "foreign_data_converted": 0.0,
+          "local_data": 2.0,
+          "model": 0.5,
+          "other": 0.25,
+          "review": 5.56
+        },
+        "labor_idle_share": 0.1,
+        "total": 37.69
+      },
+      "placement": "shared",
+      "price": {
+        "allocated_price_per_active_case_month": null,
+        "allocated_price_per_expected_completed_output": 80.33,
+        "allocated_price_per_initial_delivery": 80.33,
+        "contract_price_floor": 80.33,
+        "gross_margin_if_reserve_is_fully_spent": 0.3,
+        "gross_margin_if_reserve_is_unused": 0.363636,
+        "initial_delivery_fee_floor": 79.86,
+        "monthly_service_fee_floor": null,
+        "private_setup_fee_floor": 0.0,
+        "service_period_fee_floor": 0.0,
+        "storage_fee_total_floor": 0.47,
+        "target_gross_margin": 0.3
+      },
+      "retry_model": {
+        "completion_probability_within_cap": 0.9975,
+        "exhaustion_probability": 0.0025,
+        "expected_attempts_per_requested_job": 1.05,
+        "expected_extra_attempts_per_requested_job": 0.05,
+        "expected_requested_jobs_for_initial_target": 1.002506,
+        "max_attempts": 2,
+        "per_attempt_success_probability": 0.95
+      },
+      "sensitivity": [
+        {
+          "axis": "activity_multiplier",
+          "change": {
+            "multiplier": 2.0
+          },
+          "delta_contract_price_floor": 0.0,
+          "delta_total_cost": 0.0,
+          "stressed_contract_price_floor": 80.33,
+          "stressed_total_cost": 51.12,
+          "within_client_budget_cap": true
+        },
+        {
+          "axis": "compute_multiplier",
+          "change": {
+            "multiplier": 1.5
+          },
+          "delta_contract_price_floor": 0.41,
+          "delta_total_cost": 0.26,
+          "stressed_contract_price_floor": 80.74,
+          "stressed_total_cost": 51.38,
+          "within_client_budget_cap": true
+        },
+        {
+          "axis": "data_price_multiplier",
+          "change": {
+            "multiplier": 1.5
+          },
+          "delta_contract_price_floor": 1.65,
+          "delta_total_cost": 1.05,
+          "stressed_contract_price_floor": 81.98,
+          "stressed_total_cost": 52.17,
+          "within_client_budget_cap": true
+        },
+        {
+          "axis": "fx_multiplier",
+          "change": {
+            "multiplier": 1.1
+          },
+          "delta_contract_price_floor": 0.0,
+          "delta_total_cost": 0.0,
+          "stressed_contract_price_floor": 80.33,
+          "stressed_total_cost": 51.12,
+          "within_client_budget_cap": true
+        },
+        {
+          "axis": "human_rate_multiplier",
+          "change": {
+            "multiplier": 1.25
+          },
+          "delta_contract_price_floor": 18.62,
+          "delta_total_cost": 11.85,
+          "stressed_contract_price_floor": 98.95,
+          "stressed_total_cost": 62.97,
+          "within_client_budget_cap": true
+        },
+        {
+          "axis": "model_multiplier",
+          "change": {
+            "multiplier": 1.5
+          },
+          "delta_contract_price_floor": 0.41,
+          "delta_total_cost": 0.26,
+          "stressed_contract_price_floor": 80.74,
+          "stressed_total_cost": 51.38,
+          "within_client_budget_cap": true
+        },
+        {
+          "axis": "private_infrastructure_multiplier",
+          "change": {
+            "multiplier": 1.25
+          },
+          "delta_contract_price_floor": 0.0,
+          "delta_total_cost": 0.0,
+          "stressed_contract_price_floor": 80.33,
+          "stressed_total_cost": 51.12,
+          "within_client_budget_cap": true
+        },
+        {
+          "axis": "success_probability_drop",
+          "change": {
+            "percentage_points_down": 0.1
+          },
+          "delta_contract_price_floor": 7.69,
+          "delta_total_cost": 4.89,
+          "stressed_contract_price_floor": 88.02,
+          "stressed_total_cost": 56.01,
+          "within_client_budget_cap": true
+        },
+        {
+          "axis": "volume_multiplier",
+          "change": {
+            "capacity_step_assumed": false,
+            "multiplier": 2.0
+          },
+          "delta_contract_price_floor": 80.32,
+          "delta_total_cost": 51.11,
+          "stressed_contract_price_floor": 160.65,
+          "stressed_total_cost": 102.23,
+          "within_client_budget_cap": true
+        }
+      ]
+    }
+  ],
+  "schema_version": 1
+}

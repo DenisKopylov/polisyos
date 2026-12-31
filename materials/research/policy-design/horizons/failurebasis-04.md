@@ -1,0 +1,33 @@
+# A court stay can block a mandate while leaving evidence intact
+
+**Decision.** For a court stay, should PolicyOS stale the entire packet or only the claims that depend on the affected legal instrument? Use claim-level revalidation. Preserve a measured effect claim at its original scope and time, and reopen the mandate claim against the new legal event. Candidate analysis cannot turn retained evidence into permission to act.
+
+## Confirmed local path
+
+`InstitutionalEvidenceEvent` in `policy-engine/src/polisyos/runtime/quality/institutional_event_intake.py` binds issuer, jurisdiction, territory, population, purpose, and issued, received, and effective times. Its typed facts include adoption, execution, outcome, harm, correction, withdrawal, and appeal. There is no stay or injunction fact. `InstitutionalWithdrawal` targets one occurrence, so it cannot express a temporary order’s target instrument, operative interval, and affected population.
+
+`decision_basis_reissue.py::_derive` compares signed source cuts against exact record, set, or provision-query selectors. A changed selector marks dependent claims `review_required` and leaves independent claims unchanged. The integration test `test_institutional_query_change_reissues_only_affected_claims` reads this persisted behavior. Reuse this path once a stay is a distinct, verified event.
+
+The adjacent Lex path uses `LegalAmendmentWindowResolutionQuery` in `core/contracts/epoch.py` to bind jurisdiction, domain, valid-effect date, knowledge cutoff, and purpose-admission cutoff. Its complete amendment replay fails closed on unresolved scope or time. As [scope-04](../scope-04.md) documents, this covers dated amendments. A stay can change enforceability without changing an act’s text or stated effective interval, so representing it as an amendment would erase its event type.
+
+For a stay, the typed event and bridge to legal applicability remain `artifact_missing` and `bridge_missing`. A mixed-scope semantic replay is `semantic_test_missing`. Existing source-cut verification and claim reissue are present. A public legal ruling is `surface_out_of_scope`.
+
+## Dated counterexample
+
+The November 5, 2021 Federal Register issue included two federal vaccine rules. OSHA’s ETS took effect that day for covered employers with at least 100 employees. CMS’s interim rule also took effect that day for participating Medicare and Medicaid providers. The publication date alone does not select an enforcement outcome. [OSHA ETS, 86 FR 61402](https://www.osha.gov/laws-regs/federalregister/2021-11-05) · [CMS rule summarized by the Supreme Court](https://www.supremecourt.gov/opinions/21pdf/21a240_d18e.pdf#page=3)
+
+Two district-court injunctions blocked CMS enforcement nationwide, and CMS paused surveys and enforcement on December 2 while they remained in force. On January 13, 2022, the Supreme Court stayed the OSHA ETS pending review. In a separate case that day, it stayed the injunctions against CMS. [CMS QSO-22-04](https://www.cms.gov/files/document/qso-22-04-all.pdf#page=1) · [*NFIB v. OSHA*](https://www.supremecourt.gov/opinions/21pdf/21a244_hgci.pdf#page=2) · [*Biden v. Missouri*](https://www.supremecourt.gov/opinions/21pdf/21a240_d18e.pdf#page=1)
+
+The CMS order did not set every compliance deadline. Its January 20 guidance gave Massachusetts January 27 and February 28 phase deadlines, while Missouri received February 14 and March 15. OSHA withdrew its ETS as an enforceable emergency standard effective January 26, while retaining it as a proposed rule. [CMS’s January 20 schedule](https://www.cms.gov/files/document/cms-omnibus-covid-19-health-care-staff-vaccination-requirements-2021.pdf#page=1) · [OSHA withdrawal](https://www.osha.gov/laws-regs/federalregister/2022-01-26)
+
+The CDC’s prospective cohort remains a dated evidence example. Among 3,950 frontline participants observed from December 2020 to March 13, 2021, estimated mRNA vaccine effectiveness against infection was 90% for full immunization, with a 68%–97% confidence interval. Its result concerns vaccination effectiveness for that cohort and period. It gives no estimate of employer-mandate effects or legal authority. [CDC cohort study](https://www.cdc.gov/mmwr/volumes/70/wr/mm7013e3.htm)
+
+**Inference.** A January 14, 2022 readback should block the OSHA fallback after the Supreme Court stay. It should keep the CMS rule tied to participating-provider scope, with the exact deadline unresolved because the agency schedule was not issued until January 20. A January 27 readback can apply Massachusetts’s published schedule. The empirical result remains independently addressable. This differs from `../interactions/vintage-00.md`, which selects statistical releases, and `breakdown-05.md`, which checks a fallback deadline.
+
+## Proposed reuse and deciding replay
+
+Reuse the institutional source cut and `DecisionBasisReissue` consumer. Add a court-event record binding the exact instrument and provision, court and docket, official order, jurisdiction and covered entities, order type, operative interval, receipt time, and supersession state. Keep the rule and order as separate artifacts. Show the legal claim’s status and dates beside the empirical claim. Courts supply orders, agencies supply enforcement schedules, and the responsible institution chooses its policy. PolicyOS owns only its scoped revalidation.
+
+Replay January 12, January 14, and January 27 with separate event and knowledge cutoffs. Keep the CDC evidence claim and hash fixed. The OSHA claim changes at the stay and remains withdrawn after January 26. The CMS claim changes under its own order and scheduled deadlines. A 99-employee employer and a nonparticipating provider are negative controls. They should not inherit either mandate. Removing the order or substituting a different jurisdiction’s order must leave the legal claim unresolved. Preserve the earlier as-known read. No product test or experiment was run.
+
+P04/P05 cover mixed status and authority purpose. P07/P08 preserve rule replay and distinct legal, receipt, knowledge, applicability, and enforcement times. P10/P32 require semantic checks over resolved, content-bound orders. P37 classifies order scope and operative time as institutionally supplied until independently reconciled, then recomputes their binding to the registered claim. P38 names the divergence between publication-date status and operative status. Falsify this recommendation if a production consumer already resolves official stays to claim-specific status, preserves unaffected evidence, and passes the employer-size and provider-participation controls.

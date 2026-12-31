@@ -9,10 +9,11 @@ Related references: [Compile Execute](../reference/foundry/compile-execute.md), 
 > recommendation, or a publishable result.
 
 !!! info "Review basis (2026-10-14)"
-    Source inspected at `bafca83bff9ff49eef1466bc491a8420b5cd1dbb`; production implementation under
-    `src/polisyos/` has not changed since this pin. Code and test entry points were read, but tests,
-    snippets, package build, runtime, provider/network calls, and services were not run for this
-    documentation refresh.
+    The tutorial's source basis is `bafca83bff9ff49eef1466bc491a8420b5cd1dbb`.
+    The current checkout contains changes under `src/polisyos/` since that pin,
+    so this historical review does not establish that the snippets match current
+    contracts. Tests, snippets, package build, runtime, provider/network calls,
+    and services were not run for this documentation refresh.
 
 !!! note "Historical record (2026-04-17)"
     The previous revision recorded import checks for `ProblemFrame` / `PolicySpec` / `ModelSpec`,
@@ -85,7 +86,7 @@ frame = ProblemFrame(
 )
 ```
 
-What the fields mean in the current schema:
+What the fields meant in the cited source snapshot:
 
 - `problem_id`: stable identifier for the problem;
 - `domain`: broad policy area; here, `ProblemDomain.EDUCATION`;
@@ -131,7 +132,7 @@ spec = PolicySpec(
 )
 ```
 
-Key fields in the current schema:
+Key fields in the cited source snapshot:
 
 - `kind`: intervention family;
 - `target`: selector expression

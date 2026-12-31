@@ -1,0 +1,101 @@
+<!doctype html><html lang=ru><head><meta charset=utf-8><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';form-action 'none'">
+<title>PolicyOS · Вечерний рейс</title><style>
+:root{--paper:#fbf8f2;--sand:#f4efe6;--ink:#17191d;--teal:#115e57;--muted:#40515f;--line:#d7d4ca;--ember:#92391d;--gold:#6c5111;--soft:#e2efeb;--warn:#f8e4db;--ease:cubic-bezier(.2,0,0,1)}
+*{box-sizing:border-box}body{background:var(--paper);color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,Arial,sans-serif;margin:0;font-variant-numeric:tabular-nums}
+
+button,select,input{font:inherit;color:inherit}button,select,summary{cursor:pointer}button,select{padding:10px 15px;border:1px solid #969f99;border-radius:7px;background:transparent;font-size:.91rem;line-height:1.4;font-weight:550;min-height:43px;transition:background .16s var(--ease),color .16s var(--ease)}
+button:hover,summary:hover,select:hover{color:var(--teal);background:var(--soft)}:focus-visible{outline:3px solid #266fb7;outline-offset:4px}
+.primary{background:var(--teal);border-color:var(--teal);color:#fff}.primary:hover{background:#0a443f;color:white}button:disabled{cursor:default;opacity:.62}
+main,header,footer{max-width:1320px;padding-inline:clamp(20px,4vw,64px);margin:auto}
+header,.split,.brand,.pair,.controls,footer{display:flex;align-items:center;gap:14px}.split,header,footer{justify-content:space-between}.pair,.controls,footer{flex-wrap:wrap}header{min-height:78px;border-bottom:1px solid var(--line)}.brand{gap:11px;font-size:1.17rem;letter-spacing:-.04em;font-weight:700}.brand span{color:var(--muted);font-size:.88rem;font-weight:450;letter-spacing:0;border-left:1px solid var(--line);padding-left:14px;margin-left:5px}
+p,h1,h2,h3,figure{margin:0}h1,h2{font-family:Georgia,"Times New Roman",serif;font-weight:400;line-height:1.07;letter-spacing:-.035em}h1{font-size:clamp(2.2rem,4.3vw,3.9rem);margin:12px 0 16px}h2{font-size:clamp(1.7rem,2.7vw,2.2rem);line-height:1.16}h3{font-size:1.05rem;line-height:1.36}
+
+
+.intro{padding:35px 0 30px}.intro p{max-width:74ch;color:var(--muted);font-size:1.03rem}
+.kicker{font-size:.72rem;font-weight:680;letter-spacing:.12em;text-transform:uppercase;color:var(--teal)}
+.grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(300px,1fr);gap:clamp(24px,3.3vw,56px);align-items:start}
+small,.sub,footer{font-size:.86rem;color:var(--muted)}.panel{border:1px solid var(--line);border-radius:16px;background:#fffdf9;padding:clamp(17px,2.2vw,30px)}.panel .split{align-items:baseline}
+.info{position:relative;background:var(--sand);padding:24px;border-radius:12px}.info h2{margin:14px 0 12px}.info p{line-height:1.5}.info .kicker{color:var(--gold)}.info[data-tone=warn]{background:var(--warn)}.info[data-tone=warn] .kicker,.info[data-tone=warn] h2{color:var(--ember)}.info[data-tone=good]{background:var(--soft)}.info[data-tone=good] .kicker,.info[data-tone=good] h2{color:var(--teal)}
+hr{height:1px;border:0;background:var(--line);margin:22px 0}.number{font-size:2.25rem;line-height:1.2;font-weight:580;letter-spacing:-.045em}.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:24px 0 5px}
+.metric+.metric{border-left:1px solid var(--line);padding-left:clamp(10px,1.9vw,28px)}.metric small{display:block;font-size:.82rem}.layout{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:9px;padding:18px 0}
+
+.seat{background:var(--soft);color:var(--teal);height:58px;border-radius:7px;display:grid;place-items:center;border:1px solid #a8ccc3;font-weight:600}
+.seat svg{height:32px;width:32px;stroke:currentColor;stroke-width:1.5;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.seat.lack{color:var(--ember);background:transparent;border:2px dashed #b9684e}.seat.unknown{color:var(--gold);border:2px dotted #a28d58;background:transparent}
+.lens{display:flex;gap:3px;background:var(--sand);border-radius:8px;padding:4px}.lens button{border:1px solid transparent;font-size:.86rem;min-height:36px;padding:6px 10px}.lens button[aria-pressed=true]{background:#fffdf9;border-color:var(--line);color:var(--teal);box-shadow:0 1px 2px #2321170a}
+label.check{display:inline-flex;gap:9px;align-items:center;cursor:pointer;font-size:.91rem;min-height:38px;line-height:1.4}input{flex-shrink:0;width:19px;height:19px;accent-color:var(--teal);margin:0}
+figcaption{font-size:.93rem}.next{margin:23px 2px 0}.next ol{margin:14px 0 0;padding:0;list-style:none;counter-reset:steps}.next li{counter-increment:steps;position:relative;margin:12px 0;padding-left:34px;line-height:1.42;font-size:.94rem}.next li:before{content:counter(steps);border:1px solid #a6b6b0;border-radius:50%;text-align:center;font-size:.8rem;position:absolute;left:0;top:0;line-height:22px;width:22px;color:var(--teal)}
+.controls{margin-top:9px;gap:8px}.controls select{max-width:100%;flex:auto}.controls label{width:100%;font-size:.9rem}.source{color:var(--muted);font-size:.86rem;margin-top:11px}.what{margin-top:6px;font-size:.9rem;color:var(--gold)}
+
+.history{margin:32px 0;padding-top:24px;border-top:1px solid var(--line)}.history .split{flex-wrap:wrap;gap:10px;margin-bottom:16px}.history ol{padding:0;list-style:none}.history li{border-top:1px solid var(--line);padding:14px 0;display:grid;grid-template-columns:135px 1fr 1.25fr;gap:15px;align-items:start}.history strong{color:var(--teal)}
+footer{padding-block:24px;border-top:1px solid var(--line);font-size:.8rem}
+@media(min-width:1000px){.split{flex-wrap:wrap}}
+@media(max-width:999px){.grid{grid-template-columns:1fr 1fr;gap:18px}.split{flex-wrap:wrap;gap:10px}.panel,.info{padding:18px}}
+@media(max-width:765px){.grid{grid-template-columns:minmax(0,1fr)}.brand span{display:none}.intro{padding:24px 0}.history li{grid-template-columns:1fr;gap:4px}.seat{height:46px}.seat svg{height:28px;width:28px}.layout{gap:5px}.metric small{font-size:.76rem;overflow-wrap:anywhere;min-height:3em}.metric+.metric{padding-left:7px}.number{font-size:1.85rem}header label.check{font-size:.8rem}header{min-height:62px}.lens button{padding:6px 7px}button,select{min-height:44px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}html[data-still=true] *{animation:none!important;transition:none!important}
+@media(forced-colors:active){.lens button[aria-pressed=true]{outline:2px solid Highlight}.info{border:1px solid}}
+@media print{header .check,button,.controls,.lens{display:none}*{color:#111!important}.history li,.panel,.info{break-inside:avoid}.grid{display:block}.info{margin-top:1rem}main{padding:0}body{font-size:11pt}}
+</style></head>
+<body><header><div class="brand"><svg width="29" height="29" viewBox="0 0 28 28" fill="none" aria-hidden="true"><path d="M4 24V4h11a7 7 0 0 1 0 14H4M10 24V10h6" stroke="#115e57" stroke-width="3.6"/><circle cx="22" cy="23" r="2.4" fill="#92391d"/></svg>PolicyOS<span>Исследовательский макет</span></div><label class="check"><input type="checkbox" id="motion">Без анимации</label></header>
+<main><div class="intro"><div class="kicker">Учебный пример · пятница, 16 апреля 2027 года</div>
+<h1>Вечерний рейс из клиники</h1><p>Два района просят по шесть мест. Обе заявки относятся к одному автобусу в 19:00. Хватит ли мест, если принять их вместе?</p></div>
+<div class="grid"><section class="panel" aria-labelledby="title"><div class="split"><h2 id="title">Проверка мест</h2><div class="lens" role="group" aria-label="Показать потребность"><button id="all" aria-pressed="true">Вместе</button><button id="one" aria-pressed="false">По отдельности</button></div></div>
+<div class="metrics"><div class="metric"><small id="needLabel">Нужно</small><p class="number" id="need">12</p></div><div class="metric"><small>В наличии</small><p class="number" id="supply">10</p></div><div class="metric"><small id="gapLabel">Дефицит</small><p class="number" id="gap">2</p></div></div>
+<p class="sub" id="scope"></p><figure><div class="layout" id="seats" aria-hidden="true"></div><figcaption id="caption" aria-live="polite"></figcaption></figure>
+<hr><label class="check"><input type="checkbox" id="what">Предположить два дополнительных места</label><p class="what" id="hyp" aria-live="polite"></p><hr>
+<h3>Изменить данные перевозчика</h3>
+<div class="controls"><label for="source">Выбор вступит в силу после применения</label><select id="source"><option value="12">12 мест на 16 апреля</option><option value="later">12 мест на 23 апреля</option><option value="8">8 мест на 16 апреля</option><option value="lost">Подтверждение отозвано</option><option value="10">10 мест на 16 апреля</option></select>
+<button class="primary" id="apply">Применить в макете</button></div><div id="sourceNote" class="source"></div></section>
+<section aria-label="Проверка общего рейса"><div class="info" id="result" aria-live="polite" aria-atomic="true"><div class="kicker" id="tag"></div><h2 id="status"></h2><p id="reason"></p><hr><p id="basis" class="sub"></p><p class="sub">Расчёт касается только вместимости. Перевозка не согласована, места не распределены.</p></div>
+<div class="next"><h3>Что делать дальше</h3><ol id="steps"></ol></div></section></div>
+<section class="history"><div class="split"><h2>Как менялся вывод</h2><button id="reset">Сначала</button></div><p class="sub">Новое сообщение появляется сверху. Предположения и смена ракурса историю не меняют. После перезагрузки пример начнётся заново.</p><ol id="log"></ol></section></main>
+<footer><span>PolicyOS · Исследовательский макет на вымышленных данных</span><span>Работает без сети. Внешних действий нет.</span></footer>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), put=(id,value)=>$(id).textContent=value;
+const media=matchMedia('(prefers-reduced-motion: reduce)');
+const still=()=>media.matches||$('motion').checked;
+function motion(){document.documentElement.dataset.still=String(still());if(still())document.getAnimations().forEach(a=>a.cancel())}
+$('motion').onchange=motion;media.addEventListener('change',motion);motion();
+const names=Object.fromEntries([...$('source').options].map(o=>[o.value,o.text]));
+let both=true,entries=[];
+function verdict(n){return n===null?'Вместимость неизвестна':n>=12?'На обе заявки мест хватает':n===10?'Не хватает двух мест':'Не хватает четырёх мест'}
+function item(tag,text){const e=document.createElement(tag);e.textContent=text;return e}
+function record(key){
+ const prev=entries.at(-1),cap=key==='later'?prev.cap:key==='lost'?null:Number(key);
+ const version=entries.length+1;
+ const next=Object.freeze({cap,key,version,proof:key==='later'?prev.proof:version});
+ entries.push(next);const row=item('li','');
+ row.append(item('strong','Версия '+version),item('span',names[key]),item('span',(key==='later'?'Дата вне рейса. Вывод сохранён. ':'')+verdict(cap)+'.'));
+ $('log').prepend(row);render(true)
+}
+function render(change=false){
+ const {cap:n,key,version,proof}=entries.at(-1),known=n!==null,ok=known&&n>=12,ask=both?12:6;
+ put('scope','16 апреля, 19:00 · обе заявки · '+verdict(n).toLowerCase()+' · расчёт '+version+', основание '+proof);put('gapLabel',both?'Дефицит':'Дефицит на район');put('needLabel',both?'Нужно':'На район');put('need',ask);put('supply',n??'—');put('gap',known?Math.max(0,ask-n):'—');
+ $('all').setAttribute('aria-pressed',String(both));$('one').setAttribute('aria-pressed',String(!both));
+ const icons=$('seats');icons.replaceChildren();
+ for(let i=0;i<ask;i++){
+ const cell=item('div','');cell.className='seat'+(!known?' unknown':i>=n?' lack':'');
+ cell.innerHTML='<svg viewBox="0 0 32 32"><path d="M7 16V8q0-4 4-4h10q4 0 4 4v8M7 23v4m18-4v4M4 17v-3m24 3v-3M8 17h16a4 4 0 0 1 4 4v2H4v-2a4 4 0 0 1 4-4Z"/>'+(!known?'<path d="M14 9a2 2 0 1 1 3 2l-1 1m0 2v.2"/>':i>=n?'<path d="m13 8 6 6m0-6-6 6"/>':'')+'</svg>';icons.append(cell)
+ }
+
+ put('caption',!both?'Каждому району по отдельности требуется 6 мест. Оба используют один и тот же запас. Места учитываются только один раз.':!known?'Все 12 мест под вопросом. Нет подтверждения на нужный рейс.':ok?'Для 12 пассажиров подтверждено 12 мест.':'Из 12 запрошенных мест подтверждено '+n+'. Пунктиром отмечен дефицит. Места пока никому не назначены.');
+ put('hyp',!$('what').checked?'Можно проверить идею до получения ответа перевозчика.':!known?'Проверить прибавку нельзя. Исходная вместимость неизвестна.':'Гипотеза для двух районов вместе. '+n+' + 2 = '+(n+2)+'. '+(n+2>=12?'Мест хватило бы.':'Всё ещё не хватило бы двух мест.')+' Подтверждение и вывод прежние.');
+ put('tag','Вместимость · обе заявки · версия '+version);
+ $('result').dataset.tone=!known?'sand':ok?'good':'warn';put('status',verdict(n));
+ put('reason',!known?'Перевозчик отозвал подтверждение. Мы знаем спрос, но сравнить его с доступными местами пока нельзя.':ok?'6 + 6 = 12. Подтверждение относится к нужному рейсу. Запаса на дополнительные заявки нет.':'Каждая заявка помещается отдельно. Вместе требуется 12 мест при вместимости '+n+'. Одно место нельзя засчитать дважды.');
+ put('basis',(key==='later'?'Получены данные на другую неделю. ':'')+'Основание для 16 апреля в 19:00 — '+(known?'подтверждение на '+n+' мест':'отзыв подтверждения')+' из версии '+proof+'.');
+ put('sourceNote','Последнее сообщение · '+names[key]+'.');
+
+ const steps=!known?['Запросить новое подтверждение именно на эту пятницу.','После ответа повторно сопоставить обе заявки с общей вместимостью.']:ok?['Сохранить расчёт вместе с подтверждением перевозчика.','Проверить остальные условия поездки и передать решение ответственному лицу.']:['Уточнить у перевозчика, доступны ли ещё '+(12-n)+' места на этот рейс.','Если нет, проверить вариант со вторым рейсом, включая время и стоимость.','При ответе обновить общий расчёт. Заявки районов остаются прежними.'];
+ $('steps').replaceChildren(...steps.map(s=>item('li',s)));
+ if(change&&!still())$('result').animate([{transform:'translateY(4px)',opacity:.82},{transform:'translateY(0)',opacity:1}],{duration:240,easing:'cubic-bezier(.2,0,0,1)'})
+}
+$('all').onclick=()=>{both=true;render()};
+$('one').onclick=()=>{both=false;render()};
+$('what').onchange=()=>render();
+$('apply').onclick=()=>record($('source').value);
+$('reset').onclick=()=>{both=true;entries=[];$('what').checked=false;$('source').value='10';$('log').replaceChildren();record('10');$('all').focus()};
+$('source').value='10';record('10');
+</script></body></html>

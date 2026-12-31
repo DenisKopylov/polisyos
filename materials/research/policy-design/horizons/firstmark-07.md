@@ -1,0 +1,37 @@
+# First-author rehearsal at the shared event seam
+
+*Candidate research. Fictional inputs do not establish participation, operational capacity, or authority.*
+
+## Decision
+
+Should the first framing readback offer an optional paired rehearsal before frame confirmation, or keep the static candidate preview? The pair encounters one draft through recipient and implementer roles in the same event order. Keep it only if it changes a decision-relevant clause or reveals an evidence need missed by the single-role preview.
+
+Prior studio and transfer notes cover framing, collaboration, and later handoffs. This isolates one candidate’s first shared sequence. See `materials/research/policy-design/horizons/studio-00.md`, `materials/research/policy-design/interactions/studio-00.md`, `studio-04.md`, `transfer-04.md`, `transfer-07.md`, and `followup.md`.
+
+## Confirmed path and missing link
+
+The closest first-authoring entry is `ChatInput` and `ChatContainer::handleInputSubmit` (`policy-engine/apps/runtime-dashboard/src/features/clerk/components/ChatContainer.tsx:76–89`). Opt-in review calls `useProblemFraming::propose` at `/api/v1/control/runs/nl/framing/proposal`. The route returns a `ProblemFramingReadback`; `FramingProposals::submit` compiles and stores an exact candidate revision (`policy-engine/src/polisyos/runtime/http/services/control/framing_proposals.py:416–485`).
+
+`ProblemFraming` displays frames, constraints, evidence needs, and unknowns. An author answers a user-choice unknown, selects a frame, confirms its revision pointer, or revises the question (`policy-engine/apps/runtime-dashboard/src/features/problemFraming/components/ProblemFraming.tsx:590–840`; `useProblemFraming.ts:1039–1082`). `handleFramedLaunch` carries the pointer into the run request; `require_current` verifies the scoped current candidate. The compiler output stays `candidate_unverified` (`useProblemFraming.ts:110–128`). This artifact frames a question. It does not edit a policy rule clause.
+
+`ScenarioWorkbench::ScenarioWorkbench` is a post-run surface for scenario manifests, interventions, and counterfactual metrics (`policy-engine/apps/runtime-dashboard/src/features/whatif/ScenarioWorkbench.tsx:50–123,149–223`). In the inspected framing and scenario surfaces, paired rehearsal is `absent/unallocated`: there is no shared event trace, role-action producer, or candidate-revision consumer. This is a missing link in the proposed capability, not a failure of the present framing flow.
+
+## Evidence from original work
+
+Buchenau and Suri’s *Experience Prototyping* uses active engagement to explore context. In their ROV example one player steered while another gave movement and camera instructions; confusion surfaced a feedback and control distinction. A retired pilot later added context. The authors call prototypes partial and recommend cross-checking with other methods and real users. Examples are commercial, uncontrolled, and outside policy. [Buchenau and Suri, DIS 2000](https://doi.org/10.1145/347642.347802)
+
+Brandt and Grunnet describe two drama-and-prop projects using task sequences and dialogue to surface work relationships. Their technician scenes were designer enactments informed by field work, not reports from recipients. [Brandt and Grunnet, PDC 2000](https://ojs.ruc.dk/index.php/pdc/article/download/188/180) Brandt’s 2006 design-game paper describes pauses for discussion, an altered scenario, and replay. It argues that rules and props should fit the purpose and people involved, with no universal game. [Brandt, PDC 2006](https://doi.org/10.1145/1147261.1147271)
+
+Bødker and Grønbæk’s cooperative prototype work follows casework in one Danish municipal technical department. It distinguishes simulated future work, prototype manipulation, designer learning, and shifts in the session, and recommends learning from breakdowns. [Bødker and Grønbæk, 1991](https://doi.org/10.1016/0020-7373(91)90030-B) Kleinsmann and ten Bhömer analyze seven stakeholder co-reflection meetings across four evolving healthcare prototypes. Their conversational analysis shows prototypes triggering service ideas and unknowns. One project cannot estimate paired-rehearsal or policy-transfer effects. [Kleinsmann and ten Bhömer, 2020](https://www.ijdesign.org/index.php/IJDesign/article/view/3473/893)
+
+## Proposed interaction and discriminator
+
+Offer **Rehearse this candidate** after the readback only while a consequential unknown remains. Keep one immutable event sequence and the exact framing revision. Use a clearly labeled fictional cooling-room rule, “When the room is full, direct arrivals to the next site.” The synthetic sequence is a 19:55 arrival before closing, stale occupancy data from 19:20, and an unavailable destination and current availability. The authored object here is the framing question and its evidence needs, not the synthetic clause. No real facility, person, operator, capacity, or authorization is implied.
+
+For each event, the author switches between stacked Recipient and Implementer panels. Both see the same event ID, time, input values, and freshness state. The recipient view asks what the rule communicates now. The implementer view asks which input, action, and responsible source make the instruction executable. Either can mark a question or missing input. The author compares the two, edits the framing question or candidate, and replays the sequence against the new revision. The expected change is a framing question and explicit evidence needs for a current destination, availability, and responsible source. A rule-clause edit remains outside this component. The candidate stays unverified.
+
+Keep a single-column reading order with an ordered event list, “Event 2 of 3” text, source/time/status labels, keyboard-operable role buttons, and text for each action. No auto-play. `ChatContainer` currently smooth-scrolls on framing status changes (`ChatContainer.tsx:44–46`), so keep the event pane anchored and announce updates without moving focus. A small progress cue may identify the current event, with instant transitions under reduced-motion preference. WCAG 2.2 supplies the relevant focus-order and reflow criteria. [Focus Order](https://www.w3.org/TR/WCAG22/#focus-order) · [Reflow](https://www.w3.org/TR/WCAG22/#reflow)
+
+Compare with a static single-role preview using the same rule, events, statuses, and time budget. The signal is a correct candidate edit or evidence need that appears only in the pair. Changing a neutral detail such as room color must leave the candidate, evidence needs, and selected pointer unchanged. Replay of the stale occupancy row must not make it current. Prefer the static preview if the pair finds no additional material gap, increases confusion, or cannot produce a traceable revision. This synthetic probe is proposed and unrun.
+
+Pattern pass: P01/P02 require producer, persisted artifact/event, bridge, consumer, and semantic test before a capability claim. P05/P15 keep generated frames and staged actions outside authority. P10 requires changed candidate meaning, not a rehearsal marker. P13 asks the extra interaction to earn its cost. Reuse the existing framing revision and evidence-need fields. Practical consequence: prototype the paired step only if the fixed synthetic discriminator changes the candidate honestly. If static preview catches the same handoff gap at lower cost, the recommendation is falsified.

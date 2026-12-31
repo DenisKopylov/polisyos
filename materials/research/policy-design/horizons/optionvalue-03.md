@@ -1,0 +1,37 @@
+# Option value 03 — Cancelling a pipeline leaves installed road stock
+
+**Candidate research.**
+
+## Decision
+
+Should a policy switch count as reversible when government can cancel future schemes, or when the affected physical and service distribution can also be restored at evidenced cost by an identified owner? Recommend representing these transitions separately. A cancellation can stop a future build while an installed all-lane-running (ALR) road and its service pattern continue.
+
+## Confirmed record
+
+On 15 April 2023, government cancelled 11 smart-motorway schemes paused in RIS2 and three planned for RIS3. It estimated future construction would have cost more than £1 billion and continued a £900 million safety programme on existing roads. M6 J21a–26 and M56 J6–8 proceeded because they were already more than three-quarters constructed. ORR confirms the exceptions and that National Highways continued operating and improving existing ALR sections. [DfT and National Highways, “All new smart motorways scrapped,” 15 April 2023](https://www.gov.uk/government/news/all-new-smart-motorways-scrapped); [ORR, *Annual assessment of National Highways’ performance 2022–23*, §§2.22–2.24](https://www.orr.gov.uk/monitoring-and-regulation/roads-monitoring/annual-assessment-national-highways/2023/enhancements).
+
+National Highways’ 2023–24 accounts record £62.049 million as a constructive loss for planning and design costs in assets under construction for converting hard shoulders to live lanes. This booked amount is accrued expenditure, not full cancellation outturn or restoration cost. The £1 billion figure estimates construction avoided. [National Highways, *Annual report and accounts 2023–24*, note on constructive losses](https://assets.publishing.service.gov.uk/media/66b5e3f5fc8e12ac3edb0d39/National_Highways_AR24__003_.pdf#page=170).
+
+For installed roads, the response was a retrofit inside the ALR configuration. DfT committed £390 million to NEAR. National Highways reports 151 emergency areas delivered by March 2025 and £25 million in efficiencies. Its account describes construction with the nearside lane closed and three lanes kept open. Its performance report estimates a NEAR contribution of 0.7 seconds per vehicle mile to network delay in 2024–25. The modelled delay is separate from commitment, delivery count and outturn. [DfT letter to the Transport Committee, 16 August 2022](https://committees.parliament.uk/publications/28591/documents/172405/default/); [National Highways, *Annual report and accounts 2024–25*, pp. 36–38](https://assets.publishing.service.gov.uk/media/687a00cc0263c35f52e4ddf5/National_Highways_ARA_24-25.pdf); [National Highways, *Performance report to Parliament 2024–25*, §§2.5–2.6, 3.10](https://assets.publishing.service.gov.uk/media/68779eed7ea20916863637f9/national-highways-performance-24-25.pdf).
+
+ORR reports that NEAR roadworks covered 43% of the ALR network at peak and verifies the 151-area delivery. National Highways reports that just over two-thirds of ALR met the new emergency-area spacing standard. The reviewed records show safety additions within the installed ALR arrangement. They do not describe restoring the former continuous hard-shoulder distribution or estimate that restoration cost. [ORR, *Annual assessment of National Highways’ performance: end of the second road period*, §§3.11, 3.35–3.39](https://www.orr.gov.uk/sites/default/files/2025-07/annual-assessment-of-national-highways-performance-2024-2025-web.pdf).
+
+## Inference and cost boundary
+
+National Highways carried the £62 million accounting loss in its road-asset accounts. The sources establish government funding for NEAR and delay experienced by motorists. They do not assign the ultimate fiscal incidence, monetize total delay, or state actual NEAR outturn. DfT separately estimated about £20 million per scheme to add emergency areas to schemes already in construction, largely because of continued traffic management. That is an indicative retrofit estimate, not the cost of reverting built ALR roads. [DfT letter to the Transport Committee, 16 August 2022](https://committees.parliament.uk/publications/28591/documents/172405/default/).
+
+I infer that cancelling an unbuilt pipeline entry preserves an option to avoid future construction while leaving accrued planning and design costs. For installed stock, a policy reversal can change future permissions while physical and service states persist. Restoration would need its own transition, schedule, traffic-management plan and cost basis. The sources reviewed leave that premium unidentified.
+
+## Existing path and proposal
+
+The closest local path is `policy-engine/src/polisyos/runtime/quality/policy_trajectory.py`. `TrajectoryCommitment` records obligations by `incurred_on` or `release_action` (lines 192–205). `_calendar` derives due and open commitments and sets `first_start_reversible` from whether a release-action commitment lands on the first start date (1269–1273). `TrajectoryAlternativeComparison` compares queue peak, maximum wait, due-date completion and recorded cost (1787–1802). The `polisyos scientist compare-policy-trajectories` CLI emits JSON. `policy-engine/src/polisyos/runtime/quality/rollout_evaluation.py::_arm` consumes commitment cost and cost with delay (468–483). The reader limits authority to local candidate comparison and says reversibility covers opening-action commitments (1873–1892).
+
+Pattern pass: P23 raises floors for irreversible stock. P10/P38 test whether `first_start_reversible` tracks physical return under removal. P08 separates announcement, commitment, installation and outturn dates. This path lacks a dated physical-stock input and an evidence-to-comparison bridge (`artifact_missing`/`bridge_missing`), with a distinguishing removal test `semantic_test_missing`. The financial commitment path already reaches the CLI and rollout evaluator. This finding is path-scoped.
+
+Extend the trajectory comparison with a separate stock transition. Bind scheme stage, installed asset state, operating distribution, outstanding commitments, owner, price basis and restoration action. A status-only `cancelled` result should leave installed ALR state intact. A sourced restoration action can change projected stock and add cost. Unknown restoration cost remains unresolved. Government and National Highways retain authority to cancel, operate or rebuild. PolicyOS compares sourced candidate consequences.
+
+## Falsifiable replay
+
+Compare a conversion cancelled before construction with an ALR segment that remains in service after cancellation and later receives NEAR additions. Hold policy announcement and cost basis fixed. Cancellation can stop future conversions but must not change the installed segment’s lane state. Add a surveyed restoration action with an owner, effective date and cost. Only that action may change projected stock or restoration cost. A missing or stale estimate leaves restoration `not_established`. The negative control changes only the cancellation decision and keeps existing physical and service stock unchanged. This replay was not run.
+
+This adds installed stock and restoration premium to earlier maintenance, adaptation and operator-termination cases. The mechanism is unnecessary if a persisted comparison reacts to sourced, dated stock/restoration evidence, withholds the result on removal or staleness, and preserves an unchanged no-restoration control.

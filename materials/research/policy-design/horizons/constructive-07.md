@@ -1,0 +1,33 @@
+# Author policy options across unpaired allocation and enrollment axes
+
+**Decision.** How should an analyst compare funding assigned to delivery units with enrollment recorded on service populations when the two rosters do not share a natural key? Start with an explicit, partial correspondence table. Preserve its unmatched and unknown rows. Let authors draft allocation and enrollment changes as separate candidates until a supported relationship connects them.
+
+## Confirmed behavior
+
+McNeel’s Grasshopper guide says equal simple lists match by corresponding index. With unequal lists, Long repeats the shorter list’s last item, Short truncates the longer list, and Cross Reference produces every combination. The Grasshopper API separately exposes a structure’s path count, item count, path-addressed item access, and branch-index access. A matching mode is a software operation; list length or path position supplies no policy identity evidence. [McNeel’s list-matching guide, §2.4](https://developer.rhino3d.com/en/guides/grasshopper/gh-algorithms-and-data-structures/data-structures/) · [Grasshopper `GH_Structure<T>` API](https://developer.rhino3d.com/api/gh1/type/grasshopper.kernel.data.gh-structure-1/)
+
+The nearest PolicyOS path has two parts. `foundry/data_plane/entity_axis.py::reconcile_entity_axis` reopens one selected membership set, while `align_entity_values` reorders a fully labeled vector into that same set and refuses missing, duplicate, or foreign IDs. `test_entity_axis.py::test_alignment_is_permutation_invariant_and_rejects_wrong_membership` confirms row-order invariance after exact membership equality. `EntityVectorCorrespondenceBasis` in `core/contracts/variable_binding.py` checks one source vector against one model port under a same-definition profile and marks its purpose as candidate simulation input. It does not encode many-to-many links between different institutional ID namespaces.
+
+`fabric/connectors/federation/composer.py::DataComposer._join` is the nearest row-composition owner. `CompositionRequest` exposes `inner`, `left`, and `outer` joins plus a declared cardinality. `_preflight_join` rejects undeclared duplicate-key expansion and requires a row cap for many-to-many. Null keys are distinct by default in `_join_key_values`. An outer merge preserves unmatched rows, while pandas `validate` can check declared cardinality; PostgreSQL documents the same unmatched-row behavior for `FULL OUTER JOIN`. These mechanics do not establish crosswalk completeness or authority. [pandas `DataFrame.merge`](https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.merge.html) · [PostgreSQL table expressions, §7.2](https://www.postgresql.org/docs/19/queries-table-expressions.html)
+
+The previous single-universe residual case in `horizons/make-04.md` partitions members of one pinned eligible set. The `interactions/communities-00.md` case treats candidate group membership and action semantics. This case asks how two institutionally distinct rosters can be related without turning a missing link into a false zero.
+
+## Proposed interaction and deciding replay
+
+Use a synthetic Q2 example. Allocation units are `A1=$60`, `A2=$40`, and `A3=$15` in funded evening slots. Enrollment groups are `E1=12`, `E2=5`, and `E3=3` households. A source-bound Q2 mapping edition records `A1→E1`, `A1→E2`, and `A2→E2`. It declares coverage complete for `A1–A3` and `E1–E2`; coverage for `E3` is unknown. The explicit mapping is one-to-many from `A1` and many-to-one into `E2`.
+
+| Join view | Exact row identities | Expected rows |
+| --- | --- | ---: |
+| Inner | `(A1,E1)`, `(A1,E2)`, `(A2,E2)` | 3 |
+| Allocation-left | Those three, plus `(A3,∅)` | 4 |
+| Full outer over both rosters and mapping edges | Those three, plus `(A3,∅)` and `(∅,E3)` | 5 |
+
+`A3` is structurally unmatched within the complete admitted mapping scope. Its enrollment count stays null, and its effect on people remains unestablished. `E3` has three recorded households and unknown mapping coverage, so it is `coverage_unknown`, not an unmatched zero. If only a Q1 mapping is available, mark it stale for Q2 and withhold the Q2 correspondence. The repeated `$60` on two pair rows is a link display, not additive allocation; keep source denominators and totals on their own axes.
+
+A keyboard-readable table should show each namespaced ID, source, edition, period, count or amount, relation state, and coverage basis. Rows can expand to inspect evidence and declare a proposed link. Offer **Draft allocation change** against a funding unit and **Draft enrollment change** against an enrollment group. A combined scenario requires a supported relation and leaves unknown coverage visible. Text status and focus order carry the same meaning as visual grouping. No animation is needed, so reduced-motion mode keeps the same states.
+
+The discriminating replay permutes all three input row orders and the mapping-edge order. The sorted identity tuples and row states must remain exactly the five shown above. The one-to-many declaration must produce both `A1` links; the default `many_to_one` must refuse that orientation. Removing only E3’s coverage evidence must keep its row but retain `coverage_unknown`. Adding an independently verified `A3→E3` link must replace the two unmatched rows with one mapped pair. These are hand-derived expected results, not experiments run here.
+
+A Grasshopper-like tree surface may help navigate nested groups, but path shape and default list matching invite positional shortcuts. A simple full-outer keyed table is the stronger first option. Reuse `DataComposer` for bounded row materialization and add only the minimal typed relation, coverage, period, provenance, and authority-purpose binding needed by the policy consumer. If the table cannot change an author’s option or explain an important dependency, drop the special tree surface. A user-authored or LLM-suggested edge remains a candidate until its producing institution’s evidence is resolved and reconciled. This trace leaves policy authoring integration `bridge_missing` and the semantic replay `semantic_test_missing`.
+
+**Pattern pass.** P02/P03 cover the unproven authoring bridge and visible projection. P04/P05 keep relation status and candidate authority distinct. P08 binds Q2 versus stale Q1. P10/P38 require exact row semantics and a divergent missing-link case. P12/P15 keep producer evidence ahead of suggested mapping. P13 favors the table until nested navigation earns its cost. P35/P37 require complete, classified coverage before calling a row structurally unmatched. No publication, eligibility, affected-person, or allocation claim follows from this candidate correspondence alone.

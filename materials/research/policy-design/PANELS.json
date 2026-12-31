@@ -1,0 +1,461 @@
+{
+ "adapting": [
+  "Адаптация и устойчивость",
+  {
+   "project": "P148927",
+   "label": "Rwanda - Third Phase of the Transformation of Agriculture Sector Program-for-Results Project",
+   "documents": {
+    "design": {
+     "id": "20297833",
+     "guid": "339491468106157439",
+     "date": "2014-10-09",
+     "title": "Rwanda - Third Phase of the Transformation of Agriculture Sector Program-for-Results Project"
+    },
+    "delivery": {
+     "id": "30996128",
+     "guid": "476491555688840995",
+     "date": "2019-03-25",
+     "title": "Rwanda - Third Phase of the Transformation of Agriculture Sector Program-for-Results Project"
+    },
+    "review": {
+     "id": "33101134",
+     "guid": "564821621628672335",
+     "date": "2021-05-21",
+     "title": "Rwanda - RW: Transform of Agric. Sect. Prg Phase3"
+    },
+    "later": {
+     "id": "34008889",
+     "guid": "099626002242316672",
+     "date": "2023-01-11",
+     "title": "Rwanda : Transformation of Agriculture Sector Program Phase 3 Program-for-Results"
+    }
+   }
+  },
+  {
+   "project": "P143184",
+   "label": "Brazil - Sustainable Production in Areas Previously Converted to Agricultural Use Project",
+   "documents": {
+    "design": {
+     "id": "19755462",
+     "guid": "523351468021251790",
+     "date": "2014-06-04",
+     "title": "Brazil - Sustainable Production in Areas Previously Converted to Agricultural Use Project"
+    },
+    "delivery": {
+     "id": "32079593",
+     "guid": "352011590787555288",
+     "date": "2020-05-11",
+     "title": "Brazil - Sustainable Production in Areas Previously Converted to Agricultural Use Project"
+    },
+    "review": {
+     "id": "32819532",
+     "guid": "520991612891302881",
+     "date": "2021-02-09",
+     "title": "Brazil - BR ABC Cerrado"
+    },
+    "later": {
+     "id": "34064171",
+     "guid": "099328405172314911",
+     "date": "2023-03-27",
+     "title": "Brazil : Sustainable Production in Areas Previously Converted to Agricultural Use Project"
+    }
+   }
+  },
+  {
+   "project": "P131408",
+   "label": "Belize - Marine Conservation and Climate Adaptation Project",
+   "documents": {
+    "design": {
+     "id": "23990354",
+     "guid": "438971468002152768",
+     "date": "2015-02-10",
+     "title": "Belize - Marine Conservation and Climate Adaptation Project"
+    },
+    "delivery": {
+     "id": "32990087",
+     "guid": "212941618244583068",
+     "date": "2021-03-23",
+     "title": "Belize - Marine Conservation and Climate Adaptation Project"
+    },
+    "review": {
+     "id": "33234951",
+     "guid": "158711625019941733",
+     "date": "2021-06-30",
+     "title": "Belize - BZ Marine Conserv Climate Adaptation"
+    },
+    "later": {
+     "id": "34363447",
+     "guid": "099606007112433647",
+     "date": "2024-06-14",
+     "title": "Belize : Marine Conservation and Climate Adaptation"
+    }
+   }
+  },
+  {
+   "project": "P005519",
+   "label": "Morocco - Lakhdar Watershed Management Pilot Project",
+   "documents": {
+    "design": {
+     "id": "441993",
+     "guid": "928811468758130219",
+     "date": "1998-12-03",
+     "title": "Morocco - Lakhdar Watershed Management Pilot Project"
+    },
+    "delivery": {
+     "id": "6036665",
+     "guid": "427571468058161197",
+     "date": "2005-06-17",
+     "title": "Morocco - Lakhdar Watershed Management Project"
+    },
+    "review": {
+     "id": "19667320",
+     "guid": "337861474492106083",
+     "date": "2005-09-21",
+     "title": "Morocco - Lakhdar Watershed Management"
+    },
+    "later": {
+     "id": "10875477",
+     "guid": "580201468279283119",
+     "date": "2009-06-01",
+     "title": "Morocco - Lakhdar Watershed Management Pilot Project"
+    }
+   }
+  },
+  {
+   "project": "P045864",
+   "label": "Mekong River Commission - Water Utilization Project",
+   "documents": {
+    "design": {
+     "id": "436917",
+     "guid": "165011468770682918",
+     "date": "2000-01-10",
+     "title": "Mekong River Commission - Water Utilization Project"
+    },
+    "delivery": {
+     "id": "10956556",
+     "guid": "198071468279942268",
+     "date": "2009-06-30",
+     "title": "Cambodia, Lao PDR, Thailand, and Viet Nam - Mekong Water Utilization Project"
+    },
+    "review": {
+     "id": "19701707",
+     "guid": "641311474492235787",
+     "date": "2012-07-16",
+     "title": "East Asia and Pacific - 4M - Mekong Water Utilization"
+    },
+    "later": {
+     "id": "16541795",
+     "guid": "124231468051012766",
+     "date": "2012-06-28",
+     "title": "Mekong - River Commission Water Utilization Project"
+    }
+   }
+  }
+ ],
+ "capacity": [
+  "Сеть и доступ",
+  {
+   "project": "P131558",
+   "label": "Vietnam - Transmission Efficiency Project",
+   "documents": {
+    "design": {
+     "id": "19884964",
+     "guid": "566821468177570152",
+     "date": "2014-07-14",
+     "title": "Vietnam - Transmission Efficiency Project"
+    },
+    "delivery": {
+     "id": "33858324",
+     "guid": "555291656602735072",
+     "date": "2022-06-13",
+     "title": "Vietnam - Transmission Efficiency Project (TEP)"
+    },
+    "review": {
+     "id": "33951010",
+     "guid": "099530012062229427",
+     "date": "2022-12-06",
+     "title": "Vietnam - Transmission Efficiency Project (TEP)"
+    },
+    "later": {
+     "id": "34175306",
+     "guid": "099026109262383942",
+     "date": "2023-08-31",
+     "title": "Vietnam : Transmission Efficiency Project"
+    }
+   }
+  },
+  {
+   "project": "P050668",
+   "label": "India - Mumbai Urban Transport Project",
+   "documents": {
+    "design": {
+     "id": "6074060",
+     "guid": "611341468266452381",
+     "date": "2002-05-21",
+     "title": "India - Mumbai Urban Transport Project"
+    },
+    "delivery": {
+     "id": "15765924",
+     "guid": "262091468049775481",
+     "date": "2011-12-08",
+     "title": "India - Mumbai Urban Transport Project"
+    },
+    "review": {
+     "id": "19712720",
+     "guid": "953301474493485269",
+     "date": "2013-04-30",
+     "title": "India - Mumbai Urban Transport Project"
+    },
+    "later": {
+     "id": "26573222",
+     "guid": "153071469129513999",
+     "date": "2016-06-01",
+     "title": "India - Mumbai Urban Transport Project"
+    }
+   }
+  },
+  {
+   "project": "P049582",
+   "label": "Uzbekistan - Tashkent Solid Waste Management Project",
+   "documents": {
+    "design": {
+     "id": "693622",
+     "guid": "431911468761430772",
+     "date": "1998-04-06",
+     "title": "Uzbekistan - Tashkent Solid Waste Management Project"
+    },
+    "delivery": {
+     "id": "7581105",
+     "guid": "371121468125067903",
+     "date": "2007-03-28",
+     "title": "Uzbekistan - Tashkent Solid Waste Management Project"
+    },
+    "review": {
+     "id": "19688520",
+     "guid": "730041475094318087",
+     "date": "2007-06-29",
+     "title": "Uzbekistan - Tashkent Solid Waste Management Project"
+    },
+    "later": {
+     "id": "9722653",
+     "guid": "430041468131973481",
+     "date": "2008-06-09",
+     "title": "Uzbekistan - Tashkent Solid Waste Management Project"
+    }
+   }
+  },
+  {
+   "project": "P071075",
+   "label": "Nigeria - National Water Urban Sector Reform Project",
+   "documents": {
+    "design": {
+     "id": "3746237",
+     "guid": "671971468775546701",
+     "date": "2004-05-17",
+     "title": "Nigeria - National Water Urban Sector Reform Project"
+    },
+    "delivery": {
+     "id": "19745446",
+     "guid": "476301468291338903",
+     "date": "2014-05-06",
+     "title": "Nigeria - First National Urban Water Sector Reform Project"
+    },
+    "review": {
+     "id": "24903315",
+     "guid": "736191467998242643",
+     "date": "2015-06-26",
+     "title": "Nigeria - National Urban Water Sector Reform Project"
+    },
+    "later": {
+     "id": "27739345",
+     "guid": "187701499877134252",
+     "date": "2017-06-22",
+     "title": "Nigeria : national water sector reform project"
+    }
+   }
+  },
+  {
+   "project": "P040150",
+   "label": "Belize - Roads and Municipal Drainage Project",
+   "documents": {
+    "design": {
+     "id": "693394",
+     "guid": "971601468743930018",
+     "date": "2000-06-16",
+     "title": "Belize - Roads and Municipal Drainage Project"
+    },
+    "delivery": {
+     "id": "6701385",
+     "guid": "672821468014387461",
+     "date": "2006-03-27",
+     "title": "Belize - Roads and Municipal Drainage Project"
+    },
+    "review": {
+     "id": "19675938",
+     "guid": "586961474908908469",
+     "date": "2006-05-26",
+     "title": "Belize - Roads And Municipal Drainage Project"
+    },
+    "later": {
+     "id": "9689848",
+     "guid": "131991468207581083",
+     "date": "2008-06-23",
+     "title": "Belize - Roads and Municipal Drainage Project"
+    }
+   }
+  }
+ ],
+ "social": [
+  "Результат для человека",
+  {
+   "project": "P125359",
+   "label": "Nepal - Community Action for Nutrition Project (Sunaula Hazar Din)",
+   "documents": {
+    "design": {
+     "id": "16330402",
+     "guid": "276351468062668345",
+     "date": "2012-05-29",
+     "title": "Nepal - Community Action for Nutrition Project (Sunaula Hazar Din)"
+    },
+    "delivery": {
+     "id": "29773695",
+     "guid": "703571522700655684",
+     "date": "2018-03-28",
+     "title": "Nepal - Community Action for Nutrition Project"
+    },
+    "review": {
+     "id": "29959720",
+     "guid": "658201528207931770",
+     "date": "2018-06-05",
+     "title": "Nepal - NP:Community Actionfor Nutrition Project"
+    },
+    "later": {
+     "id": "33278457",
+     "guid": "932501626703631551",
+     "date": "2021-06-16",
+     "title": "Nepal – Sunaula Hazar Din – Community Action for Nutrition Project"
+    }
+   }
+  },
+  {
+   "project": "P078113",
+   "label": "Laos - Second Education Development Project",
+   "documents": {
+    "design": {
+     "id": "3141539",
+     "guid": "856051468777015482",
+     "date": "2004-03-30",
+     "title": "Laos - Second Education Development Project"
+    },
+    "delivery": {
+     "id": "19203321",
+     "guid": "289311468045570408",
+     "date": "2014-02-28",
+     "title": "Lao People's Democratic Republic - Second Education Development Project"
+    },
+    "review": {
+     "id": "19728042",
+     "guid": "171431474585825010",
+     "date": "2014-06-20",
+     "title": "Laos - Second Education Development Project"
+    },
+    "later": {
+     "id": "27373413",
+     "guid": "537571492613306986",
+     "date": "2017-03-30",
+     "title": "Lao People’s Democratic Republic : second education development project"
+    }
+   }
+  },
+  {
+   "project": "P086670",
+   "label": "Former Yugoslav Republic of Macedonia - Health Sector Management Project",
+   "documents": {
+    "design": {
+     "id": "3274376",
+     "guid": "269581468773695259",
+     "date": "2004-04-20",
+     "title": "Former Yugoslav Republic of Macedonia - Health Sector Management Project"
+    },
+    "delivery": {
+     "id": "14694563",
+     "guid": "680781468054607549",
+     "date": "2011-06-03",
+     "title": "Macedonia - Health Sector Management Project"
+    },
+    "review": {
+     "id": "19706514",
+     "guid": "232141475089581730",
+     "date": "2012-03-15",
+     "title": "Macedonia - Health Sector Management Project"
+    },
+    "later": {
+     "id": "18402028",
+     "guid": "157741468270879481",
+     "date": "2013-09-25",
+     "title": "Macedonia, former Yugoslav Republic of - Health Sector Management Project"
+    }
+   }
+  },
+  {
+   "project": "P128443",
+   "label": "Guinea - Micro, Small and Medium Enterprises (MSME) Development Project",
+   "documents": {
+    "design": {
+     "id": "17852136",
+     "guid": "159591468257335046",
+     "date": "2013-06-06",
+     "title": "Guinea - Micro, Small and Medium Enterprises (MSME) Development Project"
+    },
+    "delivery": {
+     "id": "30551949",
+     "guid": "912101540571421713",
+     "date": "2018-08-29",
+     "title": "Guinea - Micro, Small and Medium Enterprises Development Project"
+    },
+    "review": {
+     "id": "30692824",
+     "guid": "986011544713249595",
+     "date": "2018-12-13",
+     "title": "Guinea - GN-MSME Development Project"
+    },
+    "later": {
+     "id": "33463955",
+     "guid": "290051633370471003",
+     "date": "2021-09-13",
+     "title": "Guinea - Micro, Small, and Medium Enterprises Development Project"
+    }
+   }
+  },
+  {
+   "project": "P064728",
+   "label": "Indonesia - Land Management and Policy Development Project",
+   "documents": {
+    "design": {
+     "id": "3141116",
+     "guid": "616251468771663000",
+     "date": "2004-03-31",
+     "title": "Indonesia - Land Management and Policy Development Project"
+    },
+    "delivery": {
+     "id": "15443887",
+     "guid": "812981468267604571",
+     "date": "2011-06-28",
+     "title": "Indonesia - Land Management and Policy Development Project"
+    },
+    "review": {
+     "id": "19712444",
+     "guid": "533291475076761980",
+     "date": "2012-11-15",
+     "title": "Indonesia - Land Management And Policy Development Project"
+    },
+    "later": {
+     "id": "19243430",
+     "guid": "407951468278683358",
+     "date": "2014-03-05",
+     "title": "Indonesia - Land Management and Policy Development Project"
+    }
+   }
+  }
+ ]
+}

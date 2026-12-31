@@ -1,0 +1,33 @@
+# Show the command-palette key beside Find work
+
+## Decision
+
+For a future dashboard change, expose one persistent, platform-verified key cue beside the existing **Find work** button. The cue names the existing `command-palette` action. Button activation and the shortcut must open the same controlled palette state. Keep the Help entry point available. Keep the cue independent of use history, and leave it visible after the shortcut becomes familiar. This tests a recognition-to-recall path under first exposure or lapse. It avoids the two-use, history-triggered coaching proposal in `horizons/studio-05.md`.
+
+## Confirmed path and boundary
+
+`AppShell` passes `onOpenSearch` to `Header`; its callback sets `commandPaletteOpen`. `CommandPalette` registers `command-palette` with `{ key: "k", meta: true }` and toggles that same controlled state. The Header button is present when `enableCommandPalette` is on. This gives one open action and one existing visible affordance.
+
+`GlobalShortcuts` renders a static Help list. It omits `command-palette`; the dashboard has no consumer of `getRegisteredShortcuts()` or `subscribeShortcuts()`. Help-only disclosure is therefore a real alternative condition that would need the exact entry added. The palette filters workspace options through verified authorization, workspace availability, and feature flags. `nav.runs` is a separate static shortcut whose handler calls `navigate("/runs")`; it is not the shared command to teach. Keep the cue on the palette opener and preserve the `workspace.runsDecisions` filters.
+
+One display prerequisite is unresolved. `GlobalShortcuts::formatCombo` prints `Ctrl` for `combo.meta` outside Mac user agents, while `matchesCombo` requires `metaKey` and rejects `ctrlKey`. `GlobalShortcuts.test.tsx` has separate checks: one dispatches synthetic `metaKey` events to verify route shortcuts; another asserts the static Help dialog contains “Ctrl+2” without firing that chord. Neither establishes physical OS/browser delivery. Do not publish a literal platform label until the actual binding and displayed key agree. The hook also has no `isComposing` guard. Existing tests cover synthetic shortcut events and Help typing, but not real-dialog open/focus parity, composition, screen-reader operation, reduced-motion behavior, or correct task results.
+
+## Evidence and limits
+
+Kurtenbach and Buxton found that experienced marking-menu users could act faster with learned marks while some reopened the visible menu to refresh mappings; their pen gestures do not establish keyboard-chord learning in this dashboard ([1994 study](https://billbuxton.com/MMUserLearn.html)). Findlater and McGrenere found static menus faster than adaptive menus in their 27-person comparison, while preference and performance did not align reliably ([2004 study](https://www.cs.ubc.ca/labs/edapt/papers/findlater2004.pdf)). This favors a stable cue over a cue that moves or fades with inferred expertise.
+
+Grossman, Dragicevic, and Balakrishnan increased hotkey use by more than 100% with feedback and menu-selection manipulations; disabling menu choice is too coercive for this review surface ([2007 study](https://www.dgp.toronto.edu/~ravin/papers/chi2007_learninghotkeys.pdf)). Remington, Yuen, and Pashler report a speed crossover after about 200 repeated responses on a fixed command list, which does not prove transfer to an unfamiliar policy task ([2016 study](https://doi.org/10.1037/xap0000069)). Setlur and Watson found immediate benefits from continuous shortcut cues in a small garden-building task, with no clear learning gain across blocks ([2019 study](https://www.scitepress.org/Papers/2019/84945/84945.pdf)). Taken together, cue visibility may improve immediate discovery; delayed recall needs its own measure.
+
+## Distinguishing evaluation
+
+Compare **A**, the stable key cue beside Find work plus the same cue in Help, with **B**, Help-only disclosure. Use the actual `CommandDialog` and command results, not a mocked open marker. A scripted novice path clicks Find work; a repeated-use path invokes the verified shortcut. Both must open the same titled dialog, focus its search input, close with Escape back to the element focused before opening, and reach the same route and heading after selecting a result. Do not claim that these scripts establish human learning. A later, separately authorized study would need novice and experienced dashboard-user strata, first-exposure and 24-hour no-cue recall, and command correctness alongside elapsed time.
+
+Use a compact synthetic case with two runs: `run-17` has a stale source and `run-18` has an unavailable required source. The reviewer opens the palette, reaches `/runs`, and identifies both statuses correctly. In a second case, authorization is unverified or the workspace feature is disabled; opening the palette must not expose or force the runs route. These are review-navigation outcomes only. The cue does not approve, publish, or change either run.
+
+Test the same outcomes with keyboard-only navigation, an IME `isComposing` event, reduced-motion preference, and a screen reader. The shortcut must not fire during composition. The cue must remain text-readable and supplementary to the button name. Dialog focus and announcement must follow the WAI-ARIA modal-dialog pattern; keyboard access and discoverability should follow the APG keyboard guidance ([modal dialog pattern](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/), [keyboard interface guidance](https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/)).
+
+A useful later learning signal is at least a 10-point increase in exact shortcut recall after 24 hours versus Help-only, with both run statuses correct and zero denied `/runs` routes. Faster completion alone does not pass. A status error, a denied-scope route, a focus mismatch, or an inaccurate OS label falsifies the cue as currently designed.
+
+## Pattern pass
+
+Relevant patterns are **P03** (visible surface), **P05** (keep navigation discovery separate from authority), **P10** (measure semantic task adequacy), **P13** (keep the intervention small), and **P27** (extend the existing shortcut owner). The present gaps are `surface_missing` (no palette binding beside Search or in Help), `verification_missing` (physical binding and accessibility behavior), and `semantic_test_missing` (real dialog, route, status, and scope outcomes). The acceptance signal is one shared binding source for the cue and Help, matching physical key delivery, identical click/shortcut focus behavior, correct stale/unavailable reading, and no route exposure under unverified or disabled scope.

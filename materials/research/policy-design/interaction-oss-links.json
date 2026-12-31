@@ -1,0 +1,530 @@
+{
+  "observed_utc": "2026-12-29T17:54:37Z",
+  "sources": {
+    "https://github.com/Foroughp/Manipulating-and-Measuring-Model-Interpretability/blob/master/analyze_experiment_1.R": {
+      "status": 200,
+      "lines": 423,
+      "sha256": "cccde88a42bbd9aa44aee161c8ade2bacf486bdac33ea4a784f2c289939de416"
+    },
+    "https://github.com/Kozea/WeasyPrint/blob/v68.1/LICENSE": {
+      "status": 200,
+      "lines": 29,
+      "sha256": "bfd14eccfa6100575460e685556b183399d4bd335904e3c9521b0116d21c54da"
+    },
+    "https://github.com/Kozea/WeasyPrint/blob/v68.1/docs/common_use_cases.rst": {
+      "status": 200,
+      "lines": 590,
+      "sha256": "953ace4efd73717bfa921645b59f9526b9cc2c4077ea84841612045a20f8539c"
+    },
+    "https://github.com/Kozea/WeasyPrint/blob/v68.1/weasyprint/pdf/pdfua.py": {
+      "status": 200,
+      "lines": 15,
+      "sha256": "46b57baa4cb90e373fb4fe62a5d0d40c2e41a8e8ba4ff2c3669572f1cc974467"
+    },
+    "https://github.com/Kozea/WeasyPrint/blob/v68.1/weasyprint/pdf/tags.py": {
+      "status": 200,
+      "lines": 307,
+      "sha256": "f75e00a334d880538ca4548fd94b44642573b0f20ab9e1d68c8f4303bef0dbc3"
+    },
+    "https://github.com/METR/Measuring-Late-2025-AI-on-OSS-Devs/blob/main/regression.py": {
+      "status": 200,
+      "lines": 139,
+      "sha256": "d2d02bb5ca25ae3e809c7168d05e9a17893a5656df467cd3977aac2196b7a7d0"
+    },
+    "https://github.com/OpenRailAssociation/osrd/blob/dev/CONTRIBUTING.md": {
+      "status": 200,
+      "lines": 147,
+      "sha256": "c4909d6f61bef60535d6cccc7b909043a58e3f7175ffa2e0771d9b783b0a3035"
+    },
+    "https://github.com/PSLmodels/Tax-Calculator/blob/4.6.2/taxcalc/policy.py": {
+      "status": 200,
+      "lines": 173,
+      "sha256": "e1b6376de49884b2a4fd7e024e01bb2c69d59c82ccd03e089efb7bb82a7c7650"
+    },
+    "https://github.com/PSLmodels/Tax-Calculator/blob/4.6.2/taxcalc/reforms/ext.json": {
+      "status": 200,
+      "lines": 60,
+      "sha256": "f887c4a4600020e890329f9f5b51755b938c8ae520757027af49946b7eb80e89"
+    },
+    "https://github.com/PSLmodels/Tax-Calculator/blob/4.6.2/taxcalc/taxcalcio.py": {
+      "status": 200,
+      "lines": 877,
+      "sha256": "8fccad78068601545162713ed106ecdff8db9e74eca0c405339743c5c97c9503"
+    },
+    "https://github.com/PolicyEngine/policyengine-uk/blob/main/docs/book/usage/simulations.md": {
+      "status": 200,
+      "lines": 1408,
+      "sha256": "0e44babc4ec816fb2df37a1fbe1c5661de0126dd0d737e8a58de2f6b07e9a444"
+    },
+    "https://github.com/PolicyEngine/policyengine-uk/blob/main/policyengine_uk/entities.py": {
+      "status": 200,
+      "lines": 46,
+      "sha256": "f7251b914590af75b274d13e807854b9d1bdec71b25c8658ddd92043a677b7d0"
+    },
+    "https://github.com/PrefectHQ/prefect/blob/main/docs/v3/how-to-guides/automations/creating-deployment-triggers.mdx": {
+      "status": 200,
+      "lines": 268,
+      "sha256": "c199270119248cd36e30e1444d3281c8fc8a6c66ae65ccada1c29c23be9de828"
+    },
+    "https://github.com/ProseMirror/website/blob/master/markdown/guide/transform.md": {
+      "status": 200,
+      "lines": 217,
+      "sha256": "fc3fff971bbc62dbef9e7033e536fce55ec3af42649ee038957cba1da351992a"
+    },
+    "https://github.com/ProseMirror/website/blob/master/pages/examples/track/index.md": {
+      "status": 200,
+      "lines": 49,
+      "sha256": "0b62a4382a62ff598b627372ccdfaadd264d3135a7c69ef355394a2f3307889f"
+    },
+    "https://github.com/ResearchObject/ro-crate-py/blob/7f0c641/rocrate/model/file.py": {
+      "status": 200,
+      "lines": 162,
+      "sha256": "c2e0fb162926722fb17a3803989d3e1e0b4f016239b12f51b8cdb788a0c39c18"
+    },
+    "https://github.com/ResearchObject/ro-crate-py/blob/7f0c641/rocrate/rocrate.py": {
+      "status": 200,
+      "lines": 1033,
+      "sha256": "2a9844af55793355bb3b124262ad3f00136144f13ef26035e8d896395b7397c1"
+    },
+    "https://github.com/TanStack/query/blob/8c3d523d0ab0b3f8fad28fbaae6807e7aca7eb54/packages/query-core/src/mutation.ts": {
+      "status": 200,
+      "lines": 419,
+      "sha256": "d15ca84df9625b1194b99b8fc7f19b6a2d945f78a1cefc1a605c9a1bbfb9e779"
+    },
+    "https://github.com/TanStack/query/blob/8c3d523d0ab0b3f8fad28fbaae6807e7aca7eb54/packages/query-core/src/query.ts": {
+      "status": 200,
+      "lines": 776,
+      "sha256": "b0f45ecfe5dc68d4115db392375a45a91588c9c4efc184831540ffc21ff44ddf"
+    },
+    "https://github.com/TanStack/query/blob/8c3d523d0ab0b3f8fad28fbaae6807e7aca7eb54/packages/query-core/src/queryClient.ts": {
+      "status": 200,
+      "lines": 637,
+      "sha256": "89fa5a54be590c8289696bc05c053498ac7b7f5e4eeace15f7f124363840f48d"
+    },
+    "https://github.com/TanStack/query/blob/8c3d523d0ab0b3f8fad28fbaae6807e7aca7eb54/packages/query-core/src/retryer.ts": {
+      "status": 200,
+      "lines": 229,
+      "sha256": "1bef7c7d3c702efd325d64fd7898c579411822ddba03703239bb19670460fa0c"
+    },
+    "https://github.com/TheAgentCompany/TheAgentCompany/blob/main/docs/EVALUATION.md": {
+      "status": 200,
+      "lines": 126,
+      "sha256": "3350645a8dac63db2191a11af3649a5dc91400493ce3fabb78dca09093956681"
+    },
+    "https://github.com/USEPA/EPANET2.2/blob/master/User_Manual/docs/3_network_model.rst": {
+      "status": 200,
+      "lines": 1202,
+      "sha256": "f58c92ac1b5bcac216efe8ca08523462e688774139cf8092568f44ec1ca48dca"
+    },
+    "https://github.com/WebKit/WebKit/blob/main/Source/WebCore/page/Quirks.cpp": {
+      "status": 200,
+      "lines": 1665,
+      "sha256": "3dedc7382886a9f7bdbd90ca381ad39559d8c3e7b4011c2238e640158d6137db"
+    },
+    "https://github.com/allenai/discoverybench/blob/main/discovery_agent.py": {
+      "status": 200,
+      "lines": 111,
+      "sha256": "684789d72b54dfe1184eaad454f356cd3997537c6d017138626111c6afc29ead"
+    },
+    "https://github.com/allenai/discoverybench/blob/main/eval/new_eval.py": {
+      "status": 200,
+      "lines": 435,
+      "sha256": "83406ddbe6894429cc5012b17cb82a209d5397aa7863b0aba1bb51edf1dd6c65"
+    },
+    "https://github.com/allenai/discoverybench/blob/main/utils/autonomous_single_agent.py": {
+      "status": 200,
+      "lines": 81,
+      "sha256": "93617028a7547ef26d737fd2a87d289b8b9bb194aaf0d3fd2295a34571cf7d0f"
+    },
+    "https://github.com/alphagov/govuk-frontend/blob/v6.6.0/packages/govuk-frontend/src/govuk/components/button/button.mjs": {
+      "status": 200,
+      "lines": 126,
+      "sha256": "8cb326f480cd5348a0b64c766fafa512ee7a399a7d9f2313c763e9bf4fcb08ff"
+    },
+    "https://github.com/apache/flink/blob/release-1.20.2/flink-streaming-java/src/main/java/org/apache/flink/streaming/runtime/operators/windowing/WindowOperator.java": {
+      "status": 200,
+      "lines": 1039,
+      "sha256": "2b9c64c103c2c46febb4d28b660b60edd52119c5ee2d4418d2ce4fd558ae8718"
+    },
+    "https://github.com/argoproj/argo-workflows/blob/v4.1.6/docs/progress.md": {
+      "status": 200,
+      "lines": 71,
+      "sha256": "ec640f988abcff74aded42c174d089b0af32f97f2738d7daae7fa84468b54c26"
+    },
+    "https://github.com/argoproj/argo-workflows/blob/v4.1.6/workflow/controller/operator.go": {
+      "status": 200,
+      "lines": 4870,
+      "sha256": "fb4c1758fbd9b584b54e3cfa51819beb9d67c39114ce1ce907b1a2c937ee1721"
+    },
+    "https://github.com/assume-framework/emarketlib/blob/main/emarketlib/clearing_algorithms/simple.py": {
+      "status": 200,
+      "lines": 512,
+      "sha256": "e9e81e7e8a09729670e3ed4bfa8e136752e73798e252de01aea9ed6cafc98b82"
+    },
+    "https://github.com/blind-contours/concrete/blob/main/R/estimand.R": {
+      "status": 200,
+      "lines": 121,
+      "sha256": "7b286020041484e4b557c8507878876a9b26508594bd119b25c342c1bebd182c"
+    },
+    "https://github.com/cran/netmeta/blob/3.9-0/R/direct.indirect.R": {
+      "status": 200,
+      "lines": 78,
+      "sha256": "a70728054f070c7503562fdb1e49150b168ebe33806b05ee75102c14c17d1ccc"
+    },
+    "https://github.com/cran/netmeta/blob/3.9-0/R/mat2dat.split.R": {
+      "status": 200,
+      "lines": 87,
+      "sha256": "b52ca141d126054019b5bacbaabacc39ec0de80a3b010317ea2e1eef675eecb7"
+    },
+    "https://github.com/cran/netmeta/blob/3.9-0/R/netsplit.R": {
+      "status": 200,
+      "lines": 1157,
+      "sha256": "67c375922064160697c2a11bdb4b11496c083aa56837b75c2ab1db7724e09648"
+    },
+    "https://github.com/cran/survey/blob/4834b8bc91f6414ad4514552daaed8990a86d9c1/R/survey.R": {
+      "status": 200,
+      "lines": 1938,
+      "sha256": "c520463c07824b1982077bafbd8bba755a814682511eb5d9a117d5b5bc27e9e1"
+    },
+    "https://github.com/d3/d3/blob/main/docs/d3-selection/joining.md": {
+      "status": 200,
+      "lines": 216,
+      "sha256": "7d5104f1b642d9cc7fe304afd942736f830da42d0674621263468413b036e729"
+    },
+    "https://github.com/dbt-labs/dbt-core/blob/v1.9.8/core/dbt/task/freshness.py": {
+      "status": 200,
+      "lines": 301,
+      "sha256": "78a8ac63490d306307d62c180001114b372e2984d8badac293d684de2f05ca72"
+    },
+    "https://github.com/dhaine/episensr/blob/master/R/misclassification.R": {
+      "status": 200,
+      "lines": 305,
+      "sha256": "364bcd12039855c060ebe55625655090490eb86ccdf2a8e41e77614cd0e64d9b"
+    },
+    "https://github.com/edanalytics/edu_edfi_source/blob/main/macros/student_program_associations.sql": {
+      "status": 200,
+      "lines": 190,
+      "sha256": "9d7219e87d6af5c719937d15b2ecf81bb1ca1e00342f4926a0946b3e8f1c5447"
+    },
+    "https://github.com/fbi-cde/crime-data-api/blob/master/CHANGELOG.md": {
+      "status": 200,
+      "lines": 192,
+      "sha256": "ad0098c5893e33270b39297d9299258990115b859d30b4529339e0bf602b2ce1"
+    },
+    "https://github.com/fbi-cde/crime-data-api/blob/master/crime_data/static/swagger.json": {
+      "status": 200,
+      "lines": 3772,
+      "sha256": "71d11f421d293014bf2c623360b730bc1785a7801adbebea43a53a14a350030d"
+    },
+    "https://github.com/gambitproject/gambit/blob/master/ChangeLog": {
+      "status": 200,
+      "lines": 899,
+      "sha256": "a25e54a282e975e1b5e90b1ce3a8201ad217b6b7cebf758b4f7f23275526bb31"
+    },
+    "https://github.com/google-deepmind/open_spiel/blob/master/open_spiel/python/algorithms/exploitability.py": {
+      "status": 200,
+      "lines": 207,
+      "sha256": "c9b616b3b89e7f2da8a905b72166e6373a3c079bd028804ba015906d33b88ee7"
+    },
+    "https://github.com/google-deepmind/open_spiel/blob/master/open_spiel/python/algorithms/sequence_form_lp.py": {
+      "status": 200,
+      "lines": 550,
+      "sha256": "e4a5df3a131434ac3b81bd366bb7a21431a4ece0b7416564dc2793993e963840"
+    },
+    "https://github.com/google-deepmind/open_spiel/blob/master/open_spiel/python/algorithms/stackelberg_lp.py": {
+      "status": 200,
+      "lines": 85,
+      "sha256": "45ef3d954490bef3c6adbc13c485abda62475942c7d756445aa1553b60bcf9ca"
+    },
+    "https://github.com/google/fonts/blob/main/ofl/instrumentserif/METADATA.pb": {
+      "status": 200,
+      "lines": 44,
+      "sha256": "07c3da53ab9781ef1c02fe381a142a4f77a9f3e4733a7ab656021d9b51877ba2"
+    },
+    "https://github.com/google/fonts/blob/main/ofl/sourceserif4/METADATA.pb": {
+      "status": 200,
+      "lines": 44,
+      "sha256": "f7b88902c1d2f41839a3f7bf6723d1e64044c7c183b82871ce770a95f24b84e3"
+    },
+    "https://github.com/google/or-tools/blob/stable/examples/python/assignment_with_constraints_sat.py": {
+      "status": 200,
+      "lines": 128,
+      "sha256": "385818d15a5536a17cc734d898adf1a1d27d50ff6301e20a4eea319182b8cdd2"
+    },
+    "https://github.com/grf-labs/grf/blob/master/r-package/grf/R/multi_arm_causal_forest.R": {
+      "status": 200,
+      "lines": 448,
+      "sha256": "33e72aa044658676f27280d62476e74ab9bd2291ec6d24cfc445da7b9eb17478"
+    },
+    "https://github.com/khaeru/sdmx/blob/1bbb0c757fc417620f444a3dd767abd0759f7188/sdmx/reader/json.py": {
+      "status": 200,
+      "lines": 290,
+      "sha256": "87d7d36e9e4517ff4e89bb4e101f4d32b8b37779bd12eda2a9f54b34081758cd"
+    },
+    "https://github.com/kiegroup/drools/blob/main/drools-tms/src/main/java/org/drools/tms/TruthMaintenanceSystemImpl.java": {
+      "status": 200,
+      "lines": 362,
+      "sha256": "17e6e2d13e388a39c4f366f2555bbfe5f1eb60e023c7720951eba2a842c71b64"
+    },
+    "https://github.com/kubernetes-sigs/kueue/blob/v0.20.5/pkg/scheduler/scheduler.go": {
+      "status": 200,
+      "lines": 1641,
+      "sha256": "483ee2c0109ffaa25608e8bbb90187be011c0362fd27a48dcf1826a6a66c8f5b"
+    },
+    "https://github.com/langchain-ai/langgraph-supervisor-py/blob/69c808c071e0a420255155c0ef383962b4872003/langgraph_supervisor/supervisor.py": {
+      "status": 200,
+      "lines": 457,
+      "sha256": "a9992491b217f0193a9fcb4534ca3c60f55829273a9b160e8e0408fda0a14691"
+    },
+    "https://github.com/langchain-ai/langgraph/blob/1.2.17/libs/langgraph/langgraph/errors.py": {
+      "status": 200,
+      "lines": 260,
+      "sha256": "1509401fe7829cea84c5e36f2984e5acfd60a24b7369cd1fe3cb5906d117e8a2"
+    },
+    "https://github.com/langchain-ai/langgraph/blob/main/libs/langgraph/langgraph/types.py": {
+      "status": 200,
+      "lines": 1171,
+      "sha256": "e7faf2c419f5c86332d654aa968fbb5d74c61c9e153d285ab94e9a54d0222d2c"
+    },
+    "https://github.com/lm-sys/RouteLLM/blob/main/routellm/routers/routers.py": {
+      "status": 200,
+      "lines": 263,
+      "sha256": "2393da77f9049970f57dd6d8eada3cc68e99506b2a547e7662e7d2d56b5065b8"
+    },
+    "https://github.com/loomio/loomio/blob/master/app/models/outcome.rb": {
+      "status": 200,
+      "lines": 128,
+      "sha256": "da13bc30d09000a3f77b9104d7f91c9dd4843a120663a5df03087a4295546de5"
+    },
+    "https://github.com/loomio/loomio/blob/master/app/models/poll.rb": {
+      "status": 200,
+      "lines": 1167,
+      "sha256": "86380c3d2f3cde8eb0647a0dee64f1b9bd96ec1d9048774f85181c6229a9ffbf"
+    },
+    "https://github.com/meta-pytorch/botorch/blob/v0.16.1/botorch/acquisition/knowledge_gradient.py": {
+      "status": 200,
+      "lines": 594,
+      "sha256": "8b3150530e338d13e810a3ced3e722119cac016628f53d660ac4e78f1f5f7a9a"
+    },
+    "https://github.com/microsoft/playwright/blob/v1.59.1/packages/playwright-core/src/server/dom.ts": {
+      "status": 200,
+      "lines": 957,
+      "sha256": "509854a6d21ce4941db591ccf0dc37c2dbaea72385800ae73a8fcd158ff1618d"
+    },
+    "https://github.com/microsoft/vscode/blob/2d0b750/src/vs/workbench/contrib/chat/browser/widget/chatListRenderer.ts": {
+      "status": 200,
+      "lines": 6170,
+      "sha256": "19a0e063ffbffc6adc021380d2af8b1d83c1fc2b9f730b74aaa600e86122352e"
+    },
+    "https://github.com/mortada/fredapi/blob/master/fredapi/fred.py": {
+      "status": 200,
+      "lines": 470,
+      "sha256": "ec14f4a6508bf68f6cf24e047ddf910842f9253ec3da45bf246c716d02d3a1cd"
+    },
+    "https://github.com/motiondivision/motion/blob/v12.38.0/packages/framer-motion/src/components/AnimatePresence/PresenceChild.tsx": {
+      "status": 200,
+      "lines": 104,
+      "sha256": "08f5efcc2a6c69922af4bab4b4c41ee979f771311b55fdf39551d4a7f2cf3070"
+    },
+    "https://github.com/motiondivision/motion/blob/v12.38.0/packages/framer-motion/src/utils/reduced-motion/use-reduced-motion.ts": {
+      "status": 200,
+      "lines": 58,
+      "sha256": "6fafd2528a370844c0647f27230a0381c47ded9713f28181c0ea97ef8636aa1f"
+    },
+    "https://github.com/networkx/networkx/blob/networkx-3.5/networkx/algorithms/minors/contraction.py": {
+      "status": 200,
+      "lines": 666,
+      "sha256": "a412f61ae72c5db5212c3d8b5cc0752139be9d026d1be1cad52141ef1b1a51c1"
+    },
+    "https://github.com/nordic-institute/X-Road/blob/develop/doc/Architecture/arc-g_x-road_arhitecture.md": {
+      "status": 200,
+      "lines": 429,
+      "sha256": "cab015b5c1cf68aa06cf2a91cdb548e2de15992d1741030238bc8697ee976752"
+    },
+    "https://github.com/open-policy-agent/opa-docker-authz/blob/main/example.rego": {
+      "status": 200,
+      "lines": 76,
+      "sha256": "aee76c7412905efbdf42c7eaf7da5538fda35a9953b6d14256e1fa1b146a9a18"
+    },
+    "https://github.com/open-policy-agent/opa/blob/v1.0.0/v1/topdown/eval.go": {
+      "status": 200,
+      "lines": 4148,
+      "sha256": "59833207b83422fccbf933bc8c2d035e605913bbfd80581dec7a2a06e1c3087f"
+    },
+    "https://github.com/openai/openai-cookbook/blob/c57984af4a98bdca7fc46ac461f32e184ee98ad9/examples/agents_api/apps/sev_bot/README.md": {
+      "status": 200,
+      "lines": 355,
+      "sha256": "efca2f0e32931ba3e430957a9eae21512b2bbdb21885f062e21cd89c44cadaf3"
+    },
+    "https://github.com/openai/openai-cookbook/blob/c57984af4a98bdca7fc46ac461f32e184ee98ad9/examples/agents_api/apps/sev_bot/alerts.py": {
+      "status": 200,
+      "lines": 160,
+      "sha256": "225f1576744645e62efe28777bcae85f8eee63a06eccb44519accf8105df48f2"
+    },
+    "https://github.com/openfisca/openfisca-core/blob/631d303ce212af53957250d7af107734838740e9/openfisca_core/simulations/simulation.py": {
+      "status": 200,
+      "lines": 618,
+      "sha256": "58e23ae02efdaf79bc0a88779ec4a3550dfb35fb393970913380bc2d822e2c4d"
+    },
+    "https://github.com/openfisca/openfisca-core/blob/631d303ce212af53957250d7af107734838740e9/openfisca_core/variables/variable.py": {
+      "status": 200,
+      "lines": 474,
+      "sha256": "5d9803f227ab6f71b663450e2c6f1a4b890a52cc3c2690d3de4ed17b091c10f9"
+    },
+    "https://github.com/openfisca/openfisca-core/blob/631d303ce212af53957250d7af107734838740e9/publiccode.yml": {
+      "status": 200,
+      "lines": 98,
+      "sha256": "3379c02b321a6443243c8a4dc3c8e626c5c235d3f29e15d6f62426f0b005a097"
+    },
+    "https://github.com/openfisca/openfisca-france/blob/master/pyproject.toml": {
+      "status": 200,
+      "lines": 80,
+      "sha256": "8ab9aed8d92227fc7330ef829d3c78832cc72ddf4014500e1a3eacb04651f3a0"
+    },
+    "https://github.com/openpharma-org/medicare-mcp/blob/main/src/index.ts": {
+      "status": 200,
+      "lines": 2566,
+      "sha256": "6be7bcf8f4c4e23af0c359898e9aaf335c75cc72cb884e757e7ac449421a2b19"
+    },
+    "https://github.com/petyosi/react-virtuoso/blob/main/packages/react-virtuoso/src/Virtuoso.tsx": {
+      "status": 200,
+      "lines": 659,
+      "sha256": "b492a184a8d02ea559ee28742764a0aefd3f83fcd99c30c29cc1d5ad69c9fefa"
+    },
+    "https://github.com/pysal/tobler/blob/main/tobler/area_weighted/area_interpolate.py": {
+      "status": 200,
+      "lines": 387,
+      "sha256": "1432364ed2ac47a25320bab5e2d346d57999f2925469f5e42d499be97793781b"
+    },
+    "https://github.com/radix-ui/primitives/blob/main/packages/react/dialog/src/dialog.tsx": {
+      "status": 200,
+      "lines": 920,
+      "sha256": "d447a8599fa35e54d832fff80d0b238b28e7b1c5276f885cf8771e8111746230"
+    },
+    "https://github.com/react/react/blob/v19.2.5/packages/react-reconciler/src/ReactFiberCommitWork.js": {
+      "status": 200,
+      "lines": 5270,
+      "sha256": "65d868f4946844e1c16cbdf96aa04e5859018f6fa932e77eede0eae6679b0707"
+    },
+    "https://github.com/recharts/recharts/blob/v2.15.4/src/cartesian/Bar.tsx": {
+      "status": 200,
+      "lines": 513,
+      "sha256": "a4705ba1955ed8a15abaa38408fa528ce64a06b9d58d5613ff9883ad901214b2"
+    },
+    "https://github.com/recharts/recharts/blob/v2.15.4/src/cartesian/Line.tsx": {
+      "status": 200,
+      "lines": 532,
+      "sha256": "3a3c757de0dbb98f658de1059d1530e562abdbeca5865d9ecc6e176bf50d6cc3"
+    },
+    "https://github.com/recharts/recharts/blob/v2.15.4/src/cartesian/XAxis.tsx": {
+      "status": 200,
+      "lines": 82,
+      "sha256": "d33c8a375638d944d94da0830b881f1d63fbf91e4e07698a4ba8a98bff498ab6"
+    },
+    "https://github.com/remix-run/react-router/blob/main/docs/how-to/view-transitions.md": {
+      "status": 200,
+      "lines": 301,
+      "sha256": "5ebf6e9db11c0b66072221909fec6e396bf63cccaf13502bc40df3d64ab7da70"
+    },
+    "https://github.com/remix-run/react-router/blob/react-router%407.14.2/packages/react-router/lib/dom/lib.tsx": {
+      "status": 200,
+      "lines": 3377,
+      "sha256": "44ec16b57336d1aa2f3c4fbed11d04f37a899f1d7511e04ebecf7ac6802d566e"
+    },
+    "https://github.com/richparky/eu-council-vote-map/blob/main/README.md": {
+      "status": 200,
+      "lines": 103,
+      "sha256": "263a6811d5f59eead3faa25fe927d0453dc1504c4cb4018b8e9db4b58a8f02d4"
+    },
+    "https://github.com/richparky/eu-council-vote-map/blob/main/model.js": {
+      "status": 200,
+      "lines": 8,
+      "sha256": "53256df5edf74ea1ce1666b6874edc8eb61122008aea23ad46ca8ba8f75f0357"
+    },
+    "https://github.com/sanghack81/pyRCDs/blob/master/pyrcds/model.py": {
+      "status": 200,
+      "lines": 1132,
+      "sha256": "b5b273037eec7d48cd825f3d1a252f2fa870ae5f195cdb85cb0bab3aac0bbd7b"
+    },
+    "https://github.com/siegelz/core-bench/blob/main/README.md": {
+      "status": 200,
+      "lines": 159,
+      "sha256": "8c0f6086d0aad6871b516e441ad28f0428991779446cc2370f91bfe4ecef73ba"
+    },
+    "https://github.com/sierra-research/tau-bench/blob/14bf0ef52e595922d597a38f32d3e8c0dce3a8f8/tau_bench/envs/base.py": {
+      "status": 200,
+      "lines": 164,
+      "sha256": "1ad0402073f0ac9ca6b527efa0706e2aa8836dd2e5c1d453ed414ecb768c6d21"
+    },
+    "https://github.com/sierra-research/tau2-bench/blob/b51a6d69e26f0e94a9173e2e80fe8735a8dff650/src/tau2/data_model/tasks.py": {
+      "status": 200,
+      "lines": 685,
+      "sha256": "0243a6454b2e9c8a14b8364c38ff95dc1dd7512105b69fada9bf9295fc8170fa"
+    },
+    "https://github.com/sierra-research/tau2-bench/blob/b51a6d69e26f0e94a9173e2e80fe8735a8dff650/src/tau2/evaluator/evaluator.py": {
+      "status": 200,
+      "lines": 343,
+      "sha256": "85a05cf75f19708bf855ac8f97cf34d8aef05c99332d57dc066725200ca59444"
+    },
+    "https://github.com/sierra-research/tau2-bench/blob/b51a6d69e26f0e94a9173e2e80fe8735a8dff650/src/tau2/orchestrator/orchestrator.py": {
+      "status": 200,
+      "lines": 1030,
+      "sha256": "6c689e5d1037dd08aef8834b46f58efa14359824cbebf7084de0172e5f580cba"
+    },
+    "https://github.com/sierra-research/tau2-bench/blob/main/RELEASE_NOTES.md": {
+      "status": 200,
+      "lines": 422,
+      "sha256": "7d79baba3d6d7e5d51d9fe146803319e5d4000bd5d2e120b7ff1699f209a1731"
+    },
+    "https://github.com/szonszein/interference/blob/0.1.0/R/estimates.R": {
+      "status": 200,
+      "lines": 678,
+      "sha256": "757ea66189b4801b979ebae8db8b0a978be5f958c3248404ad8b88521f1a0848"
+    },
+    "https://github.com/szonszein/interference/blob/0.1.0/R/make_exposure_map_AS.R": {
+      "status": 200,
+      "lines": 121,
+      "sha256": "57b034a6de94324acc54ac78acc1d0193c5f014a5c257b3aef3cfe6936751b9f"
+    },
+    "https://github.com/temporalio/sdk-go/blob/v1.53.0/internal/activity.go": {
+      "status": 200,
+      "lines": 525,
+      "sha256": "29c6dec8950648332db9b1b40869b9f9f5788dd2caee17656b2d8db79452d6a8"
+    },
+    "https://github.com/temporalio/sdk-python/blob/b625314857b608d57aa3e1e6809c9baed086d1b4/LICENSE": {
+      "status": 200,
+      "lines": 21,
+      "sha256": "d7706f28d144dabf07e4946553a4d117d1dab5cda6bf34a602959b4a2fa86b38"
+    },
+    "https://github.com/temporalio/sdk-python/blob/b625314857b608d57aa3e1e6809c9baed086d1b4/temporalio/workflow/_context.py": {
+      "status": 200,
+      "lines": 1061,
+      "sha256": "36a8eb36139e8a071ce48b112c559a4c3dec0104d594fd9dd80bb1c1fdb251a3"
+    },
+    "https://github.com/tldraw/tldraw/blob/v5.7.0/packages/tlschema/src/records/TLPresence.ts": {
+      "status": 200,
+      "lines": 258,
+      "sha256": "b5cc11264d17e36ce06b23e55bf79e39da8bd2bc77aa478f0ef5135a07bed043"
+    },
+    "https://github.com/vega/vl-convert/blob/v1.9.0/vl-convert-rs/Cargo.toml": {
+      "status": 200,
+      "lines": 54,
+      "sha256": "fc14dd3c5b22aca2fc14fb5c9959b9b9db49ac79d7c029f426befe2c8bc48599"
+    },
+    "https://github.com/vega/vl-convert/blob/v1.9.0/vl-convert-rs/src/converter.rs": {
+      "status": 200,
+      "lines": 1822,
+      "sha256": "873fed531e1d038ee6d06de3257afa6423a737bccc539049c9b1f4d2734b0181"
+    },
+    "https://github.com/xlang-ai/OSWorld/blob/main/SETUP_GUIDELINE.md": {
+      "status": 200,
+      "lines": 465,
+      "sha256": "c95bfc13116f01a7199b52937cbfa10f05781307750dd559ac801403ad034731"
+    },
+    "https://github.com/yjs/y-protocols/blob/master/PROTOCOL.md": {
+      "status": 200,
+      "lines": 178,
+      "sha256": "3943eae1119c236d1bb25714ef27e3665291c2e4d9d127afb4ddd8b4232ea8b2"
+    }
+  }
+}

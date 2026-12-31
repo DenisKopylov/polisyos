@@ -1,0 +1,35 @@
+# The vote and publication that govern Noáin’s language zone
+
+*Candidate research. I read the official records directly.*
+
+## Decision and official record
+
+Keep a municipality’s language-zone status, physical address, and public function as separate inputs. For a fixed Noáin town-hall address, an Article 5 change alters legal scope only after the statutory operation is complete. It does not relocate or rename the municipality or establish an empirical service effect.
+
+Directly reviewed sources include the BOE act and BON corrections, current LexNavarra text, NASTAT’s nomenclátor, Noáin’s 2025 plenary minutes, and the official sociolinguistic survey.
+
+Ley Foral 9/2017 was published in BON 130 on 6 July and entered into force on 7 July 2017 ([BOE text](https://www.boe.es/buscar/doc.php?id=BOE-A-2017-8667)). Article 5 moved Atez/Atetz into the Basque-speaking zone and 44 municipalities into the mixed zone. Noáin is absent from that list. It can be added only after its plenary approves by absolute majority and the agreement is published in BON for full effect. The [current consolidated text](https://www.lexnavarra.navarra.es/detalle.asp?d=1&r=1822) retains this rule. The 2017 [July erratum](https://www.boe.es/buscar/doc.php?id=BON-n-2017-90407) and [August correction](https://www.boe.es/buscar/doc.php?id=BON-n-2017-90448) change place-name spellings. [NASTAT’s nomenclátor](https://nastat.navarra.es/documents/5122306/17567598/Nomencl%C3%A1tor%2Bde%2BNavarra%2Bal%2B01-01-2024.pdf/8360dc6a-d143-8903-6fa0-e067f1b74b40?t=1706086432996) records published incorporations of Aranguren, Galar, and Belascoáin under the analogous 2010 procedure.
+
+The [1 December 2025 Noáin minutes](https://noain.es/wp-content/uploads/2026/01/20251201.pdf#page=16) report a request to count Basque in two municipal administrative posts and a mayoral refusal still unsigned at the time. They also record political disagreement over joining the mixed zone. This is not the absolute-majority plenary vote plus BON publication required by Article 5. The minutes’ reported non-Basque-speaking classification matches the current law. I found no effective accession in the reviewed records, though a later proposal may exist.
+
+## Functional scope and measured effects
+
+Article 5 establishes zones “for the purposes of this Act.” In the mixed zone, Article 17 permits residents to address Navarra administrations in either language and lets administrations require Basque for some posts or value it as merit. Article 18 also recognizes the right to address administrations in Basque from the non-Basque-speaking zone, while allowing Spanish translation or translation services. Article 8 separately preserves the existing official place name in both zones unless a distinct traditional Basque name calls for both forms. Article 5 of Ley Foral 9/2017 also added a provision letting local entities regulate or encourage Basque use by ordinance within their powers regardless of zone ([current consolidated Act](https://www.lexnavarra.navarra.es/detalle.asp?d=1&r=1822)). Zone, ordinance, public function, and address are distinct records.
+
+The survey shows why legal status is not an outcome measure. The mixed zone’s population share rose from 54.6% in 2011 to 63.5% in 2021, while Basque speakers within it rose from 9.8% to 12.6%. The [official survey](https://www.euskadi.eus/contenidos/informacion/eas_ikerketak/en_def/adjuntos/Seventh_Sociolinguistic_Survey_2021.pdf#page=144) notes that zone composition changed substantially through the 2010 and 2017 laws. These numbers do not establish that reclassification caused greater language use, improved access, or changed hiring outcomes. Such claims need fixed boundaries and time windows plus function-level measures of requests, processing, recruitment, demand, and staffing.
+
+## Closest PolicyOS route and proposal
+
+`runtime/quality/legal_action_applicability.py::execute_legal_action_applicability` reads a selected Lex corpus and institutional docket, assesses `as_of` and `known_at`, and persists a typed result. `LegalActionScope` carries jurisdiction, territory, population, purpose, recipient, and audience. `read_legal_action_applicability` replays it. The consumer `runtime/quality/policy_trajectory.py::_legal_status` matches territory, population, purpose, recipient, audience, action, and time before accepting a transition. A neighboring region’s result cannot carry across. The result declares authority only for local scoped legal applicability and excludes external legal determinations, unscoped current law, causal population membership, and publication.
+
+The inspected path has no demonstrated producer binding Noáin’s qualified plenary vote and BON notice to the zone value for an administrative function. The case is `producer_missing` for the local act, `bridge_missing` into dated territory scope, `surface_missing` for a public vote/publication status, and `semantic_test_missing` for publication and removal controls.
+
+An address-only rule is cheap but would confuse a locator with legal scope and overgeneralize across functions. A versioned municipal designation joined to the exact Act, local vote, publication date, and function-specific rule preserves the legal boundary. Recommend the second approach. Show visible states for statutory eligibility, local approval, publication pending, effective designation, and function-specific consequence. Keep the address stable in every state.
+
+A distinguishing replay holds the town hall at Plaza de los Fueros 3, applicant, post, and requested language fixed. With only the unsigned resolution reported in the December minutes, show `not_established`. Add a verified absolute-majority plenary record, then the matching BON notice. Only publication may transition the zone at its publication date. Remove the notice while keeping the vote. The zone must become pending again, while the address and any separate ordinance record stay unchanged. I did not run this replay or product tests.
+
+## Pattern pass and boundary
+
+Pattern pass P01/P02 (producer/bridge), P03 (public surface), P04/P05 (status/authority), P07/P08 (rule/time), P10/P19 (semantic/geographic scope), P22/P32/P37 (mandate/evidence), and P38 (address proxy). Prior work at `../../scope-01.md`, `../../scope-04.md`, and `../../federation-00.md` covers review versus impact, legal time, and cross-level authority. This case adds local vote/publication and the stable-address control.
+
+PolicyOS consumes the official law, verified local act, and publication as evidence, and custodies its own scoped claim and reopening reason. It cannot cast the vote, change the zone, decide a hiring outcome, or claim that a legal change increased actual language use. Practical consequence: keep Noáin in its current zone until a qualifying plenary act and BON publication are bound to the exact date. The recommendation is falsified if a published, valid Noáin agreement already exists or if the existing consumer already replays that pair and changes only the affected public function.

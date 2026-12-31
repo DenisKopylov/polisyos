@@ -1,0 +1,33 @@
+# A mid-review language switch can move a borderline choice
+
+**Decision.** Treat an English to Ukrainian switch during borderline review as a visible transition, not a neutral redraw. Preserve the exact review and draft state, announce the transition, and leave offered actions and authority unchanged. A switch must not close uncertainty.
+
+## Observed path
+
+`AppProviders.tsx:60–99` wraps the dashboard in `LocaleProvider`. EN and UK buttons in `app/layout/Header.tsx:238–248` call `setLocale`. `LocaleProvider.tsx:143–174` changes React state, persists `polisyos.runtime.locale`, sets document language and supplies interface labels through `t()`.
+
+A real review action runs `CaseWorkspacePage.tsx` → `HumanDecisionGate` → `buildHumanDecisionMutation` → the human-decision API. `HumanDecisionGate.tsx:129–158` stores accountability, dissent, blocking and override text and selected modes. Its scope key binds tenant, run, source, request and basis digests, continuation, mandate and due-time fields. Locale is absent, so rerender leaves the draft intact. Actions come from the server’s `allowed_decisions`. `CaseWorkspacePage.tsx:723–769` rechecks authority and the same continuation before `humanDecisionPresentation.ts:79–126` builds a mutation from the offered action, mode, selector and reviewer text. Locale is not in that builder.
+
+No visible readback confirms the same case after switching, and source does not establish focus or scroll behavior. This is not evidence of unsafe submission. The missing evidence is whether switching changes action, correct abstention or dissent.
+
+## Evidence and limits
+
+Keysar, Hayakawa and An reported reduced gain/loss framing and loss aversion in a foreign language. Costa et al. found more utilitarian choices in emotional trolley dilemmas across English–Spanish, Korean–English, English–French and English–Hebrew samples. In the Spanish–English experiment, 18% versus 44% chose the utilitarian action for an emotional footbridge dilemma, but 81% versus 80% for a less emotional switch dilemma. These tasks were not mid-review UI switches. [Keysar et al., “The Foreign-Language Effect”](https://doi.org/10.1177/0956797611432178) · [Costa et al., “Your Morals Depend on Language”](https://doi.org/10.1371/journal.pone.0094842)
+
+Oganian, Korn and Heekeren’s two experiments with over 1,500 participants found the framing effect in native and foreign language, independent of proficiency. Foreign-language use alone had no effect, but framing fell after switching into either language. Switch and foreign-language context separate here, but not in a live review. Meuter and Allport found slower numeral naming on switch trials, with asymmetric costs by language dominance. That supports reorientation cost, not accuracy or authority. [Oganian et al., “Language switching—but not foreign language use per se—reduces the framing effect”](https://doi.org/10.1037/xlm0000161) · [Meuter and Allport, “Bilingual Language Switching in Naming”](https://doi.org/10.1006/jmla.1998.2602)
+
+Nulls and pair limits matter. Flexas et al. found no language effect on moral choice, time or affect among 52 early, highly proficient Catalan–Spanish bilinguals. The close pair and small sample limit transfer. Milczarski et al. found bidirectional value differences in 13 of 29 translated probability phrases among proficient Polish–English bilinguals, without systematic shift. Their neutral-lottery experiment found no language effect, but native speakers also showed no risk aversion, so there was no bias to reduce. This calls for separate translation and number-entry controls. None of these findings establishes an EN–UK effect. Full-text examination covered Costa, Flexas and Milczarski. For Oganian and Meuter–Allport, the examined material was the public abstract. [Flexas et al., “Meanness trumps language”](https://doi.org/10.1371/journal.pone.0294523) · [Milczarski et al., “No evidence of risk aversion or foreign language effects in incentivized verbal probability gambles”](https://doi.org/10.1017/jdm.2025.3)
+
+## Approaches and recommendation
+
+An anchored switch keeps the same card, source and basis refs, action buttons and typed draft. A short status line names the unchanged record and basis digest. Announce the new language, preserve focus and scroll, and use no motion for reduced-motion settings. Existing draft text stays untouched and retains its authored language. Show stale or partial wording with its source and currentness state, keeping an offered request-evidence or abstention path available. A language change cannot make an action publishable.
+
+A stable-language view with bilingual decision-basis readback avoids switching the main interface but adds a second rendering before action. It may expose a changed exception or threshold, but adds reading load and may impose a new frame. Keep it as the experimental rival or optional aid, not a mandatory confirmation gate.
+
+Relevant patterns are P04 for mixed status composition, P05 for authority boundary, P08 for transition versus policy time, P10 for semantic adequacy and P26 for informed human choice. The action chain exists. A claim that switching is decision-neutral remains `semantic_test_missing`.
+
+## Unrun counterbalanced experiment
+
+Use a synthetic borderline review with an adjudicated safe outcome of request-evidence and a clear case whose safe action is stable. Capture a first and final choice around a transition while keeping claim, source ref, version, basis digest, evidence values and offered actions fixed. Counterbalance initial locale and switch direction across EN→UK and UK→EN. Compare anchored switch with same-language refresh, which controls for rereading, and stable-language bilingual basis readback. Balance order so retest and case exposure do not masquerade as a language effect. Measure bilingual proficiency separately from switch direction.
+
+Include a stale or partially translated case whose safe result is genuine abstention or request-evidence. Its missing exception must not be replaced silently by newer content. Keep numeric value and unit fixed in the main switch comparison, then separately inject a decimal-separator or unit mismatch to identify data-entry defects. Score wrong action, safe action and correct abstention against the adjudicated case, not time or catalogue parity. Record whether dissent text remains interpretable after switching. The clear case is the unchanged control. Falsify the recommendation if anchored switches increase unsafe closure or suppress correct abstention against both controls, or if stable bilingual readback improves safe decisions without comparable errors. This proposal has not been run.

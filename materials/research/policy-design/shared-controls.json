@@ -1,0 +1,178 @@
+{
+  "assignment": [
+    [
+      "1/4",
+      "1/4",
+      "1/4",
+      "1/4"
+    ],
+    [
+      "1/2",
+      "0",
+      "0",
+      "1/2"
+    ],
+    [
+      "9/20",
+      "1/20",
+      "1/20",
+      "9/20"
+    ]
+  ],
+  "shared": [
+    {
+      "complete_rules": 9,
+      "individual_upper_gains": [
+        4,
+        4
+      ],
+      "best_common_gain": 0
+    },
+    {
+      "complete_rules": 16,
+      "individual_upper_gains": [
+        4,
+        4
+      ],
+      "best_common_gain": 1
+    }
+  ],
+  "funding": [
+    [],
+    [
+      "AABB"
+    ]
+  ],
+  "repairs": [
+    [
+      0,
+      0,
+      1
+    ],
+    [
+      1,
+      1,
+      0
+    ]
+  ],
+  "sharing": [
+    {
+      "options": {
+        "none": [
+          0,
+          true
+        ],
+        "B": [
+          50,
+          true
+        ],
+        "A": [
+          -20,
+          true
+        ],
+        "separate": [
+          10,
+          true
+        ],
+        "shared": [
+          65,
+          true
+        ]
+      },
+      "best_supported": [
+        65,
+        "shared"
+      ]
+    },
+    {
+      "options": {
+        "none": [
+          0,
+          true
+        ],
+        "B": [
+          50,
+          true
+        ],
+        "A": [
+          -20,
+          true
+        ],
+        "separate": [
+          10,
+          true
+        ],
+        "shared": [
+          65,
+          false
+        ]
+      },
+      "best_supported": [
+        50,
+        "B"
+      ]
+    },
+    {
+      "options": {
+        "none": [
+          0,
+          true
+        ],
+        "B": [
+          50,
+          true
+        ],
+        "A": [
+          -20,
+          true
+        ],
+        "separate": [
+          10,
+          true
+        ],
+        "shared": [
+          65,
+          null
+        ]
+      },
+      "best_supported": [
+        50,
+        "B"
+      ]
+    }
+  ],
+  "terms": [
+    [
+      "limited",
+      null
+    ],
+    [
+      "within",
+      5
+    ],
+    [
+      "exceeds",
+      9
+    ],
+    [
+      "within",
+      5
+    ],
+    [
+      "exceeds",
+      9
+    ],
+    [
+      "exceeds",
+      9
+    ],
+    [
+      "limited",
+      null
+    ],
+    [
+      "limited",
+      null
+    ]
+  ]
+}

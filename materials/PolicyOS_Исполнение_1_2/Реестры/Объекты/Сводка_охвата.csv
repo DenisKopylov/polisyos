@@ -1,0 +1,215 @@
+﻿area,metric,value,interpretation
+source,snapshot_commit,3553e4452d1b589741b1d1efa96db1937037d550,"Parent of target commit by exactly one commit; rows are structural hypotheses, not current truth."
+source,target_commit,e8a0de994de9e4846f515b0244653ef6f1c54080,Target source tree for this handoff.
+source,target_commit_distance,1,One commit after object snapshot.
+files,tracked_files_at_snapshot,30675,All paths match at target revision; four file contents changed.
+files,files_same_blob,30671,Exact Git blob identity with current target revision.
+files,files_changed,4,Those paths and every row within must be re-indexed before acting.
+objects,total_rows,425843,All supported object kinds and source forms in source catalog.
+objects,distinct_objects,425843,Object identifiers are snapshot-specific.
+objects,candidate_medium_high_or_named,6655,Action triage queue. Medium/high or explicit structural/name signal. Revalidate before refactoring.
+objects,non_preserve_recommendations,670,"The current catalog marks these for simplify/split/consolidate/deprecate. They are recommendations, not executed change requests."
+reviews,individual_review_rows,1190,Preserved one row per recorded review opinion.
+reviews,reviewed_object_ids,1162,Distinct IDs with at least one recorded review opinion.
+reviews,objects_with_multiple_opinions,24,Keep alternate opinions visible and resolve material disagreement before editing.
+reviews,detailed_refactor_proposals,670,Structured proposal file; all IDs match the source object catalog.
+naming,explicit_rename_candidates,347,Names and conditions must be reevaluated against current public vocabulary and call sites.
+connectivity,class_relationship_rows,20529,Static structure indicates coupling only. It does not prove shared runtime responsibility.
+language_action,Bash / разделить,2,Object-level structural label in source catalog.
+language_action,Bash / сохранить,133,Object-level structural label in source catalog.
+language_action,CSS / объединить,2,Object-level structural label in source catalog.
+language_action,CSS / разделить,2,Object-level structural label in source catalog.
+language_action,CSS / сохранить,1840,Object-level structural label in source catalog.
+language_action,CSS / упростить,7,Object-level structural label in source catalog.
+language_action,Cypher (Kuzu DDL) / сохранить,4,Object-level structural label in source catalog.
+language_action,Docker Compose YAML / сохранить,4,Object-level structural label in source catalog.
+language_action,Dockerfile / сохранить,8,Object-level structural label in source catalog.
+language_action,HCL/Terraform / сохранить,8,Object-level structural label in source catalog.
+language_action,Helm chart YAML / сохранить,3,Object-level structural label in source catalog.
+language_action,JSON / сохранить,23,Object-level structural label in source catalog.
+language_action,JSON / package metadata / сохранить,6,Object-level structural label in source catalog.
+language_action,JSON ABI registry / сохранить,9569,Object-level structural label in source catalog.
+language_action,JSON Schema / сохранить,9577,Object-level structural label in source catalog.
+language_action,JSON registry / сохранить,55,Object-level structural label in source catalog.
+language_action,JavaScript / сохранить,2068,Object-level structural label in source catalog.
+language_action,JavaScript / упростить,8,Object-level structural label in source catalog.
+language_action,Kubernetes YAML/Helm template / сохранить,25,Object-level structural label in source catalog.
+language_action,OpenAPI 3.1.0 / сохранить,10186,Object-level structural label in source catalog.
+language_action,Prometheus YAML / сохранить,86,Object-level structural label in source catalog.
+language_action,Python / вывести из эксплуатации,14,Object-level structural label in source catalog.
+language_action,Python / объединить,54,Object-level structural label in source catalog.
+language_action,Python / разделить,250,Object-level structural label in source catalog.
+language_action,Python / сохранить,305676,Object-level structural label in source catalog.
+language_action,Python / упростить,243,Object-level structural label in source catalog.
+language_action,Rego / сохранить,409,Object-level structural label in source catalog.
+language_action,SLO YAML / сохранить,35,Object-level structural label in source catalog.
+language_action,SQL / сохранить,156,Object-level structural label in source catalog.
+language_action,TOML / сохранить,122,Object-level structural label in source catalog.
+language_action,TOML ABI registry / сохранить,34,Object-level structural label in source catalog.
+language_action,TOML migration registry / сохранить,9,Object-level structural label in source catalog.
+language_action,TOML registry / сохранить,185,Object-level structural label in source catalog.
+language_action,TypeScript / вывести из эксплуатации,2,Object-level structural label in source catalog.
+language_action,TypeScript / объединить,6,Object-level structural label in source catalog.
+language_action,TypeScript / разделить,22,Object-level structural label in source catalog.
+language_action,TypeScript / сохранить,83899,Object-level structural label in source catalog.
+language_action,TypeScript / упростить,56,Object-level structural label in source catalog.
+language_action,YAML / разделить,2,Object-level structural label in source catalog.
+language_action,YAML / сохранить,843,Object-level structural label in source catalog.
+language_action,YAML registry / сохранить,114,Object-level structural label in source catalog.
+language_action,YAML/Helm values / сохранить,21,Object-level structural label in source catalog.
+language_action,YAML/PromQL / сохранить,73,Object-level structural label in source catalog.
+language_action,YAML/Workflow / сохранить,2,Object-level structural label in source catalog.
+language,Bash,135,Rows in full object catalog.
+language,CSS,1851,Rows in full object catalog.
+language,Cypher (Kuzu DDL),4,Rows in full object catalog.
+language,Docker Compose YAML,4,Rows in full object catalog.
+language,Dockerfile,8,Rows in full object catalog.
+language,HCL/Terraform,8,Rows in full object catalog.
+language,Helm chart YAML,3,Rows in full object catalog.
+language,JSON,23,Rows in full object catalog.
+language,JSON / package metadata,6,Rows in full object catalog.
+language,JSON ABI registry,9569,Rows in full object catalog.
+language,JSON Schema,9577,Rows in full object catalog.
+language,JSON registry,55,Rows in full object catalog.
+language,JavaScript,2076,Rows in full object catalog.
+language,Kubernetes YAML/Helm template,25,Rows in full object catalog.
+language,OpenAPI 3.1.0,10186,Rows in full object catalog.
+language,Prometheus YAML,86,Rows in full object catalog.
+language,Python,306237,Rows in full object catalog.
+language,Rego,409,Rows in full object catalog.
+language,SLO YAML,35,Rows in full object catalog.
+language,SQL,156,Rows in full object catalog.
+language,TOML,122,Rows in full object catalog.
+language,TOML ABI registry,34,Rows in full object catalog.
+language,TOML migration registry,9,Rows in full object catalog.
+language,TOML registry,185,Rows in full object catalog.
+language,TypeScript,83985,Rows in full object catalog.
+language,YAML,845,Rows in full object catalog.
+language,YAML registry,114,Rows in full object catalog.
+language,YAML/Helm values,21,Rows in full object catalog.
+language,YAML/PromQL,73,Rows in full object catalog.
+language,YAML/Workflow,2,Rows in full object catalog.
+language_kind,Bash / shell_entrypoint,46,Rows in full object catalog.
+language_kind,Bash / shell_environment_fragment,1,Rows in full object catalog.
+language_kind,Bash / shell_function,88,Rows in full object catalog.
+language_kind,CSS / css_at_rule,53,Rows in full object catalog.
+language_kind,CSS / css_custom_property,1171,Rows in full object catalog.
+language_kind,CSS / css_import,11,Rows in full object catalog.
+language_kind,CSS / css_keyframe_step,10,Rows in full object catalog.
+language_kind,CSS / css_keyframes,5,Rows in full object catalog.
+language_kind,CSS / css_rule,584,Rows in full object catalog.
+language_kind,CSS / css_stylesheet,17,Rows in full object catalog.
+language_kind,Cypher (Kuzu DDL) / cypher_node_table,2,Rows in full object catalog.
+language_kind,Cypher (Kuzu DDL) / cypher_rel_table,2,Rows in full object catalog.
+language_kind,Docker Compose YAML / compose_service,4,Rows in full object catalog.
+language_kind,Dockerfile / docker_build_stage,4,Rows in full object catalog.
+language_kind,Dockerfile / docker_build_target,4,Rows in full object catalog.
+language_kind,HCL/Terraform / terraform_output,2,Rows in full object catalog.
+language_kind,HCL/Terraform / terraform_resource,1,Rows in full object catalog.
+language_kind,HCL/Terraform / terraform_variable,5,Rows in full object catalog.
+language_kind,Helm chart YAML / helm_chart,3,Rows in full object catalog.
+language_kind,JSON / json_config_document,23,Rows in full object catalog.
+language_kind,JSON / package metadata / package_entrypoint_field,2,Rows in full object catalog.
+language_kind,JSON / package metadata / package_export,4,Rows in full object catalog.
+language_kind,JSON ABI registry / abi_entrypoint_export,7347,Rows in full object catalog.
+language_kind,JSON ABI registry / abi_export,2189,Rows in full object catalog.
+language_kind,JSON ABI registry / abi_generated_artifact_family,13,Rows in full object catalog.
+language_kind,JSON ABI registry / abi_package,20,Rows in full object catalog.
+language_kind,JSON Schema / json_schema,182,Rows in full object catalog.
+language_kind,JSON Schema / schema_definition,1207,Rows in full object catalog.
+language_kind,JSON Schema / schema_property,8188,Rows in full object catalog.
+language_kind,JSON registry / registry_entry,55,Rows in full object catalog.
+language_kind,JavaScript / anonymous_callback,601,Rows in full object catalog.
+language_kind,JavaScript / arrow_function,130,Rows in full object catalog.
+language_kind,JavaScript / class,3,Rows in full object catalog.
+language_kind,JavaScript / commonjs_export,32,Rows in full object catalog.
+language_kind,JavaScript / const,286,Rows in full object catalog.
+language_kind,JavaScript / constructor,3,Rows in full object catalog.
+language_kind,JavaScript / export_binding,8,Rows in full object catalog.
+language_kind,JavaScript / function,475,Rows in full object catalog.
+language_kind,JavaScript / import_binding,216,Rows in full object catalog.
+language_kind,JavaScript / let,5,Rows in full object catalog.
+language_kind,JavaScript / method,160,Rows in full object catalog.
+language_kind,JavaScript / module,57,Rows in full object catalog.
+language_kind,JavaScript / package_script,100,Rows in full object catalog.
+language_kind,Kubernetes YAML/Helm template / helm_resource_template,25,Rows in full object catalog.
+language_kind,OpenAPI 3.1.0 / openapi_operation,174,Rows in full object catalog.
+language_kind,OpenAPI 3.1.0 / openapi_parameter,387,Rows in full object catalog.
+language_kind,OpenAPI 3.1.0 / openapi_request_body,65,Rows in full object catalog.
+language_kind,OpenAPI 3.1.0 / openapi_response,1433,Rows in full object catalog.
+language_kind,OpenAPI 3.1.0 / openapi_schema_component,885,Rows in full object catalog.
+language_kind,OpenAPI 3.1.0 / schema_property,7242,Rows in full object catalog.
+language_kind,Prometheus YAML / prometheus_alert_rule,48,Rows in full object catalog.
+language_kind,Prometheus YAML / prometheus_recording_rule,25,Rows in full object catalog.
+language_kind,Prometheus YAML / prometheus_rule_group,13,Rows in full object catalog.
+language_kind,Python / class,20529,Rows in full object catalog.
+language_kind,Python / class_field,92002,Rows in full object catalog.
+language_kind,Python / console_script,6,Rows in full object catalog.
+language_kind,Python / enum_member,4861,Rows in full object catalog.
+language_kind,Python / function,97813,Rows in full object catalog.
+language_kind,Python / generated_dataclass,1,Rows in full object catalog.
+language_kind,Python / generated_dynamic_class,149,Rows in full object catalog.
+language_kind,Python / generated_named_tuple,12,Rows in full object catalog.
+language_kind,Python / generated_pydantic_model,8,Rows in full object catalog.
+language_kind,Python / historical_method_excerpt,18,Rows in full object catalog.
+language_kind,Python / lambda,9470,Rows in full object catalog.
+language_kind,Python / method,34978,Rows in full object catalog.
+language_kind,Python / module,9075,Rows in full object catalog.
+language_kind,Python / module_assignment,36959,Rows in full object catalog.
+language_kind,Python / plugin_entry_point,41,Rows in full object catalog.
+language_kind,Python / type_alias,188,Rows in full object catalog.
+language_kind,Python / type_variable,127,Rows in full object catalog.
+language_kind,Rego / rego_rule_clause,323,Rows in full object catalog.
+language_kind,Rego / rego_test_rule,86,Rows in full object catalog.
+language_kind,SLO YAML / slo_objective,24,Rows in full object catalog.
+language_kind,SLO YAML / slo_service,11,Rows in full object catalog.
+language_kind,SQL / sql_alter_table,77,Rows in full object catalog.
+language_kind,SQL / sql_drop_table,15,Rows in full object catalog.
+language_kind,SQL / sql_index,39,Rows in full object catalog.
+language_kind,SQL / sql_policy,15,Rows in full object catalog.
+language_kind,SQL / sql_privilege_statement,5,Rows in full object catalog.
+language_kind,SQL / sql_table,5,Rows in full object catalog.
+language_kind,TOML / runtime_registry_entry,42,Rows in full object catalog.
+language_kind,TOML / toml_table,80,Rows in full object catalog.
+language_kind,TOML ABI registry / registry_generated_artifact_family,13,Rows in full object catalog.
+language_kind,TOML ABI registry / registry_package,20,Rows in full object catalog.
+language_kind,TOML ABI registry / registry_policy,1,Rows in full object catalog.
+language_kind,TOML migration registry / migration_class,4,Rows in full object catalog.
+language_kind,TOML migration registry / migration_contract,1,Rows in full object catalog.
+language_kind,TOML migration registry / migration_helper_binding,4,Rows in full object catalog.
+language_kind,TOML registry / registry_entry,185,Rows in full object catalog.
+language_kind,TypeScript / anonymous_callback,10865,Rows in full object catalog.
+language_kind,TypeScript / arrow_function,1925,Rows in full object catalog.
+language_kind,TypeScript / class,32,Rows in full object catalog.
+language_kind,TypeScript / class_field,62,Rows in full object catalog.
+language_kind,TypeScript / const,2773,Rows in full object catalog.
+language_kind,TypeScript / constructor,16,Rows in full object catalog.
+language_kind,TypeScript / contract_method,4012,Rows in full object catalog.
+language_kind,TypeScript / contract_property,44649,Rows in full object catalog.
+language_kind,TypeScript / export_binding,704,Rows in full object catalog.
+language_kind,TypeScript / function,3897,Rows in full object catalog.
+language_kind,TypeScript / function_expression,20,Rows in full object catalog.
+language_kind,TypeScript / getter,11,Rows in full object catalog.
+language_kind,TypeScript / import_binding,10750,Rows in full object catalog.
+language_kind,TypeScript / interface,18,Rows in full object catalog.
+language_kind,TypeScript / let,25,Rows in full object catalog.
+language_kind,TypeScript / method,236,Rows in full object catalog.
+language_kind,TypeScript / module,1366,Rows in full object catalog.
+language_kind,TypeScript / namespace,2,Rows in full object catalog.
+language_kind,TypeScript / setter,2,Rows in full object catalog.
+language_kind,TypeScript / type_alias,2620,Rows in full object catalog.
+language_kind,YAML / config_file,2,Rows in full object catalog.
+language_kind,YAML / github_workflow,15,Rows in full object catalog.
+language_kind,YAML / github_workflow_job,55,Rows in full object catalog.
+language_kind,YAML / github_workflow_step,337,Rows in full object catalog.
+language_kind,YAML / github_workflow_template,13,Rows in full object catalog.
+language_kind,YAML / github_workflow_template_job,24,Rows in full object catalog.
+language_kind,YAML / github_workflow_template_step,194,Rows in full object catalog.
+language_kind,YAML / operational_config_group,109,Rows in full object catalog.
+language_kind,YAML / operational_config_item,95,Rows in full object catalog.
+language_kind,YAML / yaml_world_example,1,Rows in full object catalog.
+language_kind,YAML registry / registry_entry,114,Rows in full object catalog.
+language_kind,YAML/Helm values / helm_values_group,21,Rows in full object catalog.
+language_kind,YAML/PromQL / prometheus_rule,73,Rows in full object catalog.
+language_kind,YAML/Workflow / ci_publish_command,1,Rows in full object catalog.
+language_kind,YAML/Workflow / github_deploy_action,1,Rows in full object catalog.

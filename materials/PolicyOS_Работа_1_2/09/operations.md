@@ -1,0 +1,79 @@
+# 09.05 · Операции, изменяющие состояние
+
+Маршрутизатор, действующее описание API и версия схемы в Git совпали. Для каждой строки проверили единственный исполняемый допуск и отказ без нужного права. Это проверка границы доступа. Успешную запись результата проверяют отдельные сценарии.
+
+| Метод | Путь | Разрешение |
+|---|---|---|
+| POST | `/api/v1/analysis/attractors` | `analysis.execute` |
+| POST | `/api/v1/analysis/basin-map` | `analysis.execute` |
+| POST | `/api/v1/analysis/continuation` | `analysis.execute` |
+| POST | `/api/v1/analysis/lyapunov` | `analysis.execute` |
+| POST | `/api/v1/artifacts/batch` | `artifacts.batch.read` |
+| POST | `/api/v1/artifacts/{packet_id}/render` | `artifacts.render` |
+| POST | `/api/v1/control/analytics/sae/causal-frontier` | `evidence.sae.analyze` |
+| POST | `/api/v1/control/capabilities/search` | `evidence.discover` |
+| POST | `/api/v1/control/data/discover` | `evidence.discover` |
+| POST | `/api/v1/control/data/ingest` | `evidence.acquire` |
+| POST | `/api/v1/control/data/preview` | `evidence.preview` |
+| POST | `/api/v1/control/data/promotion/{promotion_id}/approve` | `evidence.promotions.approve` |
+| POST | `/api/v1/control/data/promotion/{promotion_id}/reject` | `evidence.promotions.reject` |
+| POST | `/api/v1/control/data/resolve` | `evidence.resolve` |
+| POST | `/api/v1/control/decision-validity/epoch-batches` | `decisions.validity.publish` |
+| POST | `/api/v1/control/decision-validity/events` | `decisions.validity.publish` |
+| POST | `/api/v1/control/jobs/{job_id}/cancel` | `jobs.cancel` |
+| POST | `/api/v1/control/jobs/{job_id}/pause` | `runs.launch` |
+| POST | `/api/v1/control/jobs/{job_id}/resume` | `runs.launch` |
+| POST | `/api/v1/control/lex/search` | `knowledge.search` |
+| POST | `/api/v1/control/lex/trigger` | `knowledge.trigger` |
+| POST | `/api/v1/control/observation-lifecycle/{plan_id}/advance` | `runs.launch` |
+| POST | `/api/v1/control/observation-lifecycle/{plan_id}/rechecks` | `runs.launch` |
+| POST | `/api/v1/control/observation-lifecycle/{plan_id}/revisions` | `runs.launch` |
+| POST | `/api/v1/control/policy-revisions/{run_id}/branches` | `runs.launch` |
+| POST | `/api/v1/control/policy-revisions/{run_id}/confirm` | `runs.launch` |
+| POST | `/api/v1/control/policy-revisions/{run_id}/offline-grants` | `runs.launch` |
+| POST | `/api/v1/control/policy-revisions/{run_id}/preview` | `runs.launch` |
+| POST | `/api/v1/control/registered-sql/materializations` | `sources.registered_sql.admit` |
+| POST | `/api/v1/control/registered-sql/registrations` | `sources.registered_sql.register` |
+| POST | `/api/v1/control/registered-sql/withdrawals` | `sources.registered_sql.withdraw` |
+| POST | `/api/v1/control/runs` | `runs.launch` |
+| POST | `/api/v1/control/runs/nl` | `runs.launch` |
+| POST | `/api/v1/control/runs/nl/framing` | `runs.launch` |
+| POST | `/api/v1/control/runs/{run_id}/feedback/evaluate` | `runs.feedback.evaluate` |
+| POST | `/api/v1/control/runs/{run_id}/normative-evidence` | `evidence.resolve` |
+| POST | `/api/v1/control/runs/{run_id}/reissue` | `runs.reissue` |
+| POST | `/api/v1/evidence/context-candidates/{case_id}` | `runs.launch` |
+| POST | `/api/v1/evidence/source-search` | `evidence.discover` |
+| POST | `/api/v1/fabric/holder-compute/compare-to-target` | `evidence.resolve` |
+| POST | `/api/v1/fabric/holder-compute/receive` | `evidence.resolve` |
+| POST | `/api/v1/fabric/impact` | `fabric.impact.analyze` |
+| POST | `/api/v1/fabric/private-sources/discover` | `evidence.discover` |
+| POST | `/api/v1/fabric/private-sources/materialize` | `evidence.acquire` |
+| POST | `/api/v1/fabric/quality/batch` | `fabric.quality.read` |
+| POST | `/api/v1/fabric/trust/batch` | `fabric.trust.read` |
+| POST | `/api/v1/lineage/batch` | `lineage.batch.read` |
+| POST | `/api/v1/mobility/bounds` | `mobility.analyze` |
+| POST | `/api/v1/mobility/estimate` | `mobility.analyze` |
+| POST | `/api/v1/organization/members/emergency-revoke` | `organization.emergency_revoke` |
+| POST | `/api/v1/organization/onboarding` | `organization.onboard` |
+| POST | `/api/v1/organization/operator-trials` | `organization.operator_trial` |
+| POST | `/api/v1/organization/ownership/transfer` | `organization.transfer` |
+| POST | `/api/v1/runs/batch` | `runs.batch.read` |
+| POST | `/api/v1/runs/{run_id}/acquisition-routes/{route_id}/decision-request` | `evidence.acquire` |
+| POST | `/api/v1/runs/{run_id}/acquisition-routes/{route_id}/execute` | `evidence.acquire` |
+| POST | `/api/v1/runs/{run_id}/acquisition-routes/{route_id}/terminal-custody` | `evidence.acquire` |
+| POST | `/api/v1/runs/{run_id}/candidate-acquisition-experiment/{route_id}/decision-request` | `evidence.acquire` |
+| POST | `/api/v1/runs/{run_id}/candidate-acquisition-experiment/{route_id}/execute` | `evidence.acquire` |
+| POST | `/api/v1/runs/{run_id}/candidate-acquisition-experiment/{route_id}/reuse/decision-request` | `runs.launch` |
+| POST | `/api/v1/runs/{run_id}/candidate-acquisition-experiment/{route_id}/reuse/execute` | `runs.launch` |
+| POST | `/api/v1/runs/{run_id}/candidate-acquisition-experiment/{route_id}/terminal-custody` | `evidence.acquire` |
+| POST | `/api/v1/runs/{run_id}/human-decisions` | `runs.human_decisions.create` |
+| POST | `/api/v1/runs/{run_id}/human-decisions/recovery` | `runs.review` |
+| POST | `/api/v1/runs/{run_id}/model-input-use/decision-request` | `runs.launch` |
+| POST | `/api/v1/runs/{run_id}/model-input-use/execute` | `runs.launch` |
+| POST | `/api/v1/runs/{run_id}/model-input-use/{job_id}/terminal-custody` | `runs.launch` |
+| POST | `/api/v1/runs/{run_id}/predictive-calibration` | `runs.feedback.evaluate` |
+| POST | `/api/v1/runs/{run_id}/production-approval` | `runs.production_approval.create` |
+| POST | `/api/v1/runs/{run_id}/public-verification-record` | `platform.admin` |
+| POST | `/api/v1/runs/{run_id}/scenarios` | `scenarios.create` |
+
+Всего 71. Перечень совпал в двух прогонах. Итоговые наблюдения в `replay905f/observations.json.gz`. Полный вариант проверки включает запросы к четырём маршрутам организации до и после подтверждения полномочий.

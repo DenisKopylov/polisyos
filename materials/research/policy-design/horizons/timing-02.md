@@ -1,0 +1,35 @@
+# Settlement Cutover Needs Two Clocks
+
+## Decision
+
+Keep a rule’s effective date, compliance date, and operational readiness as separate, linked claims. For the SEC’s 2024 T+1 change, use one compliance date for its legal scope. Use verified participant coverage and risk evidence to describe readiness and guide review or mitigation. Elapsed notice alone cannot prove preparation, and readiness evidence cannot alter the legal date.
+
+## Confirmed record
+
+The SEC adopted its T+1 rule on February 15, 2023. The Federal Register version gives May 5, 2023 as its effective date and May 28, 2024 as the compliance date for the main settlement-cycle and same-day affirmation changes. Part VII explains the selected date through more than fifteen months after adoption, a bank and market holiday weekend, technology freezes, personnel constraints, and earlier risk-reduction benefits. It weighs preparation time against delayed benefits. The date is a reasoned target, with no finding that every firm completed readiness evidence. ([SEC, *Shortening the Securities Transaction Settlement Cycle*, opening and Part VII](https://www.sec.gov/files/rules/final/2023/34-96930.pdf))
+
+DTCC’s January 2024 v9 test framework scheduled 21 biweekly cycles from August 14, 2023 through May 31, 2024 across DTC, NSCC, ITP, Nasdaq, Cboe, and OCC. Members chose scenarios and how many cycles to use. Testing between member firms and customers or service providers was outside the document’s scope. Scenarios included holidays, corporate actions, double settlement, and recovery, with some test-to-production timing differences. ([DTCC, *T+1 Test Approach: Detailed Testing Framework*, v9, §§1–3](https://www.dtcc.com/ust1/-/media/Files/PDFs/T2/UST1-Testing-Document-v9-January-2024.pdf))
+
+The first-week participation report used selected large-client groups. All 30 largest NSCC clients had connected, while 55% of the 30 largest ITP clients and 15% of the 30 largest DTC clients had begun testing. Connection did not establish scenario completion or whole-market coverage. ([DTCC, “Early Indicators Point to T+1 Testing Success,” September 6, 2023](https://www.dtcc.com/insights/2023/early-indicators-point-to-t1-testing-success))
+
+DTC’s Memorial Day notice names the calendar edge. May 24 was the last U.S. T+2 trade date, May 28 the first T+1 trade date, and May 29 a double settlement day for May 24 and May 28 trades. ([DTC, *Holiday Schedule: Memorial Day 2024*, notice 20083-24](https://www.dtcc.com/-/media/Files/pdf/2024/4/25/20083-24.pdf)) DTCC reported that 94.55% of transactions were affirmed by the 9 p.m. cutoff on May 29. Self-affirmation was 84.29%, compared with 98.6% for prime brokers. First-day CNS fails were 1.90%, versus its May T+2 average of 2.01%. These operator-reported outcomes show a strong first day with a segment gap. They do not identify how much the notice period caused the result. ([DTCC, “Comments on Industry’s T+1 Progress,” May 30, 2024](https://www.dtcc.com/press-releases/2024/dtcc-comments-on-industrys-t1-progress))
+
+SEC staff guidance says the rule applies to U.S. broker-dealers and covered transactions, with specified foreign-transaction exemptions. It also says 90% same-day affirmation is not a safe harbor because obligations apply transaction by transaction. ([SEC staff, T+1 FAQ, questions 2 and 6](https://www.sec.gov/exams/educationhelpguidesfaqs/t1-faq))
+
+## Existing path and gap
+
+`lawtime-00.md` and `lawtime-04.md` cover legal time and downstream status. `followup.md` separates observation timestamps from applicability. `interactions/sunset-03.md` uses `policy_trajectory.py` to examine operational capacity at legal expiry.
+
+`data_forge/domains/legal/source_relation.py::LegalSourceRelationAttestation` binds source version, scope, and publication, knowledge, and effective times. `runtime/quality/legal_action_applicability.py::LegalActionApplicabilityRequest` separates `as_of` and `known_at`; its persisted read recomputes effect, competence, notice, and admissibility. `runtime/quality/policy_trajectory.py::_legal_status` consumes that result and requires exact scope, effective status, verified competence, and act evidence before `_transition` models a candidate switch. `read_policy_trajectory` limits its claim to local candidate comparison, consumed by the CLI and `rollout_evaluation.py`.
+
+The trajectory reads local capacity ledgers, not participant-readiness records. The inspected path has no participant denominator, test-coverage producer, or consumer joining settlement risk telemetry to readiness. The missing link is `bridge_missing` from participant coverage and post-cutover outcomes into that claim. `notice_status` does not establish systems, vendors, customers, or cross-border readiness.
+
+## Recommendation and replay
+
+An elapsed-notice-only rule creates a shared date but cannot distinguish preparation. A per-participant legal activation gate could adapt to uneven readiness, but could promote selected testing or self-attestation into authority and split the market rule. Keep one date per legal scope and a separate readiness result with its own producer, denominator, scenarios, freshness, owner, and post-cutover feedback. Missing coverage limits readiness claims while the legal date stays bound to its source.
+
+For a proposed replay, hold the SEC dates fixed. Compare one record with 30/30 top NSCC clients testing and complete DTC participant, vendor, customer, holiday, and double-settlement coverage against one with the same elapsed period and NSCC figure but only the reported 15% first-week participation among top DTC clients and no vendor or customer evidence. The legal date should remain the same while readiness coverage differs. Preserve the 84.29% self-affirmation segment alongside the 94.55% aggregate. An unrelated foreign transaction status change, with U.S. participants and shared dependencies fixed, should leave covered U.S. applicability unchanged. This proposed replay was not run.
+
+Collect the affected-participant population and dependencies, test cycles and scenarios, test-to-production differences, dated affirmation and settlement logs, fail rates, exceptions, and local holiday calendars. Show reviewers the source, both legal dates, elapsed time, readiness denominator, covered and missing segments, and post-cutover metrics. Firms remain authoritative for internal readiness; DTC and NSCC remain the sources for their statistics. PolicyOS can replay and qualify these claims while regulators and participants retain their legal and operational decisions.
+
+The recommendation weakens if a complete, independently reconciled participant denominator, including vendor, customer, and holiday-edge coverage, shows uniform outcomes and removing readiness evidence never changes a review or mitigation choice. Relevant risks are P02, P04, P05, P07, P08, P10, P14, and P37. The projection keeps legal authority separate from candidate readiness and treats overlapping DTCC reports as one source family.

@@ -1,0 +1,33 @@
+# Make the sealed branch generation the estimator input
+
+**Decision.** Only a complete, sealed branch generation may enter a batch estimator. Child outputs remain candidates until one settlement record makes the full roster and weights consumable. A restart reuses that manifest. New evidence starts a new generation.
+
+## Observed path
+
+`policy-engine/src/polisyos/foundry/methods/backends/checkpointing.py::ChainCheckpoint.save` uses a file lock, writes sidecars, and atomically replaces one JSON manifest. `load` decodes state and result history. The executor checks the completed prefix and an execution digest of inputs, parameters, seed, nodes, bindings, and validation context before resuming. Dispatch returns `MethodResult` with outputs, reproducibility metadata, artifacts, and optional invocation evidence. Since `execute` appends results and checkpoints after dispatch, a crash before save reruns the node. This serial path has no weighted roster, branch identity, or mass gate. A repository-wide branch-settlement path and external effect receipt are not established by this inspection.
+
+## Exact crash sequence
+
+Parent checkpoint `C0` holds latent state `x`, mass `1`, and RNG state. Seal generation `g` with IDs `A`–`D`, weights `0.1, 0.2, 0.3, 0.4`, parent links, and child input digests. Child `C` finishes and its result becomes durable. Crash before roster and weights commit.
+
+If restart reselects from an advanced shared RNG, it can rename or omit `C`. A result without roster membership is an orphan. If an accumulator applied `C` before the roster record, retry can double its mass. Renormalizing a partial roster can disguise missing mass. These are design risks, not failures demonstrated in the inspected PolicyOS path.
+
+## Evidence and choice
+
+WESTPA v2022.16 `prepare_iteration` takes the complete segment list, records weights and parent IDs, builds the weighted-parent graph, and writes a normalization. Its restart guide retains completed segments and reruns incomplete ones. Corrupted iteration data is truncated and restarted. It also warns that interruption at the wrong time can corrupt HDF5. This is useful roster and lineage behavior, not a general atomic-generation guarantee. [WESTPA v2022.16 `prepare_iteration`](https://github.com/westpa/westpa/blob/v2022.16/src/westpa/core/data_manager.py#L3539-L3710), [WESTPA restart guide](https://westpa.readthedocs.io/en/stable/users_guide/faq.html#how-can-i-restart-a-westpa-simulation).
+
+Option one seals the generation and replays every child after a crash. It is easy to audit if parent state, rule, RNG algorithm, and draw schedule reproduce exactly. It wastes completed work and cannot reconcile a non-idempotent external effect. Option two stores immutable child artifacts keyed by generation, branch ID, input digest, and RNG stream. Retries reuse identical artifacts or compute missing children. One transaction checks the exact roster, lineage, unique IDs, complete outcomes, and conserved mass before publishing the estimator input. I recommend option two with the immutable seal as its prerequisite. Conflicting content under one child key blocks settlement. Partial rosters stay pending and are never renormalized.
+
+Flink supplies a barrier pattern. A multi-input operator waits for a checkpoint barrier on every input. A checkpoint completes after all sinks acknowledge, and recovery selects the latest completed checkpoint. Its two-input test holds the barrier until all four channels supply it. Flink requires replayable sources and transactional or idempotent sinks for end-to-end exactly-once. [Flink checkpointing](https://nightlies.apache.org/flink/flink-docs-stable/docs/concepts/stateful-stream-processing/), [Flink barrier test](https://github.com/apache/flink/blob/master/flink-streaming-java/src/test/java/org/apache/flink/streaming/runtime/tasks/TwoInputStreamTaskTest.java#L2604-L2734), [Flink end-to-end guarantees](https://nightlies.apache.org/flink/flink-docs-stable/docs/learn-flink/fault_tolerance/). This is a completeness analogy, not an estimator design.
+
+SQLite WAL makes commit authoritative when a commit record is appended, while copying committed transactions back into the database happens later. Attached-database changes are not atomic as a set in WAL mode, so roster, weights, and settlement status need one transaction boundary or one manifest commit. Chandy and Lamport’s snapshot algorithm includes process and channel state. A child result in flight at a barrier must be included, fenced, or replayable. [SQLite WAL](https://www.sqlite.org/wal.html#howwalworks), [SQLite atomic commit](https://www.sqlite.org/atomiccommit.html), [Chandy and Lamport, 1985](https://lamport.azurewebsites.net/pubs/chandy.pdf#page=1).
+
+## Numerical discriminator
+
+With `A=1, B=3, C=7, D=9`, the sealed estimate is `0.1×1 + 0.2×3 + 0.3×7 + 0.4×9 = 6.4`. Losing `C` and renormalizing gives `4.3/0.7 = 6.142857`. Counting `C` twice adds its `2.1` contribution. A clean run and crash-after-`C` resume should retain the same IDs, streams, lineage, weights, and estimate `6.4`. Hold `x`, RNG algorithm, and branch streams fixed, then change only `C`’s evidence result from `7` to `8`. With the same roster, the estimate should become `6.7`. Permuting child completion order is a neutral control and must leave it at `6.4`. This replay is proposed, not run.
+
+Inputs are the content-bound parent checkpoint, evidence refs, branch-rule version, full roster, weights, lineage, and saved RNG state or preallocated branch streams. Producers write candidate child artifacts. A settlement bridge joins them. Only its committed generation record reaches the estimator. Missing or conflicting children remain pending or blocked. The computational result has no institutional or publication authority by itself.
+
+**Pattern pass.** P02 asks for the child-to-settlement bridge. P04/P05 compose pending and committed status within an explicit authority boundary. P07/P08 bind replay identity, rule version, and time roles. P10/P38 require a semantic crash probe. P14/P35 preserve lineage dependence and the full denominator. P37 requires roster completeness to be recomputed from the sealed manifest and child records.
+
+**Falsifier.** The proposal fails if an existing canonical consumer binds IDs, weights, lineage, RNG streams, and evidence to an immutable generation, rejects every incomplete roster after this crash, and returns the clean-run estimate on restart. If whole-generation replay is cheap and deterministic and no child artifact survives independently, seal-and-replay is the smaller mechanism. No test or simulation was run.

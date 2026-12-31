@@ -1,0 +1,31 @@
+# A claim anchor must reopen its verified record context
+
+## Decision
+
+Add one route-local claim anchor to the existing public decision viewer. The record ID in `/public/decisions/:signedId` selects the issued record. A fragment such as `#claim-<claim_id>` selects a claim inside that record after the existing verifier admits it. Keep this as a reading location. It must not retrieve evidence, expose evidence hidden by the public profile, or grant an action. The selected claim needs its own identity and status beside the record ID, document digest, issuer, issue time, current verification and key state, plus the record's permitted and denied uses and relevant limitations. Preserve issue time separately from any verifier observation time.
+
+## Confirmed path and counterexample
+
+`policy-engine/apps/runtime-dashboard/src/features/runs/routes/PublicDecisionViewerPage.tsx::PublicDecisionViewerPage` fetches verification by `signedId`. It renders a governed document only when `report_authentication` is `verified`. `GovernedPublicRecordView` displays issuer, issue time, digest and key status, then document-level permitted uses, denied uses and limitations before its claim list. Each claim shows its text, support status, publishability and readiness. Its `<article>` has `data-testid` containing `claim_id`, but no `id` or link. `publicDecisionViewerRouteHandle` in `features/runs/route.tsx` builds only the record URL and does not supply a claim target. A real URL ending in `#claim-...` therefore has no target on this route.
+
+That is a concrete counterexample to the idea that a versioned document alone preserves context at every entry point. The record and verification exist, but a reader cannot land on a chosen claim, and the claim statuses sit apart from the document use boundary. It is an implementation observation that the target is absent. It is an inference that a reader who arrives at a claim could confuse `publishability` with present policy authority. The document explicitly denies that use, and the current authority dimension remains `not_established`.
+
+The native comparison route is a useful alternative for working analysis. `PolicyDiffView::selectMetric` stores a chosen metric in the query string. `CausalDeltaStrip` exposes the ranked rows, and `RunComparePage` retains both run IDs and the comparison frame. That selection is addressable, but its data is a live pair of runs rather than an issued public claim with an exact digest. Keep the two uses distinct.
+
+## Minimal interaction
+
+A URI fragment is client-side selection information. It does not participate in the server dereference or establish that a reader may use the selected resource, as [RFC 3986 §3.5](https://www.rfc-editor.org/rfc/rfc3986#section-3.5) explains. Keep the verified record path as the server lookup and resolve the claim ID only inside the admitted document. The [HTML Standard's fragment algorithm](https://html.spec.whatwg.org/multipage/browsing-the-web.html#scrolling-to-a-fragment) scrolls to and focuses a matching indicated element. This route creates claims after an asynchronous verification request, so adding an `id` alone is insufficient. Resolve the fragment after the matching response is rendered. Never search another record or fall back to the first claim.
+
+Use the admitted `claim_id` as the target identity rather than a copied text range or array position. The [W3C Web Annotation Data Model](https://www.w3.org/TR/annotation-model/) separates a selector from the source representation and defines state information for selecting the intended representation. Here the exact record path plus its displayed digest supplies that representation boundary.
+
+At the target, show the claim ID, wording, support, publication and readiness statuses. Keep a compact scope block in the same reading flow with record ID, digest, issuer, issue time, verification/key state, permitted and denied uses, and the relevant limitations. The full record can remain available below. The block is a projection of verified fields, not a new authority statement. A verified but revoked-key record keeps its caveat beside the selected claim. A pending or unavailable verification leaves the claim unresolved. An unknown claim ID announces that it is unavailable in this record and stays on the record-level state.
+
+Use a named native link for each claim target, no animation, and a visible focus treatment. Account for the sticky header so it does not cover the focused target. [WCAG 2.2](https://www.w3.org/TR/WCAG22/) covers link purpose, focus visibility and minimum focus visibility. The anchor is read-only and cannot change permitted uses or access to evidence.
+
+## Distinguishing check
+
+A browser-level route check should cold-load a synthetic verified record at a link to its second claim. After verification, it should land on that exact claim and expose its record identity, scope and local statuses. Use two records that reuse a claim ID, with different digests and limits, to prove the URL stays bound to one record version. Negative cases should include an unknown claim ID, verification failure, a revoked key and a late response after navigating to another record. None may reuse an earlier claim, move to a neighboring claim or expose hidden evidence. Keep the signed document bytes, neighboring claim and no-fragment whole-record route unchanged as controls. Check keyboard focus and narrow viewport behavior in addition to visible text; a screenshot or `data-testid` does not prove the anchor resolves correctly. No browser test or participant study was run for this note.
+
+This stays separate from [accessible portable copies](inclusion-06.md), [copied claim citations](meaning-09.md), and [detached slide export](transfer-03.md). It adds no HTML derivative, copied envelope or new evidence fetch. [The transfer review](transfer-00.md) already supplies the receiving-context test principle.
+
+**Pattern pass.** P03, P04, P05, P08, P10, P13 and P38 apply. Claim-level navigation is `surface_missing`; its real-route context check is `semantic_test_missing`. The recommendation is falsified if a version-bound route cannot retain the use boundary beside the claim, or if the native comparison selector is shown to represent an issued public claim with equal current verification semantics.

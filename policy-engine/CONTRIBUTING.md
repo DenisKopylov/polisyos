@@ -13,11 +13,13 @@ a time. Independent tasks can run with separate outputs. Check the actual
 [assignment and environment](tools/devx/workspace/README.md#main-checkout-assignments)
 before writing. A missing profile is a setup failure.
 
+Run the repository-local commands below from `policy-engine/`.
+
 ```bash
-polisyos-tools workspace bootstrap
-polisyos-tools workspace doctor
-polisyos-tools workspace verify
-polisyos-tools workspace ci-parity --skip-browser
+uv run polisyos-tools workspace bootstrap
+uv run polisyos-tools workspace doctor
+uv run polisyos-tools workspace verify
+uv run polisyos-tools workspace ci-parity --skip-browser
 ```
 
 If you need the manual path instead of the repo-local scripts:
@@ -54,8 +56,8 @@ System notes:
 - GPU and accelerator dependencies stay opt-in; if you change them, document the expected local and
   CI environment in the PR.
 
-- `polisyos-tools workspace doctor --list-surfaces` prints optional env surfaces that the workstation doctor knows
-  how to validate.
+- `uv run polisyos-tools workspace doctor --list-surfaces` prints the optional
+  environment surfaces that the workstation doctor can validate.
 
 ## Code Style
 
@@ -122,12 +124,12 @@ Markers and decorators in active use:
 - Public surface inventory: `architecture/public_surface/inventory.json` and `docs/reference/public-surface.md`
 - Generated artifact lifecycle source of truth: `architecture/generated_artifacts.toml`
 - Generated artifact reference map: `docs/reference/generated-artifacts.md`
-- Workflow/toolchain baseline guardrail: `.github/workflows/abi.yml`
+- Workflow/toolchain baseline guardrail: `../.github/workflows/abi.yml`
 - CI/CD operating model: `docs/how-to/operate-ci-cd-platform.md`
-- Fast PR enforcement: `.github/workflows/abi.yml`
-- Standard PR enforcement: `.github/workflows/ci.yml`
-- Nightly platform assurance: `.github/workflows/frontend-nightly.yml`
-- Release policy workflow: `.github/workflows/release.yml`
+- Fast PR enforcement: `../.github/workflows/abi.yml`
+- Standard PR enforcement: `../.github/workflows/ci.yml`
+- Nightly platform assurance: `../.github/workflows/frontend-nightly.yml`
+- Release policy workflow: `../.github/workflows/release.yml`
 - Temporary exceptions registry: `architecture/imports/exceptions.toml` with human-readable sync in
   `architecture/imports/exceptions.md`
 
@@ -168,8 +170,8 @@ CI responsibilities:
 
 - Use branch names that match the change type: `feature/...`, `fix/...`, `docs/...`.
 - Commit messages may be Russian or English, but they should describe the change clearly.
-- Use the repository PR template in `.github/PULL_REQUEST_TEMPLATE.md`.
-- Apply the label taxonomy from `.github/labels.yml`: at least one `kind:*`, exactly one
+- Use the repository PR template in `../.github/PULL_REQUEST_TEMPLATE.md`.
+- Apply the label taxonomy from `../.github/labels.yml`: at least one `kind:*`, exactly one
   `compat:*`, and exactly one `release:*`.
 
 - If a documented package entrypoint changes, record whether the touched surface is
@@ -196,8 +198,8 @@ CI responsibilities:
 - Treat architecture milestones (`Phase`, `WS`, ADR sequence) as planning vocabulary, not as
   package, schema, or runtime API versions.
 
-- Supported release branches and security-reporting expectations live at repository root in
-  `SECURITY.md` and `SUPPORT.md`.
+- Supported release branches and security-reporting expectations are in
+  `SECURITY.md` and `SUPPORT.md` in this product root.
 
 ## Documentation Requirements
 

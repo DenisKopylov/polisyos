@@ -1,0 +1,35 @@
+# Keep cohort assignment separate from overlapping analytic membership
+
+## Decision
+
+Keep one `StudyAssignment.group` per registered unit. In the current code it is a rollout cohort label paired with arm. It has no registered randomization-stratum or analytic-subgroup semantics. Represent overlapping baseline memberships as a separate, source-bound set only when a named subgroup estimand has a real consumer. Register actual randomization strata with their assignment law instead of inferring them from this label.
+
+## Observed path and limits
+
+`StudyAssignment` stores one `unit_id`, one `group`, and one `arm`. `StudyRegistration._frozen_denominators` fixes unique assignment IDs and requires both arms. `_rollout_issues` compares the full `(arm, group)` counter to the selected rollout's exact target and comparison cohort counts. `_window` reduces outcomes by assignment arm. Group also enters the confirmatory roster mix, but there is no subgroup estimator. `StudyProtocolRead.population` comes separately from `registration.scope.group`, so these similar names have different owners.
+
+`confirmatory_feedback._candidate` can label a complete arm comparison `identified_comparison`. `world_learning._effect` still returns `withheld_wp_hold` for effect updates. `StudyProtocolRead` bars coverage beyond registered assignments and publication. This is a candidate diagnostic path, not an operative subgroup authority path.
+
+The inspected path has no typed baseline-membership producer or artifact, subgroup bridge, estimator consumer, or semantic test. A proposed overlapping-membership capability is `producer_missing`, `artifact_missing`, `bridge_missing`, `consumer_missing`, `verification_missing`, `surface_missing`, and `semantic_test_missing`. This does not show that the current two-cohort ITT fails. Existing notes cover cross-registration exposure (`horizons/teamscience-02.md`), disbursement and receipt (`horizons/detour-04.md`), assignment-mechanism evidence (`horizons/endogenous-02.md`), offer versus uptake (`interactions/versions-04.md`), and spillover (`interactions/refute-05.md`). I found no direct treatment of many-to-many baseline membership beside a frozen assignment roster in `synthesis.md` or `followup.md`.
+
+## Trial and software evidence
+
+The iHealth-T2D cluster trial is a close operational example. Its prespecified analysis plan says fieldwork sites were cluster randomized with stratification by country. Risk eligibility used raised HbA1c and/or waist circumference, with subgroup and interaction analyses specified over baseline characteristics. The one-year report's methods describe stratification by country and recruiting centre, while its figure caption also calls country and site randomization strata. Those source descriptions differ, so the additional centre stratum remains `contested` here. The report says Pakistan and no-schooling groups overlapped and could not be disentangled. Assignment strata and analytic memberships have distinct definitions and can overlap. This public-health setting differs from a public-service rollout, and I did not inspect its individual data. [Muilwijk et al., iHealth-T2D statistical analysis plan](https://link.springer.com/article/10.1186/s13063-022-06667-1) and [the one-year trial report](https://gh.bmj.com/content/6/11/e006479)
+
+`randomizr` 2.0.1 `block_ra` takes a length-N vector of block IDs and performs complete assignment within blocks. Its example uses ten block labels with four units each, yielding two treated and two controls per block. This is a concrete assignment variable with one block value per unit. ([`block_ra`, randomizr 2.0.1](https://declaredesign.org/r/randomizr/reference/block_ra.html))
+
+The `survey` package domain-estimation vignette preserves original cluster and stratum information while estimating means by domain. It warns that dropping non-domain rows and treating the remainder as a new survey can produce incorrect standard errors. ([Lumley, “Estimates in subpopulations”](https://cran.r-project.org/web/packages/survey/vignettes/domain.pdf)) Wang et al. distinguish an effect within a subgroup from evidence that effects differ between subgroups. A difference claim needs an interaction test, not separate significance checks. ([“Statistics in Medicine: Reporting of Subgroup Analyses in Clinical Trials”](https://www.nejm.org/doi/full/10.1056/NEJMsr077003))
+
+## Alternatives and recommendation
+
+Allowing `group` to become an overlapping membership label blurs assignment identity, cohort routing, and analysis eligibility. Repeated assignment rows collide with the unique-unit roster. Replacing cohort labels with subgroup labels fails the rollout's exact two-cohort reconciliation, or changes its denominator if that check is removed. Keep the scalar field for the current assignment/cohort contract. Add a separate membership record with unit ID, definition/version, baseline-valid time, evidence source, verifier, and `member` / `nonmember` / `unknown` status. One unit may have several memberships, including intersections. Bind each estimand to its membership rule, outcome, window, uncertainty method, and denominator. A real block design needs separately registered block identity and stratum-specific assignment probabilities.
+
+## Separating case and falsifier
+
+Use a frozen eight-unit roster with four units per arm. Synthetic treatment values `(12, 12, 14, 2)` average 10 and comparison values `(8, 8, 4, 4)` average 6, giving the known full-roster difference `+4` on denominator `8`. Membership A contains treatment units 1–2 and comparison units 1–2, yielding `12 − 8 = +4`. Membership B contains treatment units 1 and 3 and comparison units 1 and 3, yielding `13 − 6 = +7`. Their intersection has two unique units. A and B overlap, so their denominators cannot be summed as disjoint groups. Reusing one group label loses a membership. Duplicating assignment rows violates the frozen roster. If a baseline HbA1c arrives stale, its B membership is `unknown`, so limit B while preserving the full ITT.
+
+A negative control reorders or duplicates an identical membership edge while holding assignments and outcomes fixed. The full result stays `N=8`, four per arm, `+4`, and the intersection remains two unique units. A verified membership change may affect its subgroup estimate, never the registered full-roster denominator. No experiment was run.
+
+## Pattern pass
+
+P01/P02 require a real membership producer and consumer. P04 composes `unknown` with eligible and limited states. P08 keeps baseline-valid time distinct from receipt and outcome time. P10 checks the subgroup estimand itself. P19 guards unit-to-population scope. P35 preserves the named roster denominator. P37 requires membership predicates to be recomputed or independently reconciled. The recommendation is falsified if an existing consumer already reads verified, baseline-timed overlapping membership and computes subgroup and interaction estimands from the exact roster while preserving overall ITT under the control above.

@@ -1,0 +1,33 @@
+# Reopen a problem frame when an independent review finds an untested means
+
+*Candidate research. This proposes a bounded framing extension and does not claim that the capability is implemented.*
+
+## Decision
+
+Extend the existing framing lifecycle with a source-bound, one-time defeater when a formal independent assessment finds a material alternative means was not assessed. It should reopen a candidate branch for comparison while preserving the commissioned outcome and the identity of the official decision owner. Start with one defeater record. Consider general challenge machinery only if separate cases show this form cannot be reused.
+
+## Confirmed case
+
+The Netherlands Commission for Environmental Assessment’s June 2020 scoping advice describes the Inland Water Transport authority’s aim as year-round safe and reliable Chindwin River transport, delivered by replacing its service with new intercity ferries, jetties and hotspot dredging. The advice also records that smaller private operators’ boats were said to run all year, while the extent of that service gap was unclear. [NCEA scoping advice](https://pas.eia.nl/files/os/7273/20200626_advice_on_scoping_tor_for_the_passenger_transport_chindwin_river.pdf)
+
+In its October review, NCEA examined the draft’s comparison of upgrading existing ferries, steel hull ferries and fibre-reinforced plastic ferries. It found the existing-ferry upgrade had not been developed despite reported dry-season overcapacity and concluded that the comparison did not adequately justify the preferred FRP type. The review also records a demand conflict. Some stakeholders expected passenger use to decline as mining activity fell and roads and bridges improved, while the feasibility analysis supported the proposed service. The report did not resolve that conflict. Its review was limited to the draft ESIA because COVID restrictions prevented a site visit. [NCEA advisory review](https://pas.eia.nl/files/os/7273/2020-10-01_-_advisory_review_on_the_iee_esia_for_the_passenger_transport_chindwin_river.pdf)
+
+The record leaves the need for safe, year-round transport open and directly contests whether the chosen fleet is justified. PolicyOS may say that the independent review found a material comparison missing and the purchase rationale remains contested or limited. It should attribute the demand disagreement to its sources and leave the effect of the missing alternative `not_established`.
+
+## Authority and existing path
+
+RVO requested NCEA advice and planned its own project go/no-go. NCEA independently reviews assessment scope and quality. Its protocol gives the requesting authority a formal role in assessment or decision making, while NCEA controls its advice. The case record separately says Myanmar’s environmental department must approve the examination for an Environmental Compliance Certificate and Parliament still needed to approve the loan. [NCEA review role](https://www.eia.nl/en/independent-review/) · [NCEA conditions protocol](https://www.eia.nl/en/wp-content/uploads/2025/05/NCEA-Protocol-2-Conditions.pdf)
+
+NCEA could recommend a broader alternatives assessment. The commissioning and mandate-holding authorities decide whether to revise the assessment or project. PolicyOS may preserve and surface the defeater; it cannot change the commission or select an option. The NCEA project page marks its advisory work completed. The October report refers to an RVO decision planned for 26 August and says parliamentary approval remained pending at its reporting point. These records do not establish whether the final project decision moved. [NCEA case record](https://www.eia.nl/en/project-database/ferries-chindwin-river-myanmar-drive/)
+
+The closest typed frame gate is `ProblemFrame.validate_problem_frame` in `policy-engine/src/polisyos/ir/governance/problem_frame.py`. It checks IDs, references, constraint types, normative consistency and caller-selected capacity. The inner launch gate is `ProblemFramingRepository._resolve_selection_draft` in `policy-engine/src/polisyos/runtime/quality/problem_framing.py`. It reopens an exact revision, binds its actor and scope digest, and requires an answer to each hard unknown before `resolve_for_n4` emits a `conditional_n4_planning_only` `DesignProblem`. `candidate_targets` recomputes only relative-percent versus percentage-point readings. `_drafts` creates those options and evidence needs. `_answered_submission` accepts the current revision owner’s exact answer, not an independent reviewer’s finding.
+
+There is already an `AdversarialCritic` in `policy-engine/src/polisyos/scientist/policy_design/critics/adversarial.py`. It checks whether formulated candidates jointly bind population and geography, then emits a typed scope verdict through `MultiCriticEnsemble`. It runs on candidates already in hand and does not introduce an omitted means from an external assessment. The design-space path in `HierarchicalSearchCoordinator.generate_structure_candidates` starts from `PolicyCandidateSchema` and has no reader for such a finding. The source-bound purpose/means challenge remains `absent/unallocated`.
+
+## Bounded proposal and falsifier
+
+Bind the source artifact and reviewer remit to the exact frame revision. Identify the contested means, name one plausible alternative and state which comparison could change action or admissibility. Render the original objective first, then the finding and its uncertainty, then the alternative under the same route, seasons, safety criteria and capacity assumptions. A mandate-bearing authority must explicitly accept a revised commission before the branch becomes the active frame. A stale or unavailable report remains a visible unresolved limitation.
+
+The deciding replay is the Chindwin pair. With the NCEA finding present, retain an “upgrade existing ferries” branch and keep the nine-new-ferry rationale limited until a comparable assessment is supplied. Remove only that finding and the branch should disappear while the safe-year-round objective, biodiversity concern and independent ferry-safety findings remain. If a verified comparison shows upgrades cannot meet the same objective and no material outcome changes, retire the defeater. If the system changes the whole objective because of this single design gap, it fails the property test.
+
+Relevant patterns are `P02` for the producer-to-consumer bridge, `P05` and `P15` for authority and model-originated claims, `P10` for semantic adequacy, `P13` for proportionality and `P27` for extending the canonical framing owner. Keep the existing candidate-only boundary while evaluating this one path.

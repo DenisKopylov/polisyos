@@ -1,0 +1,3 @@
+# 01.04 and 01.11 integration criteria before first test run
+
+Zero unexpected changes to any path outside the explicitly assigned alpha.txt, beta.txt and new.txt in a disposable repository. At each refusal compare every workfile digest and link, the index, refs, registration list and handoff bytes. At exit verify the full workfile set including the foreign input. HEAD changes only in a named test setup. A refused competing writer can supply an external diff, never alter a working file. No copied PolicyOS source. Reuse the single scenario for continuation, handoff and recovery. Review the real generator's destination guard alongside the path conflict. Independent safety and decision probes are separate.

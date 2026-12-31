@@ -1,0 +1,98 @@
+{
+  "legit": [
+    "Общественный выбор и конфликты мандатов",
+    "participatory budgeting with actual veto or agenda power",
+    "minority standing in regulatory notice and comment, amended final rule",
+    "indigenous resource co-management jurisdiction and conflicting representation",
+    "judicial remand and interim relief invalidating assumptions mid-program",
+    "aggregation paradoxes, noncomparability and strategic preference reports"
+  ],
+  "delivery": [
+    "Доставка и фактическое исполнение",
+    "procurement competition, supplier exit and bid failure",
+    "frontline rationing, informal queues, practice versus rules",
+    "grant clawback, cofinancing and shifting fiscal years",
+    "workforce licensing and unfilled posts in decentralized health services",
+    "interoperability of population registers, identity exclusion and correction"
+  ],
+  "horizon": [
+    "Долгий горизонт и шоки",
+    "climate pathway trigger timing under nonstationary risks",
+    "strategic foresight horizon scanning validated retrospectively",
+    "multi-decade nuclear decommissioning governance and liabilities, public finance only",
+    "pension policy feedback cohorts, anticipation and political reversals",
+    "public infrastructure maintenance backlog and real option to wait"
+  ],
+  "economy": [
+    "Макроэкономика и взаимодействия",
+    "industrial subsidy competition and investment additionality",
+    "tax benefit take-up microsimulation linked to general equilibrium",
+    "congestion pricing route substitution, spillovers and equity",
+    "regional input-output networks supply shock propagation",
+    "cross-border carbon adjustment, leakage and shifting incidence"
+  ],
+  "learning": [
+    "Причинная проверка и перенос",
+    "fuzzy discontinuity design sorting and manipulation diagnostics",
+    "staggered adoption heterogeneous treatment effects and spillovers",
+    "transport with unobserved modifiers and partial identification bounds",
+    "policy targeting, treatment rule regret, small group safety",
+    "dynamic treatment regimes, sequential confounding and feedback"
+  ],
+  "measure": [
+    "Наблюдение и качество данных",
+    "survey nonresponse and small area estimates for local funding",
+    "real time vintage data seasonal revisions and structural breaks",
+    "statistical disclosure control, suppressed cells and unknowable denominator",
+    "geospatial catchments and boundary changes inducing ecological fallacy",
+    "linked data measurement drift and linkage errors differing by protected group"
+  ],
+  "agentscale": [
+    "Состав команды и обучение",
+    "agent team formation from skills graph, uncertainty and role discovery",
+    "hierarchical task planning and contingent plan repair with partial observability",
+    "when explicit handoffs fail versus shared workspace and blackboard",
+    "context compaction and retrieval that preserves unresolved obligations",
+    "online agent skill learning, transfer failure and rollback of bad skills"
+  ],
+  "evals": [
+    "Проверка агентных систем",
+    "task-level evaluation with delayed effects and state equivalence oracles",
+    "simulation fidelity and user simulator bias in benchmarks",
+    "interactive information seeking and when to ask a clarifying question",
+    "generalization across unfamiliar tools and held-out instructions",
+    "judge calibration, correlated evaluators and self-preference"
+  ],
+  "substrate": [
+    "Инженерные альтернативы",
+    "incremental dataflow differential computation and retractions",
+    "stateful actor or event sourced workflow recovery, compare two OSS",
+    "resource scheduling backpressure and fairness for mixed CPU GPU external quotas",
+    "persistent branch, merge, snapshot time travel in OSS table formats",
+    "lineage for fine-grained claim recomputation beyond table level"
+  ],
+  "simworld": [
+    "Причинная модель и совместное моделирование",
+    "co-simulation algebraic loops clocks units FMI actual OSS",
+    "ABM empirical validation, pattern-oriented calibration and equifinality",
+    "system dynamics stock-flow conservation validation",
+    "constraint solving incompatibility explanations and smallest repairs",
+    "multi-fidelity emulation error bounds for policy screening"
+  ],
+  "lawtime": [
+    "Право и интерпретация",
+    "regulatory exceptions and overrides in open rules as code",
+    "multilingual legal divergence and equal authenticity of texts",
+    "cross-jurisdiction mutual recognition of qualifications and exceptions",
+    "automatic sunset temporary benefits and transition cohorts",
+    "public administration appeals retroactivity and remedy spillover to non-appealers"
+  ],
+  "diffusion": [
+    "Скрытые рынки и ответные действия",
+    "informal economy and missing actors after formalisation policy",
+    "gaming performance pay and metric substitution in public services",
+    "communications trust and eligibility awareness changing policy take-up",
+    "policy diffusion across cities via learning and imitation",
+    "crowding out voluntary action and distribution of unpaid care"
+  ]
+}

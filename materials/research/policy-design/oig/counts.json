@@ -1,0 +1,267 @@
+{
+  "sha256": "8135a45c4a299e6e17c69b4fbb1935c93007d144f494b8d07c68c64a98ef2886",
+  "source": "https://oig.hhs.gov/recommendations/export-recs/",
+  "bytes": 2861271,
+  "rows": 4704,
+  "distinct_rec": 4704,
+  "distinct_report": 1462,
+  "reports_multiple_detail": 367,
+  "reports_multiple_summary": 327,
+  "reports_all_closed_mixed_goal": 135,
+  "text_nonempty": 4704,
+  "distinct_text": 4651,
+  "reused_text_divergent": 12,
+  "detailed": {
+    "Closed Implemented": 2920,
+    "Closed Unimplemented": 589,
+    "Closed Acceptable Alternative": 111,
+    "Open Unimplemented": 1045,
+    "Closed Superseded": 39
+  },
+  "aggregate": {
+    "implemented": 3031,
+    "closed": 628,
+    "open": 1045
+  },
+  "responses": [
+    [
+      "Closed Acceptable Alternative",
+      "Concur",
+      86
+    ],
+    [
+      "Closed Acceptable Alternative",
+      "Non-Concur",
+      18
+    ],
+    [
+      "Closed Acceptable Alternative",
+      "Partial Concur",
+      7
+    ],
+    [
+      "Closed Implemented",
+      "Concur",
+      2768
+    ],
+    [
+      "Closed Implemented",
+      "Non-Concur",
+      130
+    ],
+    [
+      "Closed Implemented",
+      "Overdue",
+      1
+    ],
+    [
+      "Closed Implemented",
+      "Partial Concur",
+      21
+    ],
+    [
+      "Closed Superseded",
+      "Concur",
+      30
+    ],
+    [
+      "Closed Superseded",
+      "Non-Concur",
+      9
+    ],
+    [
+      "Closed Unimplemented",
+      "Concur",
+      396
+    ],
+    [
+      "Closed Unimplemented",
+      "Non-Concur",
+      183
+    ],
+    [
+      "Closed Unimplemented",
+      "Overdue",
+      2
+    ],
+    [
+      "Closed Unimplemented",
+      "Partial Concur",
+      8
+    ],
+    [
+      "Open Unimplemented",
+      "Concur",
+      714
+    ],
+    [
+      "Open Unimplemented",
+      "Non-Concur",
+      100
+    ],
+    [
+      "Open Unimplemented",
+      "Not Yet Due",
+      128
+    ],
+    [
+      "Open Unimplemented",
+      "Overdue",
+      45
+    ],
+    [
+      "Open Unimplemented",
+      "Partial Concur",
+      58
+    ]
+  ],
+  "close_date": [
+    [
+      "Closed Acceptable Alternative",
+      true,
+      111
+    ],
+    [
+      "Closed Implemented",
+      false,
+      4
+    ],
+    [
+      "Closed Implemented",
+      true,
+      2916
+    ],
+    [
+      "Closed Superseded",
+      true,
+      39
+    ],
+    [
+      "Closed Unimplemented",
+      false,
+      1
+    ],
+    [
+      "Closed Unimplemented",
+      true,
+      588
+    ],
+    [
+      "Open Unimplemented",
+      false,
+      1045
+    ]
+  ],
+  "report_pair": [
+    [
+      "Closed Acceptable Alternative",
+      "Closed Implemented",
+      54
+    ],
+    [
+      "Closed Acceptable Alternative",
+      "Closed Unimplemented",
+      13
+    ],
+    [
+      "Closed Acceptable Alternative",
+      "Open Unimplemented",
+      9
+    ],
+    [
+      "Closed Implemented",
+      "Closed Superseded",
+      7
+    ],
+    [
+      "Closed Implemented",
+      "Closed Unimplemented",
+      141
+    ],
+    [
+      "Closed Implemented",
+      "Open Unimplemented",
+      164
+    ],
+    [
+      "Closed Superseded",
+      "Closed Unimplemented",
+      2
+    ],
+    [
+      "Closed Superseded",
+      "Open Unimplemented",
+      6
+    ],
+    [
+      "Closed Unimplemented",
+      "Open Unimplemented",
+      37
+    ]
+  ],
+  "examples": {
+    "Closed Implemented / Closed Unimplemented": [
+      "A-01-15-02500",
+      [
+        "16-A-01-213.03",
+        "16-A-01-213.01"
+      ]
+    ],
+    "Closed Acceptable Alternative / Closed Implemented": [
+      "A-01-18-00502",
+      [
+        "21-A-01-023.06",
+        "21-A-01-023.01"
+      ]
+    ],
+    "Closed Acceptable Alternative / Closed Unimplemented": [
+      "A-01-18-00502",
+      [
+        "21-A-01-023.06",
+        "21-A-01-023.03"
+      ]
+    ],
+    "Closed Implemented / Open Unimplemented": [
+      "A-01-19-01500",
+      [
+        "22-A-01-069.01",
+        "22-A-01-069.03"
+      ]
+    ],
+    "Closed Acceptable Alternative / Open Unimplemented": [
+      "A-01-22-01502",
+      [
+        "24-A-01-080.05",
+        "24-A-01-080.07"
+      ]
+    ],
+    "Closed Unimplemented / Open Unimplemented": [
+      "A-01-23-00500",
+      [
+        "25-A-01-123.04",
+        "25-A-01-123.01"
+      ]
+    ],
+    "Closed Superseded / Open Unimplemented": [
+      "A-04-21-09005",
+      [
+        "24-A-04-018.03",
+        "24-A-04-018.01"
+      ]
+    ],
+    "Closed Implemented / Closed Superseded": [
+      "A-09-21-03019",
+      [
+        "24-A-09-079.01",
+        "24-A-09-079.04"
+      ]
+    ],
+    "Closed Superseded / Closed Unimplemented": [
+      "A-18-22-11200",
+      [
+        "23-A-18-069.04",
+        "23-A-18-069.01"
+      ]
+    ]
+  }
+}

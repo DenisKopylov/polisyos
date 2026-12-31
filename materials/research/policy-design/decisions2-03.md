@@ -1,0 +1,42 @@
+# Decision 2-03 — Counterfactual value of missing variables in structural learning
+
+*Candidate research note. Scope: distinguish information that changes a live policy decision from information that improves the causal model for later inquiry.*
+
+## Finding and current implementation
+
+A missing variable does not have decision value merely because it could reduce graph uncertainty. For a current policy choice, its value is the expected reduction in loss from being able to choose differently after observing an informative signal, less the signal’s cost and delay. For a measurement (Y), plausible structural models (G), current admissible choices (A), and an explicitly owned loss function (L), the decision value is:
+
+`min_a E[L(a,G) | current evidence] - E_Y[min_a E[L(a,G) | current evidence,Y]] - measurement cost - delay/opportunity cost`.
+
+The choice set must already satisfy legal and mandatory protections. A measurement’s signal must be able to change the best admissible choice. If probabilities over graphs or losses are not defensible, a scalar Bayesian value is not established; use a bounded or robust decision rule, or report that the comparison is limited. Do not silently replace unknown graph weights with a convenient point prior.
+
+The North Star already makes the key separation: acquisition should page in data whose absence most threatens *the decision* (`policy-design-causal-operating-system-north-star.md:98–107`), while the exploratory contour can generate candidate edges and experiments but does not confer confirmatory authority (`:109–125`). Structural uncertainty is a real issue: estimator intervals are explicitly scoped to a fixed identified graph and say graph identification needs separate admission (`policy-engine/src/polisyos/ir/analytics/causal_queries.py:341–368`).
+
+PolicyOS has substantial reusable machinery. `MeasurementDecisionBasis` stores a normalized state law, legal status and group-specific loss for each alternative (`policy-engine/src/polisyos/scientist/methods/search/measurement_voi.py:67–125`). `_objective_result` computes EVPI and signal-conditioned EVSI; `_rank_request` subtracts cost, checks timing and refuses a request unless it has positive net value and changes the current options (`measurement_voi.py:696–732, 767–827`). Interval-valued signal laws currently produce an explicit limitation requiring a supported decision rule (`measurement_voi.py:582–585`). The recomputed projection declares itself recommendation-only and conditional on selected inputs (`measurement_voi.py:268–285`); `read_measurement_decision` is used in decision-packet enrichment (`policy-engine/src/polisyos/scientist/nodes/builtins/decide/decision_packet/enrichment.py:426–440`). Separately, `ReconcileCausalGraphNode` merges data, literature and candidate structural hints, persists the reconciled graph, and carries expert-review, completeness and causal-admissibility status (`policy-engine/src/polisyos/scientist/nodes/builtins/causal/reconcile_causal_graph.py:117–153, 1220–1243, 1273–1328`).
+
+The narrow point not established by this inspection is a typed binding from *query-relevant graph alternatives* to the measurement basis’s states and losses. The generic evidence refs could carry graph artifacts, but the inspected basis has no explicit reconciled-graph/query identity or graph-state probability provenance. This is a candidate `bridge_missing` for graph-uncertainty VOI, not evidence that graph reconciliation or measurement VOI is absent. Confirm it with a bounded caller/consumer audit before treating it as a backlog fact.
+
+## Two value functions, two legitimate uses
+
+**Graph-learning value** can target entropy, edge orientation, a graph functional, or a response’s direct causes. Agrawal et al.’s ABCD strategy selects experiments for a chosen function of an unknown graph under sample and round budgets, with approximation guarantees; its objective is targeted graph discovery, not the loss of a particular policy decision ([PMLR, AISTATS 2019](https://proceedings.mlr.press/v89/agrawal19b.html)). Gamella and Heinze-Deml’s A-ICP chooses interventions to reveal causes of a response while retaining its stated error control ([NeurIPS 2020](https://proceedings.neurips.cc/paper_files/paper/2020/hash/b197ffdef2ddc3308584dce7afa3661b-Abstract.html)). These are useful references for the exploratory contour. They do not show that a learned edge changes an admissible intervention, resolves an identification blocker, or improves an affected group’s outcome.
+
+**Decision value** asks whether an observation changes a choice under an explicit loss. A real Bayesian application distinguishes prospective value from the influence of already observed data and warns that high influence is not itself evidence of surprise or decision importance; the selected loss function determines relevance ([“Evaluating the relative contribution of data sources…,” §2](https://pmc.ncbi.nlm.nih.gov/articles/PMC8409486/)). This is closer to PolicyOS’s existing EVSI path. Its inputs are still substantive premises: whoever owns the decision must authorize the objective, group weights, current options and state law. The computation cannot supply those values or certify the graph distribution. That is the P20 normative-choice boundary; keep candidate graph claims behind P05/P10’s authority and semantic-adequacy controls.
+
+Do not collapse the two values. High graph entropy can justify a separately costed, low-authority world-model research task where a named future decision portfolio and horizon make reuse plausible. It should not delay a live decision by default, and it cannot raise a recommendation’s authority. Conversely, low entropy can still be decision-critical if the remaining graph alternatives reverse the choice for a protected group. Exploratory learning is therefore not “worthless curiosity”; it is a different objective, budget and authority contour.
+
+## Small falsifiable comparison
+
+Use two equally plausible causal models, `G1` and `G2`, with two permissible policy options and loss units shared with measurement costs:
+
+| Model | Extend service | Repair access point |
+| --- | ---: | ---: |
+| `G1` | 0 | 4 |
+| `G2` | 6 | 0 |
+
+With a 50/50 model law, current expected losses are 3 and 2, so repair is chosen. A feasible test that identifies the model with 80% accuracy produces an expected post-test loss of 1: after a `G1`-leaning signal choose extension; after a `G2`-leaning signal choose repair. Gross EVSI is 1. If the joined cost plus delay is 0.7 in the same approved loss unit and delivery meets the horizon, the request has net value 0.3. Now compare a second unknown variable with the same one-bit entropy but identical losses under `G1` and `G2`: even a perfect test yields EVSI 0 and should not be acquired for this decision. Entropy ranking alone cannot distinguish these experiments.
+
+A bounded experiment should encode the two graph cases as states, bind the graph and causal-query artifacts to the basis, and compare a decision-relevant test with an equally uncertain but decision-irrelevant test at equal cost. Preserve all usual legal statuses, group ceilings and choice families; assert that only the former can request measurement. Also vary the test’s cost across the net-value threshold and remove the graph/query binding. **Disconfirming result:** if the current runtime already binds the exact graph/query identity and independently recomputes the state law and outcome losses from admitted artifacts, then the proposed bridge is present and the task should reduce to documenting and testing that path. A high-entropy test that changes no admissible action yet receives positive immediate-decision value would falsify the proposed criterion.
+
+## Practical consequence
+
+Reuse measurement VOI rather than create a parallel information-value engine. If the bounded audit confirms the bridge gap, extend its basis with query-relevant structural alternatives and content-bound provenance, then preserve current fail-limited behavior when signal or graph probabilities are interval-valued until a named robust rule exists. Keep scientific graph discovery as a separate candidate objective; promote its results only through the existing graph reconciliation and confirmatory grounding path. The acceptance signal is a measured ranking reversal between decision-relevant and irrelevant uncertainty, plus an unchanged mandatory-gate outcome.

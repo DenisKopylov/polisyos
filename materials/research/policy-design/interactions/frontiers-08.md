@@ -1,0 +1,37 @@
+# Restricted evidence can support a bounded reproduction verdict
+
+## Decision
+
+Can a public grade recognize a restricted-input claim after an appointed independent verifier reruns it under the custodian’s lawful access? A public-bytes-only rule withholds any grade until every reader can rerun. A witnessed-reproduction rule publishes a scoped result while saying readers cannot inspect the input bytes. I recommend the second for a claim-specific verdict. A digest, schema, or custodian attestation alone earns no positive reproduction verdict. Label it “reproduced under restricted access” and show that a public rerun is unavailable.
+
+## Confirmed observations
+
+`core/audit/verifier.py::AuditPackageVerifier.verify` checks package manifests, blobs when present, signatures, provenance, closure, and SLSA structure. In `manifests_only`, absent blobs are skipped and the signature path can check the manifest hash indirectly. `VerificationReport.finalize` sets `PASS` when no failures remain. The unchanged `tests/unit/core/phase0/test_audit_export_verify.py::test_audit_export_and_verify_manifests_only` asserts `PASS` while CAS integrity is `WARN` or `SKIP`. This check verifies package integrity only.
+
+`core/artifacts/_export_admission.py::_export_target_admission` only measures retained export resources. `core/artifacts/signed_evidence.py::FileSystemSignedArtifactEvidenceRepository.read_exact` binds exact blob, manifest, and signature bytes. It binds bytes without recording an execution.
+
+Closest served custody analogue is `runtime/quality/published_signature_currentness.py::_reconcile` and `read_published_signature_currentness`. It compares two signed inventories and returns `limited` with no member rows when their subjects differ. The HEAD test `tests/integration/runtime_quality/test_published_signature_currentness.py::test_two_public_releases_keep_exact_history_across_gap_expiry_and_handoff` shows a defective inventory limits that census while the unrelated public document remains unchanged. Its scope is signature custody and currentness.
+
+These inspected paths have no artifact binding a restricted input snapshot, resolved independent appointment, actual rerun, and output comparison into the public consumer. For these paths the capability is `verification_missing` and `bridge_missing`. Relevant patterns are P05, P10, P14, P29, P32, P37, and P38.
+
+## External procedures
+
+AEA rules permit restricted data to be shared privately with its Data Editor or a designated third-party replicator, while requiring a public access description. Its protocol requires a replicator outside the editorial office and original research team, conflict disclosure, an arms-length run from the archive README, and a report to the editor. ([AEA Data and Code Availability Policy](https://www.aeaweb.org/journals/data/data-code-policy/); [AEA third-party verification protocol](https://www.aeaweb.org/journals/data/policy-third-party))
+
+The AEA Data Editor’s restricted-data example describes a third party with legal access independently following public instructions for Michigan administrative data. The rerun found small numerical differences caused by a package version, which improved the archive. That rerun found an environment difference a shape check would miss, so the witness must bind the software version. ([AEA Data Editor, restricted-access reproduction example](https://aeadataeditor.github.io/posts/2020-06-30-example-of-reproducible-restricted))
+
+ONS separates secure access from safe output release. Its guidance calls for two officers to independently check outputs for disclosure and project scope. Census FSRDC rules likewise require derived results to pass disclosure review and allow program-only release under conditions that exclude confidential data. Those clearances govern release from a protected environment; a separate run receipt must establish reproduction. ([ONS Five Safes overview](https://www.ons.gov.uk/aboutus/whatwedo/statistics/requestingstatistics/secureresearchservice/aboutthesecureresearchservice); [ONS output-clearance guidance](https://www.ons.gov.uk/file?uri=%2Faboutus%2Fwhatwedo%2Fstatistics%2Frequestingstatistics%2Fsecureresearchservice%2Fgettingyourresearchoutputsapproved%2Fresearcheroutputguidancev2.6.pdf); [Census FSRDC disclosure review](https://www2.census.gov/adrm/FSRDC/Resources/FSRDC-Disclosure-Avoidance-Procedures-Handbook.pdf))
+
+## Inference and proposal
+
+Keep three predicates separate. The calculation is `recomputed` from exact selected input and code versions. The result match is `independently_reconciled` only when a resolved, scoped non-producer verifier reruns from the archive and compares outputs. The appointment must cover the run’s scope and time. Lawful access and custody remain `institutionally_supplied` by the external authority. A public reader’s ability to rerun is `not_established`; if no eligible reviewer can access the data, the result is unavailable and the policy merits remain unresolved. A custodian hash, schema, or run-shaped statement alone stays limited. A signature authenticates a receipt after its key and role resolve; execution still needs a run witness.
+
+Bind the receipt to the restricted release or snapshot digest, source period, code and environment versions, execution recipe, declared output and units, target claim, verifier appointment and conflicts, run time, and comparison. Keep sensitive traces with the lawful custodian. The public projection can show public digests, covered scope, signed verifier receipt, access route, limitations, tolerance, and disclosure-clearance reference. Custodian owns access and release permissions, verifier attests execution, and PolicyOS verifies and projects without claiming custody or granting access.
+
+Lead the claim card with “independently reproduced under restricted access,” its date, and covered claim. Keep “input bytes restricted” and the access route beside it. Offer “Open verification record,” “View code and environment,” and “Read access conditions.” Show `limited` for an attestation-only result or no eligible reviewer, `recheck required` after a selected data or rule epoch changes, and `mismatch` when outputs differ. A separately dated verdict may update while the signed decision document stays byte-identical. If the verifier later loses access or is revoked, retain the earlier lawful run as historical evidence but mark a new reproduction/current grade `not_established`. Use text and accessible labels, not color alone. No status animation; respect reduced-motion preferences.
+
+## Distinguishing experiment
+
+With synthetic data, hold public document digest and displayed estimate fixed. In case A, an appointed non-producer runs pinned code against the exact selected input and signs the comparison. In case B, keep that digest and estimate but replace the receipt with a shape-valid custodian statement or producer-signed assertion. Only the reproduction verdict changes. The document bytes and an unrelated public claim stay identical. Include revoked appointment, changed input digest, stale release, and missing output-clearance controls. A partial case with one stale input limits only the dependent claim.
+
+The recommendation is falsified if the selected digest does not bind the verifier’s actual readset, the appointment cannot be resolved well enough to exclude the producer, or a changed restricted snapshot leaves the grade green. In those cases the grade stays limited until a proper rerun and binding exist.

@@ -1,0 +1,35 @@
+# Route displacement needs a corridor-hour denominator
+
+**Decision.** When a circulation change is credited with reducing traffic, should a public “no displaced burden” conclusion clear from zone totals, or require evidence on plausible substitute routes by hour? Keep zone totals available for claims about the zone. Require a route-hour evidence cut before clearing route-specific traffic, delay, or exposure claims for adjacent corridors.
+
+## Observed evidence
+
+Ghent’s plan, introduced on 3 April 2017, divided the center inside the R40 into sectors and prevented cars from using the center as a through-route. Cross-sector trips moved onto the ring. The city’s [official plan description](https://stad.gent/nl/mobiliteit-openbare-werken/plannen-en-realisaties-mobiliteit/mobiliteitsplan-circulatieplan-en-parkeerplan-gent) gives the topology change.
+
+The City–TML first evaluation paired January and October 2017 plate surveys with October 2016 and October 2017 traffic counts. It reported 60% less through traffic and 85% less semi-through traffic at measured central locations, while peak-hour R40 flow rose by an average of 7%. A Jan Delvinlaan cordon detector was added only after implementation and excluded from comparable origin–destination matrices. Its post-plan traffic used the R40, not the center. It establishes presence, not a before/after change. ([2018 evaluation, route flows](https://stad.gent/sites/default/files/page/documents/Evaluatierapport%20Circulatieplan%20Gent.pdf#page=117); [appendix B.1.2](https://stad.gent/sites/default/files/page/documents/Evaluatierapport%20Circulatieplan%20Gent.pdf#page=167))
+
+The second evaluation found traffic entering and leaving the center down 17%, average peak R40 flow up 14%, and traffic at Nieuwewandeling on N430 up 40% against the pre-plan count. N430’s R40-to-R40 route share stayed near 19%, so its increased flow also included access and local trips. Queue effects differed by link and peak: total R40 loss time was 2.9 minutes above the 2016 baseline in 2018, after a 4.5-minute increase in 2017. At Dok-Zuid–Dampoort, signal changes reduced evening loss time but morning loss time rose. These are observed changes under a bundled plan, roadworks, signal edits, and mode shifts, not an isolated causal effect of one closure. ([2019 evaluation, N430 and R40](https://stad.gent/sites/default/files/onepager/cta/Evaluatierapport%20Circulatieplan%20Gent%202019%20finaal.pdf#page=133); [queue and time-of-day results](https://stad.gent/sites/default/files/onepager/cta/Evaluatierapport%20Circulatieplan%20Gent%202019%20finaal.pdf#page=145))
+
+Exposure did not track traffic counts proportionally. The 2019 evaluation reports NO₂ down 18% across 20 sites and down 8% at R40 sites. The Flemish Environment Agency’s [2019 air-quality report](https://vmm.vlaanderen.be/publicaties/luchtkwaliteit-gentse-agglomeratie-en-gentse-kanaalzone-2019) describes continuing NO₂ declines and identifies traffic alongside industry and households as material sources. The two city evaluations share one institutional evidence lineage, not independent replications.
+
+## Inference
+
+A lower central count can mean fewer car trips, a switch to cycling or transit, or a different route. Aggregate counts do not identify which travelers changed paths. Topology identifies plausible paths. Detectors establish observed flow only where and when they cover them. An absent link-hour input is a coverage gap, not a zero.
+
+Queue delay and exposure can change nonlinearly with added flow. A short peak at a constrained junction can create a growing queue while nearby segments remain stable. Concentration also depends on fleet mix, background sources, dispersion, and where people live. Treating a 14% flow increase as a 14% welfare loss, or a citywide NO₂ decrease as proof that every ring neighborhood benefited, would exceed these observations.
+
+## PolicyOS path and missing link
+
+The nearest artifact path is `policy-engine/src/polisyos/scientist/policy_design/output.py::PolicyArtifactBuilder._build_transportability_report`. It persists a typed `TransportabilityReport` with status, unsupported needs, and caveats. `policy-engine/src/polisyos/scientist/nodes/builtins/decide/build_policy_output_bundle.py::BuildPolicyOutputBundleNode.execute` places its ref in workflow state. The run API’s `policy-engine/src/polisyos/runtime/http/routes/runs.py::_build_run_live_payload` surfaces a scalar `transport_status` from a separate causal-summary path. That consumer has no link-hour coverage, displaced routes, queues, or population exposure.
+
+For this inspected seam, the route-hour extension remains `producer_missing`, `artifact_missing`, `bridge_missing`, `consumer_missing`, and `semantic_test_missing`. This is a bounded path finding, not a repository-wide absence claim.
+
+## Alternatives and recommendation
+
+A zone-total design compares center entry counts, mode shares, and broad pollution indicators. It is cheaper and answers whether observed central traffic fell. It cannot establish where the remaining or rerouted trips went.
+
+A route-hour design freezes the affected links from circulation topology, then compares matched pre/post counts, vehicle classes, speeds or queues, route traces, and pollutant measurements across R40, N430, approach roads, and local substitutes. Join weather, roadworks, signal timing, fleet, and population-at-receptor inputs. Report mode switch or trip suppression separately from measured route transfer. Recommend this design for claims about displaced burden. If one plausible link-hour is missing or stale, keep the central result and mark the route conclusion `limited`; acquire that segment-hour or narrow the claim. Topology projects possible exposure but cannot promote projected traffic to observed traffic. City and regional road owners retain authority over circulation and signals. VMM owns official monitor results. PolicyOS can qualify the evidence and its scope.
+
+A replay should distinguish lower center flow from higher substitute-link flow. In the partial-input case, omit the post-only Jan Delvinlaan baseline. Mark corridor change `limited`, preserving measured post-plan presence. A matched, topologically unreachable street is the negative control and should show no intervention-timed change. If it changes, common trends or unrelated network changes remain. Falsify the recommendation for that window if complete traces and link-hour observations show no rise on reachable substitutes and no associated queue or exposure change while central through traffic falls. These checks are proposed, not run.
+
+**Pattern pass.** P02 covers the artifact-to-consumer bridge. P05 preserves the city’s authority boundary. P08 binds policy, observation, and hour roles. P10, P17, P19, and P24 guard semantic adequacy, network coupling, aggregation, and route response. P14 prevents the two Ghent reports from inflating independent support. P35, P37, and P38 require a complete link-hour denominator, recomputed coverage, and a route property that a detector count alone cannot proxy.

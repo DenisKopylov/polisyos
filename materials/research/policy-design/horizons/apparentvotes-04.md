@@ -1,0 +1,35 @@
+# Repeated notices are not another confirmation
+
+**Decision.** Should one state event replayed after rerender, reconnect, or view switch create another affirmative cue? Carry semantic event identity through the existing event, toast, and live-announcer owners. Replays reuse one projection. A separately sourced event or documented reopen revision gets a distinct projection. Presentation signals stay outside evidence and admissibility decisions.
+
+**Scope relative to earlier work.** Prior work covers route waits, offline request recovery, and institutional event continuity ([motion-02](../interactions/motion-02.md), [interruption-04](../interactions/interruption-04.md), [continuity-04](../interactions/continuity-04.md)). [Motion 07](motion-07.md) considers one accent after an admitted transition. This case isolates repeat delivery without semantic event identity.
+
+## Confirmed path
+
+Dashboard `policy-engine/apps/runtime-dashboard/src/api/runtimeApiEvents.ts::RuntimeApiEvent` carries status, code, detail, request ID, source, and timestamp, but no semantic event ID or persistence. Network failures set `requestId=null`. Selected HTTP errors carry request IDs. Request IDs distinguish calls, not a continuing incident, independent evidence, or reopening.
+
+`src/app/providers/RuntimeApiProvider.tsx` coalesces status, code, detail, and source for five seconds, ignoring request ID. Its test shows `req-1` at 1,000, dismissal, matching `req-2` at 2,000 suppressed, and matching `req-3` at 7,000 displayed. It also clears dismissible incidents on pathname change. `AppProviders` mounts toast and announcer above route content, so they can span in-app view switches.
+
+`ToastInput` lacks event identity. Each `pushToast` creates a random display ID, appends, and calls `announce`. Its test covers a single error and info notice, not replay. `LiveAnnouncer` blanks then restores text after 10 ms in polite and assertive regions. Identical text may be announced again depending on assistive technology. Toasts are static. Reduced-motion CSS suppresses transitions, and `shared/ui/motion.ts::reducedMotion` sets duration to zero when explicitly used.
+
+`src/shared/ui/temporal/TemporalScrubber.tsx` offers a keyboard range with descriptive `aria-valuetext`, commits after 150 ms, and politely announces the selected time after 500 ms. This is a user-selected scope change, not a new source or confirmation.
+
+## Evidence and inference
+
+Franconeri and Simons’ three search experiments found attentional priority for abrupt onsets, translation, and looming, while receding stimuli did not capture attention. Motion can draw attention without establishing meaning. [Franconeri and Simons, 2003](https://doi.org/10.3758/BF03194829)
+
+Kim and Wogalter showed 72 students 320 repeated warning trials with the same content in two visual formats. Repetition lowered alertness ratings. A format change raised them, and returning to the earlier format reduced them again. Salience can rise without new information. [Kim and Wogalter, 2009](https://doi.org/10.1177/154193120905302015) Anderson and colleagues’ eye-tracking study found rapid habituation to repeated security warnings, with less under polymorphic warnings. Gaze does not establish evidence independence or a user inference of a new source. [Anderson et al., 2016](https://doi.org/10.1016/j.dss.2016.09.010)
+
+In a 127-student, 60-task prescribing experiment, Baysari and colleagues found median alert dwell time fell from 15.6 seconds under low frequency to 10.8 and 10.2 under medium and high frequency. This suggests alert-load cost, not the effect of duplicate policy notices. [Baysari et al., 2020](https://doi.org/10.1016/j.ijmedinf.2019.104027) These studies support salience and habituation risks. None shows that a repeated toast is treated as an independent vote. That remains untested.
+
+WAI-ARIA makes `status` polite and `alert` assertive. MDN notes assistive-technology variation and that assertive updates can interrupt speech. Keep focus and avoid replaying a known event’s alert. If a future cue moves, reduced-motion users need a settled state. [WAI-ARIA 1.2](https://www.w3.org/TR/wai-aria-1.2/#status), [MDN live regions](https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Guides/Live_regions), [W3C technique C39](https://www.w3.org/WAI/WCAG22/Techniques/css/C39)
+
+React-Toastify v11.0.5 `createContainerObserver` ignores an active duplicate toast ID unless `updateId` is set. Its documentation uses a caller-supplied ID for display dedupe. The caller owns the ID’s meaning, and the library does not establish evidence independence. [Implementation](https://github.com/fkhadra/react-toastify/blob/v11.0.5/src/core/containerObserver.ts#L37-L42), [duplicate example](https://fkhadra.github.io/react-toastify/prevent-duplicate/)
+
+## Recommendation and discriminator
+
+A content-and-time cooldown is cheap, but can hide a distinct request during the window and replay a continuing incident afterward. Extend the existing event path with producer-bound event ID and lifecycle revision. Reuse that identity for toast and announcement projections. Keep the latest status visible with source and time. A repeated ID does not add corroboration, animate again, or repeat an assertive announcement. A new source record appears separately, but only the evidence consumer decides whether it is independent and admitted. A reopen gets a new lifecycle revision bound to the prior event and a remediation or reopening record. If identity is missing, show “relationship unknown” and leave independent corroboration not established.
+
+A proposed replay starts with `evt-A`, revision 4, source `runtime`, status `contested`, and request `req-1`. Deliver it after reconnect as `req-2`, switch views, then replay `evt-A`. Expect one event projection, no added source count, no status promotion, and no repeat assertive announcement. As a positive control, add verified `evt-B` from a second source with matching content and distinct provenance. Show it separately while authority stays unchanged until the evidence consumer admits it. Then add `evt-C`, revision 5, explicitly reopening `evt-A` after remediation. Show one `reopened` transition. For a missing-identity control, send two identical failures with null request and event IDs. Mark their relationship unknown. Keep keyboard focus where the user left it and the close button reachable. Reduced motion keeps the same settled text and status. This replay is proposed and unrun. No participant study or product test was run.
+
+**Pattern pass.** P04 keeps delivery, status, and reopening distinct. P05 keeps presentation out of authority. P09 requires an owned warning lifecycle. P10 needs the semantic replay above. P14 prevents repeated records inflating independence. P27 points to extending `RuntimeApiProvider`, `ToastProvider`, and `LiveAnnouncer`. P38 identifies the cooldown fingerprint as a proxy for event identity. Cross-view identity has `bridge_missing` at `ToastInput`, replayable identity has `artifact_missing`, and the distinguishing check remains `semantic_test_missing`.

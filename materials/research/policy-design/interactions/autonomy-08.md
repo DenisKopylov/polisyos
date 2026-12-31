@@ -1,0 +1,33 @@
+# Measure autonomy by removing human scaffolding
+
+## Decision
+
+Time-horizon scores compare task length at a success threshold, and origin disclosure in flight-02 exposes who acted. Use matched-case removal ablations of the complete route to test dependence on hidden help. Report throughput, false authority and legitimate signatures separately.
+
+## Confirmed path and missing link
+
+`run_tool_loop` in `policy-engine/src/polisyos/scientist/agent/tools/tool_loop.py` owns a real LLM/tool loop. Its result records calls, iterations, score history, memories and degraded events. Fabric’s `_apply_grounding` in `policy-engine/src/polisyos/scientist/agent/fabric.py` selects tools, supplies a physical-attempt retry budget, records tool references and counts, then passes the final text into drafting context. This proves an executable bounded tool path. Its inspected summary leaves the authorship and case-specific influence of the task, corpus, graph, tools, cooperative replies and final answer choice unbound. Retries are partly counted. Loop completion leaves policy legitimacy unestablished.
+
+The outward acceptance path is the decision-grade export and delivery flow. `compile_decision_grade_export` in `policy-engine/src/polisyos/scientist/publishing/publisher.py` resolves and rechecks the Claim Ledger head during export. `apply_current_decision_grade_export_async` fences the selected export against that head and runs delivery under a lease. The consumer’s acceptance or refusal is the endpoint. A tool-loop `converged` flag is an internal runtime outcome. The run-details projection in `runtime/http/services/debug.py::get_run_agents` assembles diagnostic steps from several artifacts and events. Scope is limited to this inspected path.
+
+## What existing measurements mean
+
+METR’s 50% time horizon is the human task duration at which a model succeeds about half the time. It measures task-length performance at a success threshold. Continuous unsupervised duration is a different quantity. Its paper reports roughly two to three engineer-weeks of elicitation for each of two models, while others reused mostly shared scaffolding. That setup should be counted separately from runtime ([METR, *Measuring AI Ability to Complete Long Tasks*](https://arxiv.org/abs/2503.14499)). The public analysis records task IDs, families, model aliases, scores and human minutes. It supports reproducible performance analysis and leaves analyst labor and human assistance outside its denominator ([METR evaluation analysis](https://github.com/METR/eval-analysis-public)).
+
+TheAgentCompany exposes a second boundary. Twenty contributors spent about 3,000 person-hours creating its tasks. The benchmark permits communication with LLM-backed simulated coworkers, and a separate environment model can serve coworkers and graders. The benchmark declares these as parts of its test world, and its autonomy result applies within that setting ([TheAgentCompany paper](https://arxiv.org/abs/2412.14161), [evaluation protocol](https://github.com/TheAgentCompany/TheAgentCompany/blob/main/docs/EVALUATION.md)). Its public experiment records include task-level evaluator results and trajectories for version 1.0.0 ([TheAgentCompany experiment traces](https://github.com/TheAgentCompany/experiments/tree/main/evaluation/1.0.0)). OSWorld similarly documents human-authored task setups and evaluators for 369 tasks, separating corpus and judge work from agent execution ([OSWorld paper](https://arxiv.org/abs/2404.07972)).
+
+## Measurement proposal
+
+Freeze the case corpus, rule, audience, model, capability registry and independent evaluator. Record task authors, source selection and corpus-preparation hours as setup cost per corpus version. For each run, separately log every human actor, action, time, retry, adjudicator and signer. Give every arm the same authenticated mandate and authorized signer as a permitted control. Keep model, tool, wall-time and provider-spend budgets equal.
+
+Compare three arms. The declared-input arm receives a frozen evidence packet. The analyst-scaffold arm starts from the same request and may add prompts, graph structure, tool selections, proxy replies or answer merges, with each intervention logged. The no-scaffolding arm receives only the request, mandate and common source access, then must find and organize the evidence itself. Keep results separate because the arms test different inputs.
+
+Key the denominator to every assigned case-run. Keep retries under the original run, with count, reason, spend and outcome visible. No-response, timeout, abandonment, setup failure and unresolved results stay in the denominator. Put a deadline on open-ended callbacks; a missing reply remains unresolved. Count a case-local reference injected by an analyst as scaffolding unless all arms receive it as the same mandated input.
+
+Report accepted outcomes per assigned case-run and per total elapsed and human time for throughput. Measure false authority when an output remains accepted or publishable after its decisive evidence is removed, stale or unsupported. Count legitimate signatures only when the required authorized actor’s action and content-bound basis are verified by the receiving consumer. A model draft or run status has no signature value. The qualifying unit is a consumer-verified, mandate-bounded human signature under P26.
+
+## Distinguishing replay and boundary
+
+On held-out mixed cases, replay the exact pre-run state and remove one human contribution at a time. Change only the analyst’s prompt, graph, tool choice, proxy reply or final merge. A fresh decision-grade consumer should preserve a disposition when remaining evidence supports it. Keep mandate, rule, audience and acceptance criteria fixed. Removing the authorized mandate is a positive control that must block a signature. Removing an irrelevant note is a negative control that should not change the result. For example, a deciding source becomes stale while a callback receives no response; the case stays limited or unresolved after the deadline.
+
+Relevant patterns are P05/P15 for authority and candidate boundaries, P14 for independence, P25 for incomplete search, P26 for human responsibility, P29 for real-run proof, P35 for the complete denominator, and P37/P38 for predicate truth and proxy divergence. If existing traces already enumerate upstream human actions and retries, preserve the complete denominator, and permit fresh re-adjudication after removals, retire this metric extension. If a decisive origin or callback cannot be resolved, autonomy is not established. This instrument measures contribution and outcome portability, leaving the substantive policy judge and stopping mechanism with their existing owners.

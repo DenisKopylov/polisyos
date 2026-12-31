@@ -3,7 +3,7 @@
 # Target: architecture/tooling/mkdocs/generated.yml
 
 site_name: PolicyOS Documentation
-site_description: AI-driven Policy Simulation System using JAX and Unified Data Fabric
+site_description: Policy design, evidence, simulation and the conditions for issuing or revising a recommendation.
 site_url: https://deniskopylov.github.io/polisyos/
 site_dir: _build/site
 repo_url: https://github.com/DenisKopylov/polisyos
@@ -472,6 +472,7 @@ nav:
       - explanation/index.md
       - Historical ADR Reader Editions: explanation/adr-readings/index.md
       - Architecture: explanation/architecture.md
+      - Policy Design and Evidence Boundaries: explanation/policy-design-evidence-boundaries.md
       - "Predictive Calibration for a Run: Submit and Read Back": explanation/end-to-end-data-flow.md
       - Identity and Custody Boundary (Ratified): system-design-decisions/policyos-identity-and-custody-boundary.md
       - North Star (Proposed): system-design-decisions/policy-design-causal-operating-system-north-star.md

@@ -1,0 +1,31 @@
+# Blind analysts need a self-directed route from pattern to review
+
+## Decision
+
+Should a blind analyst be able to find an unexpected subgroup or time pattern and open a review of that exact slice? Recommend one data scope with structural navigation for open-ended discovery and a sortable, filterable text route for direct lookup. Keep the current overview. Review requests remain candidate-only and never change policy status or publication authority.
+
+## What this checkout supports
+
+`RunDistributionAnalysisNode.execute` in `policy-engine/src/polisyos/scientist/nodes/builtins/simulate/run_distributional_analysis.py` loads baseline and simulated snapshots, builds an income-quintile breakdown and an optional geography breakdown, then persists the report and effect bundle. The displayed breakdown does not join those dimensions with time-series points.
+
+`SimulationResultsViewer` passes separate `timeSeries` and `distributional` projections to `MetricsPanel` and `DistributionalPanel`. `MetricsPanel` selects one series and renders a `LineChart` inside `role="img"` with an axis label and hover tooltip. `DistributionalPanel` selects one breakdown and shows cohort counts and shares beside its bar chart. Neither component sends a selected group-period slice to a review consumer. `DistributionalPanel.test.tsx` covers partial totals and a denominator mismatch, not discovery or review selection. This traced path lacks a cross-slice exploration and review bridge.
+
+## Evidence from blind and low-vision studies
+
+Zong et al. evaluated table, multi-view and targeted screen-reader prototypes with 13 blind and low-vision participants. The table was easiest to learn. Targeted navigation had the best median rating for browsing without a known target, but that difference was not significant. Eight participants wanted sorting or filtering, nine described hypothesis testing, and two less-experienced users struggled with non-tabular views. This supports offering both a familiar table and structural exploration, but does not establish better discovery accuracy. ([Rich Screen Reader Experiences for Accessible Data Visualization](https://vis.csail.mit.edu/pubs/rich-screen-reader-vis-experiences/))
+
+Sharif et al. tested enhanced VoxLens on maps and multi-series line graphs with 10 screen-reader users and 10 non-screen-reader users. Screen-reader users answered extraction questions 5.6 percent more accurately than the comparison group, a nonsignificant difference. Their mean time was 42.4 seconds versus 22 seconds, still 93 percent higher, although 22 percent faster than the prior VoxLens version. These were lookup tasks, not open-ended discovery or review choice. ([Understanding and Improving Drilled-Down Information Extraction from Online Data Visualizations](https://doi.org/10.1145/3587281.3587284))
+
+MAIDR’s 11 blind participants used whole-to-part and part-to-whole strategies. Modality preference varied with prior experience and plot type. Recruitment required familiarity with several plot types and a single-line braille display, limiting claims about novices and users without that device. Chundury’s 10-person TactualPlot comparison recorded 250 correct answers out of 360. Accuracy varied by task, including 57.5 percent for pairwise comparison and 75 percent for trend analysis. These studies support choice and a measured task test, not a required audio or tactile mode. ([MAIDR](https://arxiv.org/html/2403.00717); [TactualPlot evaluation](https://api.drum.lib.umd.edu/server/api/core/bitstreams/5cb59766-7a59-4ecd-990c-1a4e3c4468e1/content))
+
+## Interaction and authority boundary
+
+A structural route moves from overview to dimension, group and period, with parent and sibling actions. Keep a text location such as `Geography → Rural → Low income → Q2`, plus sibling position and a return action. Show metric, unit, comparison, coverage and denominator before detail. Detail exposes value, interval, count, denominator, source, method version and freshness. Use native keyboard controls and text status, with no required motion, sound, pointing gesture or custom tree widget. The second route sorts and filters the same complete set by dimension, period, delta, count and evidence state.
+
+The review action should carry the selected cohort and time range, source references, rule and method versions, denominator, uncertainty and any missing or stale cells. It may create a candidate request for an authorized analyst. It cannot establish causal effect, population coverage or publication admissibility. The producer and persisted aggregate artifact already exist. The proposed handoff remains `artifact_missing`, `bridge_missing`, `consumer_missing`, `verification_missing`, `surface_missing` and `semantic_test_missing` until a typed request is produced, checked and read by a real review consumer. Relevant patterns are P03, P04, P05, P10, P25, P35, P37 and P38.
+
+## Distinguishing experiment
+
+Use the same synthetic roster of 40 named region-income-quarter cells in both interfaces. Overall missed-visit rate improves from 12 to 9 percent. Hide a sustained adverse pattern where a low-income rural cohort worsens by four points in each of two current quarters, with current counts and intervals. Add a one-quarter four-point spike in another cohort whose interval crosses zero. Mark one latest cell missing and another with a stale denominator. Show `40 named, 38 current, 1 missing, 1 stale`. Classify roster membership as `recomputed` from the frozen set. Keep freshness `institutionally_supplied` until independently verified. Target actions are to open review for the sustained pattern, leave the decoy without review, and hold the missing or stale cell for fresh evidence.
+
+Compare structural navigation and the text route on identical data. Score correct discovery, period and denominator, decoy rejection, and open, hold or no-review choice. Changing only chart color or row order must not change these answers. DOM, ARIA and task completion alone do not establish success. Falsify the structural recommendation if it does not improve discovery and scope/action selection at comparable effort, or increases false openings or stale-scope errors. If the familiar table performs as well or better, keep it and drop the extra structure. This study is proposed only and was not run.

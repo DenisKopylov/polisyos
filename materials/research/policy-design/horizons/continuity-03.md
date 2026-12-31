@@ -1,0 +1,37 @@
+# Keep stale calculations historical while admitting a scoped institutional event
+
+Candidate research. No product change, product test, or proposed experiment was run.
+
+## Decision
+
+Choose whether stale rejection applies to the whole delivery envelope or each effect it carries. Reuse current-attempt reconciliation for the calculation while processing an independently received institutional event through its source intake and currentness consumer. Keep the retired attempt historical and scope the event to its own policy dependency. The worker result remains candidate evidence and cannot verify or exercise institutional authority.
+
+## Confirmed local path
+
+`scientist/agent/workers.py::WorkerTaskEnvelope` types task, worker, route, payload, and dependencies. `WorkerTaskResult.bound_to()` compares task and worker IDs plus section and vote routing. Neither carries an attempt generation. `runtime/quality/workspace/scientist_node_adapters.py::_validated_current_output_payloads()` admits only refs emitted by the invocation. Its matching test seeds real prior CAS refs, emits none, and expects `output_not_emitted_current_attempt` for each output. This fences run output selection, not every worker envelope.
+
+`runtime/quality/institutional_event_intake.py::InstitutionalEvidenceEvent` keeps `issued_at`, `received_at`, and `effective_at` separate. Intake also distinguishes `as_of` from `known_at`. `_reconcile()` checks source cut, independent registrar and custodian, signature, event scope, and occurrence bindings before persisting admission or refusal. `DecisionValidityService.apply_institutional_event_intake()` requires a current packet head and matching tenant, cell, policy revision, and registered dependency. For an admitted serious or critical harm signal it records `requires_human_review` and uses `effective_at` as occurrence time. The lifecycle payload carries `received_at` and `effective_at`, then links the verified event artifact containing `issued_at`. Owner `recorded_at` is a separate delivery clock. An unverified harm candidate follows a warning path.
+
+The intake schema knows appeals and corrections, but this currentness consumer handles harm signals and withdrawals tied to admitted harm signals. A generic appeal or correction has no established validity effect through this route. The mixed-effect wrapper split is `bridge_missing`, with `semantic_test_missing` for the distinguishing behavior. Generic appeals in this route have `consumer_missing`. These are scoped findings, not verified production failures.
+
+Unlike `autonomycheck-04.md`’s fixed cut, `partition-06.md`’s retry dedupe, `autonomycheck-07.md`’s coordinator recovery, and `followup.md`’s late-reader staleness, this holds institutional receipt fixed and races it with a retired attempt response.
+
+## Institutional record and OSS comparison
+
+I read Iowa IWD appeal 22A-UI-07912-JD-T, pages 2 and 5. Reference 08 was dated February 24, 2022, mailed to the wrong address, and not sent to counsel. Counsel appealed March 24 after learning of it, and the appeal was treated as timely. Three earlier denial and overpayment decisions had been reversed, leaving no balance. The judge reversed a later tax-offset decision and found no authority to withhold the refund. Notice, appeal, underlying decisions, and downstream action have separate status and scope. The exact awareness time is absent, and Iowa procedure is jurisdiction-limited. [Iowa IWD Appeal 22A-UI-07912-JD-T](https://uidecisions.iowaworkforcedevelopment.gov/decision/webapi/decision?f=cdd01cc9-30e6-4340-9e43-756db2996da1#page=2)
+
+The UK DWP Decision Makers’ Guide distinguishes revised from superseded decisions and describes which decision remains appealable. It is guidance for another jurisdiction, not evidence of a live case or a universal contract. [DWP Decision Makers’ Guide, DMG 06110–06111](https://assets.publishing.service.gov.uk/government/uploads/system/uploads/attachment_data/file/345739/dmgch06.pdf#page=23)
+
+Temporal’s activity state schema carries an incrementing attempt stamp and the started worker token preserves its stamp. `respondactivitytaskcompleted/api.go::Invoke` resolves the token against current mutable activity state before appending completion. Retry handling clears prior start state and advances the attempt. `TestActivitySessionMembershipSurvivesHistoryAndRetry` checks restored membership and attempt count, not delayed completion from a retired attempt. Temporal defines one task per attempt. This supports attempt identity as a fence, not institutional evidence authority. [Temporal activity state schema](https://github.com/temporalio/temporal/blob/main/chasm/lib/activity/proto/v1/activity_state.proto), [completion API](https://github.com/temporalio/temporal/blob/main/service/history/api/respondactivitytaskcompleted/api.go), [retry helper](https://github.com/temporalio/temporal/blob/main/service/history/workflow/activity.go), [matching retry test](https://github.com/temporalio/temporal/blob/main/service/history/workflow/activity_test.go), [Temporal Tasks](https://docs.temporal.io/tasks)
+
+## Distinguishing replay
+
+Use packet `P1`, policy revision `Q7`. At 10:00 UTC worker attempt `A1` receives calculation input digest `h1`. After timeout, the owner assigns `A2` using selected digest `h2`. At 10:05, an appointed institutional source independently receipts signed serious harm signal `E` for `Q7`, issued at 10:04 and effective at 10:00. The sealed source cut binds `E`; intake uses `as_of=10:05` and `known_at=10:05`. At that same clock `A1` returns its stale calculation envelope. It references `E` but supplies neither its signature nor its receipt.
+
+Read the reconciled run and fresh validity summary. `A1`’s calculation stays historical because its ref was not emitted by selected attempt `A2`. `E` yields one review-required lifecycle event for `P1` and `Q7`. Read `effective_at` and `received_at` from the lifecycle payload, `issued_at` from the linked verified event artifact, and owner `recorded_at` separately. A fresh `A2` output bound to `h2` is the positive calculation control. A same-scope event with a bad signature or missing source-cut member must not cause review-required status; the refused-harm path may warn. Replaying `E` must not duplicate the event. Applying it to a packet under another policy leaves that packet active with an empty lifecycle. Preserve a read from before 10:05.
+
+Envelope-wide rejection costs less but loses a verified event when the worker response is the only transport bundle to the consumer. Splitting effects preserves the historical calculation and scoped currentness, with source admission deciding the institutional effect. Falsify this recommendation if the `A1` ref becomes selected, valid `E` cannot move the matching current projection, a refused event causes review-required status, or the other-policy control changes. No replay was run.
+
+## Pattern pass
+
+P02 covers the unproven mixed-effect bridge. P04 requires stale history and current review to compose without erasure. P05 keeps institutional authority outside worker output. P08 keeps attempt, issue, receipt, effective, knowledge, and owner-delivery times distinct. P10 and P37 require semantic probes and independent source provenance for gate predicates. First reuse output reconciliation and institutional intake. Add no subsystem unless the mixed replay shows those owners cannot accept separately bound effects.

@@ -1,0 +1,33 @@
+# Keep advisory obligations live until their effects are evidenced
+
+*Candidate research.*
+
+## Decision
+
+When an external policy recommendation matters to a signed PolicyOS claim, represent each operative part as a scoped, time-bound obligation for PolicyOS to re-review or qualify that claim. The advisory creates no implementation duty for Meta. Keep a recommendation tracker as the public index, but do not let its response label close PolicyOS’s own claim duty. This mechanism costs a source producer, verifier, and review capacity when evidence is late. Use it only when the unresolved part can change a PolicyOS claim.
+
+## Confirmed record
+
+The Board’s December 2022 Cross-Check policy advisory opinion recommends avoiding delay on potentially severe violations, considering removal or interstitial treatment during enhanced review, and showing a pending-review notice when content is hidden. Its measure asks Meta to disclose its approach and the content-specific enforcement consequence. The Board’s later implementation annex calls #17’s response **Not Comprehensive** and its progress **Progress reported**. These are separate findings, not a single completion state. [Oversight Board, Cross-Check PAO and implementation annex](https://www.oversightboard.com/wp-content/uploads/2023/11/1018559282701640.pdf#page=50)
+
+Meta’s May 2023 update quotes its March 6 response: “However, we will not be implementing the board’s recommendation to provide users with a notice that indicates their content is pending review.” Meta says a notice might let a potential violator delete content before review and avoid the strike process. This establishes Meta’s stated refusal on the notice component, not verified notice practice across cases or the resulting exposure effect. The same update reports work to clear backlogs and reduce harm; that report does not close the notice component. [Meta Q1 2023 Quarterly Update, pp. 52–54](https://about.fb.com/wp-content/uploads/2023/05/Meta-Q1-2023-Quarterly-Update-on-the-Oversight-Board.pdf#page=52)
+
+Adjacent recommendation #18 asks Meta not to run enhanced review with a backlog or inflate throughput by selecting less content. The Board’s Q2 2023 report says Meta reported clearing outstanding ERSR backlogs and a 96% reduction in resolution time for 90% of jobs created in the first half of 2023 against the prior half. Yet its implementation annex classifies #18 as reported implementation without published information demonstrating implementation. This is a meaningful reported change, but the underlying queue data and full measure were not public. [Oversight Board, Q2 2023 Transparency Report](https://www.oversightboard.com/wp-content/uploads/2023/11/2033294933715404.pdf#page=2)
+
+The Board’s tracker separates its assessment of Meta’s response from implementation status. Its Implementation Committee uses public and internal Meta data. “Progress reported” is not public proof that every part of a recommendation was completed. [Oversight Board, recommendation-tracker method](https://www.oversightboard.com/recommendation-tracker/)
+
+## Authority and local fit
+
+A policy advisory opinion is nonbinding, although Meta must route it through policy development, respond publicly, and provide follow-on updates. Individual Board content decisions are binding within the governing process, with a seven-day implementation rule. Do not project policy guidance as a Board order on an individual post. Meta retains moderation authority; the Board owns its advisory and eligible appeal decisions. Any time-bound obligation here is PolicyOS’s own duty to review or qualify a signed claim that relies on the advisory component; it neither instructs Meta nor establishes Meta’s implementation. [Oversight Board Bylaws, §§2.3–2.3.2](https://www.oversightboard.com/wp-content/uploads/2023/11/519348816936858.pdf#page=25)
+
+The closest local path is `runtime/quality/published_signature_currentness.py::PublishedSignatureMember.review_due_at` and `SignatureCustodyObligation` (lines 74–88, 173–180). `_resolve_duty` reads reconciled institutional events at an exact scope and records a verified duty transfer (lines 392–440). `_review_member` keeps deadline, source coverage, duty verification, and decision-basis change distinct (lines 498–572). `record_published_signature_reaction` creates a protected reaction against an explicit reserve (lines 734–767); `make_public_signature_observation_reader` feeds the public-signature owner (lines 770–790). This is an existing custody lifecycle, not a Meta or Board connector. For this case-specific intake and bridge, the gaps are `producer_missing` and `bridge_missing`.
+
+The integration test `tests/integration/runtime_quality/test_published_signature_currentness.py::test_two_public_releases_keep_exact_history_across_gap_expiry_and_handoff` supplies a useful mixed control. One release crosses its deadline with a source gap and verified owner transfer. A reserve of at least $1 records the reaction; a smaller reserve leaves `review_required`. A later release stays `monitored`, and neither public document nor signature changes. I inspected the test but did not run it.
+
+## Proposed extension
+
+Reuse this lifecycle for external recommendations only after an appointed producer emits the Board’s measure, Meta’s exact response, dated implementation evidence, and verifier basis. Split compound recommendations into components. For #17, backlog evidence may update the speed facet; Meta’s refusal closes only the response question on notice. Actual notice practice and effect stay unresolved until evidence is admitted. Let expiry create a costed review obligation for the PolicyOS claim owner, keeping the claim limited until evidence or an authorized disposition arrives. Meta’s own report cannot alone prove its internal operation.
+
+Replay #17’s refusal alongside #18’s backlog report, then remove the backlog report while keeping the refusal. The #17 response state must not change; actual notice remains unresolved; #18’s speed state must degrade; unrelated recommendations must remain unchanged. Verified notice evidence could update only the notice component. No experiment was run.
+
+Pattern pass: P01/P02 identify producer and bridge gaps; P04/P09 require composed status and an owned expiry; P05 preserves the authority boundary; P07/P08 preserve rule and time roles; P10/P32 require semantic, resolved evidence; P13 charges only decision-relevant review work. The practical consequence is to extend the custody and reissue path, not add another tracker. A verified source-bound consumer already separating Meta’s notice refusal from the backlog result would falsify this extension.

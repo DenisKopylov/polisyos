@@ -1,0 +1,187 @@
+{
+  "schema_version": 1,
+  "purpose": "Read-only index of the nearest existing local code and test entrypoints for the 22 Stand-2 series. Local commands are suggestions only; none is a Stand-2 series or a substitute for its cloud evidence.",
+  "repo_path_roots": [
+    "policy-engine/tools/",
+    "policy-engine/src/polisyos/",
+    "policy-engine/tests/"
+  ],
+  "series": [
+    {
+      "id": "Стенд-2.01",
+      "title": "Проверить готовность, утвердить предел расходов и поднять чистую среду",
+      "code_files": ["policy-engine/tools/devx/workspace/doctor.py"],
+      "test_files": ["policy-engine/tests/repo_quality/tools/test_workspace_task.py"],
+      "local_command": "cd policy-engine && uv run pytest -q tests/repo_quality/tools/test_workspace_task.py",
+      "scope_limit": "This only rehearses the repository workspace-task lifecycle. It does not establish Hetzner availability, price, clean-server state, remote access, or deletion."
+    },
+    {
+      "id": "Стенд-2.02",
+      "title": "Проверить получение и изоляцию реальных данных",
+      "code_files": ["policy-engine/src/polisyos/fabric/ingestion/source_collection.py"],
+      "test_files": ["policy-engine/tests/unit/fabric/ingestion/test_source_collection.py", "policy-engine/tests/integration/runtime/http/test_nl_source_collection_trace_served.py", "policy-engine/tests/integration/runtime/http/test_nl_reviewed_source_claims.py"],
+      "local_command": "cd policy-engine && uv run pytest -q tests/unit/fabric/ingestion/test_source_collection.py tests/integration/runtime/http/test_nl_source_collection_trace_served.py tests/integration/runtime/http/test_nl_reviewed_source_claims.py",
+      "scope_limit": "These local fixtures do not prove live source rights, remote provider availability, private-data transfer permission, or behavior on the cloud input corpus."
+    },
+    {
+      "id": "Стенд-2.03",
+      "title": "Проверить нормы и согласованность большого пакета",
+      "code_files": ["policy-engine/src/polisyos/lex/normpack/applicability.py", "policy-engine/src/polisyos/data_forge/domains/legal/source_relation.py"],
+      "test_files": ["policy-engine/tests/unit/lex/normpack/test_applicability.py", "policy-engine/tests/integration/data_forge_runtime/test_legal_source_relation_authority_surfaces.py", "policy-engine/tests/integration/runtime_quality/test_legal_action_applicability.py"],
+      "local_command": "cd policy-engine && uv run pytest -q tests/unit/lex/normpack/test_applicability.py tests/integration/data_forge_runtime/test_legal_source_relation_authority_surfaces.py tests/integration/runtime_quality/test_legal_action_applicability.py",
+      "scope_limit": "The local tests cover selected applicability and authority paths, not complete coverage or consistency of the large live legal corpus at the series denominators."
+    },
+    {
+      "id": "Стенд-2.04",
+      "title": "Сравнить все вычислители с независимыми эталонами",
+      "code_files": ["policy-engine/src/polisyos/foundry/methods/registry.py", "policy-engine/src/polisyos/scientist/methods/autotune/benchmark_pareto.py"],
+      "test_files": ["policy-engine/tests/unit/foundry/validation/test_method_quality.py", "policy-engine/tests/unit/scientist/methods/autotune/test_benchmark_evaluation_accounting.py", "policy-engine/tests/unit/scientist/methods/autotune/test_benchmark_pareto.py"],
+      "local_command": "cd policy-engine && uv run pytest -q tests/unit/foundry/validation/test_method_quality.py tests/unit/scientist/methods/autotune/test_benchmark_evaluation_accounting.py tests/unit/scientist/methods/autotune/test_benchmark_pareto.py",
+      "scope_limit": "These checks exercise selected method-quality and benchmark-accounting contracts. They do not compare every declared calculator against the independent series reference set."
+    },
+    {
+      "id": "Стенд-2.05",
+      "title": "Воспроизвести расчёты и составные методы",
+      "code_files": ["policy-engine/src/polisyos/foundry/compile/_graph.py"],
+      "test_files": ["policy-engine/tests/unit/foundry/compile/test_program_graph_ops.py", "policy-engine/tests/integration/foundry/test_program_graph_ordered_composition.py"],
+      "local_command": "cd policy-engine && uv run pytest -q tests/unit/foundry/compile/test_program_graph_ops.py tests/integration/foundry/test_program_graph_ordered_composition.py",
+      "scope_limit": "The selected local graph tests do not reproduce all archived protocols and observations or establish timing and numerical equivalence for the full series workload."
+    },
+    {
+      "id": "Стенд-2.06",
+      "title": "Сверить причинные эффекты при нарушении предпосылок",
+      "code_files": ["policy-engine/src/polisyos/scientist/nodes/builtins/causal/resolve_transport.py"],
+      "test_files": ["policy-engine/tests/unit/scientist/methods/causal/test_run_transportability_node.py", "policy-engine/tests/unit/scientist/methods/causal/test_phase14_causal_ensemble_e2e.py"],
+      "local_command": "cd policy-engine && uv run pytest -q tests/unit/scientist/methods/causal/test_run_transportability_node.py tests/unit/scientist/methods/causal/test_phase14_causal_ensemble_e2e.py",
+      "scope_limit": "These local causal and transportability cases are not the series' independent real-data or cloud-world repetitions and do not replace its declared assumption-violation study."
+    },
+    {
+      "id": "Стенд-2.07",
+      "title": "Проверить прогноз за пределами обучающего периода",
+      "code_files": ["policy-engine/src/polisyos/scientist/methods/backtesting/forecast_owner.py"],
+      "test_files": ["policy-engine/tests/unit/scientist/methods/backtesting/test_forecast_owner_profile.py"],
+      "local_command": "cd policy-engine && uv run pytest -q tests/unit/scientist/methods/backtesting/test_forecast_owner_profile.py",
+      "scope_limit": "A profile-level unit test is not a held-out temporal evaluation on the series dataset and does not establish its forecast accuracy."
+    },
+    {
+      "id": "Стенд-2.08",
+      "title": "Согласовать симуляцию с причинной оценкой",
+      "code_files": ["policy-engine/src/polisyos/runtime/quality/joint_simulation_horizon.py", "policy-engine/src/polisyos/foundry/agent_sim/world/world.py"],
+      "test_files": ["policy-engine/tests/unit/runtime/quality/test_joint_simulation_horizon.py", "policy-engine/tests/integration/runtime_quality/test_configured_candidate_simulation_served.py"],
+      "local_command": "cd policy-engine && uv run pytest -q tests/unit/runtime/quality/test_joint_simulation_horizon.py tests/integration/runtime_quality/test_configured_candidate_simulation_served.py",
+      "scope_limit": "The local tests exercise selected joint-simulation and served-candidate contracts, not the full series' cloud-world calibration or causal agreement denominator."
+    },
+    {
+      "id": "Стенд-2.09",
+      "title": "Запустить генерацию десяти тысяч программ",
+      "code_files": ["policy-engine/src/polisyos/scientist/methods/search/finite_programs.py"],
+      "test_files": ["policy-engine/tests/unit/scientist/methods/search/test_finite_programs.py"],
+      "local_command": "cd policy-engine && uv run pytest -q tests/unit/scientist/methods/search/test_finite_programs.py",
+      "scope_limit": "The finite-program unit tests do not claim that the 10,000-program series ran, completed, or met its measured resource and quality limits."
+    },
+    {
+      "id": "Стенд-2.10",
+      "title": "Проверить поиск в ста тысячах комбинаций",
+      "code_files": ["policy-engine/src/polisyos/scientist/policy_design/search.py"],
+      "test_files": ["policy-engine/tests/integration/runtime_quality/test_design_search_count_boundary.py", "policy-engine/tests/unit/runtime/quality/test_design_search_portfolio.py", "policy-engine/tests/integration/runtime_quality/test_selected_program_search.py"],
+      "local_command": "cd policy-engine && uv run pytest -q tests/integration/runtime_quality/test_design_search_count_boundary.py tests/unit/runtime/quality/test_design_search_portfolio.py tests/integration/runtime_quality/test_selected_program_search.py",
+      "scope_limit": "These local search and portfolio checks do not execute or certify the 100,000-combination cloud workload, its completion rate, or cost."
+    },
+    {
+      "id": "Стенд-2.11",
+      "title": "Сравнить модели на одних и тех же запросах",
+      "code_files": ["policy-engine/src/polisyos/runtime/http/services/control/selected_llm_profile.py", "policy-engine/src/polisyos/core/llm/traced_client.py"],
+      "test_files": ["policy-engine/tests/unit/runtime/http/services/control/test_selected_llm_profile.py", "policy-engine/tests/integration/runtime/http/test_nl_paid_methodjob_cost_report.py"],
+      "local_command": "cd policy-engine && uv run pytest -q tests/unit/runtime/http/services/control/test_selected_llm_profile.py tests/integration/runtime/http/test_nl_paid_methodjob_cost_report.py",
+      "scope_limit": "Local profile and accounting tests do not compare live models over the same frozen query set or establish provider quality and price results."
+    },
+    {
+      "id": "Стенд-2.12",
+      "title": "Проверить одновременные вызовы и ограничение расходов",
+      "code_files": ["policy-engine/src/polisyos/runtime/http/services/_control_llm_queue.py", "policy-engine/src/polisyos/core/llm/cost.py"],
+      "test_files": ["policy-engine/tests/unit/runtime/http/test_control_llm_queue.py", "policy-engine/tests/integration/runtime/http/test_nl_paid_methodjob_cost_report.py", "policy-engine/tests/integration/runtime/http/test_nl_paid_methodjob_provider_recovery.py"],
+      "local_command": "cd policy-engine && uv run pytest -q tests/unit/runtime/http/test_control_llm_queue.py tests/integration/runtime/http/test_nl_paid_methodjob_cost_report.py tests/integration/runtime/http/test_nl_paid_methodjob_provider_recovery.py",
+      "scope_limit": "Local queue and accounting checks do not measure concurrent live-provider throughput, actual tariffs, or cloud resource scaling for the series."
+    },
+    {
+      "id": "Стенд-2.13",
+      "title": "Проверить 120 постановок и их живую интерпретацию",
+      "code_files": ["policy-engine/src/polisyos/runtime/http/services/control/job_nl_execution.py"],
+      "test_files": ["policy-engine/tests/integration/runtime/http/test_nl_program_review_job.py"],
+      "local_command": "cd policy-engine && uv run pytest -q tests/integration/runtime/http/test_nl_program_review_job.py",
+      "scope_limit": "The local job test does not supply or score the complete 120-prompt denominator and does not establish live-LLM interpretation on that set."
+    },
+    {
+      "id": "Стенд-2.14",
+      "title": "Пройти разговоры на 20, 35 и 50 ходов",
+      "code_files": ["policy-engine/src/polisyos/runtime/http/services/control/workflow_stress_intent.py"],
+      "test_files": ["policy-engine/tests/unit/runtime/http/services/control/test_workflow_stress_intent.py", "policy-engine/tests/integration/runtime/http/test_workflow_stress_intent_served.py"],
+      "local_command": "cd policy-engine && uv run pytest -q tests/unit/runtime/http/services/control/test_workflow_stress_intent.py tests/integration/runtime/http/test_workflow_stress_intent_served.py",
+      "scope_limit": "These checks bind and serve a stress intent. They do not run 20-, 35-, or 50-turn live conversations or assess their retained context and outcomes."
+    },
+    {
+      "id": "Стенд-2.15",
+      "title": "Пройти закрытую серию свободного расширения",
+      "code_files": ["policy-engine/src/polisyos/foundry/extensions/registry.py", "policy-engine/src/polisyos/runtime/quality/capability_discovery.py"],
+      "test_files": ["policy-engine/tests/unit/scientist/nodes/test_extension_registration.py", "policy-engine/tests/integration/runtime_frontend/test_capability_discovery_free_growth.py"],
+      "local_command": "cd policy-engine && uv run pytest -q tests/unit/scientist/nodes/test_extension_registration.py tests/integration/runtime_frontend/test_capability_discovery_free_growth.py",
+      "scope_limit": "These are open local extension and capability-discovery checks. They do not access or validate the separately held closed free-growth series."
+    },
+    {
+      "id": "Стенд-2.16",
+      "title": "Проверить материалы и наблюдение на реальном маршруте",
+      "code_files": ["policy-engine/src/polisyos/runtime/http/services/run_paper_projection.py"],
+      "test_files": ["policy-engine/tests/unit/runtime/http/test_run_paper_api.py", "policy-engine/tests/integration/runtime/http/test_control_job_method_report_readback.py"],
+      "local_command": "cd policy-engine && uv run pytest -q tests/unit/runtime/http/test_run_paper_api.py tests/integration/runtime/http/test_control_job_method_report_readback.py",
+      "scope_limit": "These local API/readback checks do not establish the live-material route, complete observability, and monitoring duration required by the series."
+    },
+    {
+      "id": "Стенд-2.17",
+      "title": "Сверить результаты и подтвердить удаление ресурсов",
+      "code_files": [],
+      "test_files": [],
+      "local_command": null,
+      "scope_limit": "No supported repository entrypoint or local test was found for project-scoped Hetzner inventory, deletion, and independent post-deletion reconciliation. This must remain an explicit external/cloud evidence gap; a local workspace check cannot prove resource absence."
+    },
+    {
+      "id": "Стенд-2.18",
+      "title": "Проверить сквозной маршрут LLM с инструментом до потребителя",
+      "code_files": ["policy-engine/src/polisyos/runtime/http/services/control/job_nl_execution.py", "policy-engine/src/polisyos/core/llm/traced_client.py"],
+      "test_files": ["policy-engine/tests/integration/runtime/http/test_nl_program_review_job.py", "policy-engine/tests/integration/runtime/http/test_control_job_method_report_readback.py"],
+      "local_command": "cd policy-engine && uv run pytest -q tests/integration/runtime/http/test_nl_program_review_job.py tests/integration/runtime/http/test_control_job_method_report_readback.py",
+      "scope_limit": "These local integration tests exercise selected API and readback routes; they are not a live-provider tool-to-consumer Stand-2 run."
+    },
+    {
+      "id": "Стенд-2.19",
+      "title": "Проверить границу кандидата и инструмента на отрицательных сценариях",
+      "code_files": ["policy-engine/src/polisyos/runtime/quality/candidate_mechanism_registry.py"],
+      "test_files": ["policy-engine/tests/integration/runtime_quality/test_candidate_mechanism_registry.py", "policy-engine/tests/integration/runtime/http/test_control_pre_admission_recovery_audience.py"],
+      "local_command": "cd policy-engine && uv run pytest -q tests/integration/runtime_quality/test_candidate_mechanism_registry.py tests/integration/runtime/http/test_control_pre_admission_recovery_audience.py",
+      "scope_limit": "These local negative cases do not establish the full live tool inventory and every provider-facing candidate/authority transition in the series."
+    },
+    {
+      "id": "Стенд-2.20",
+      "title": "Сопоставить качество и стоимость на одной независимой выборке",
+      "code_files": ["policy-engine/src/polisyos/scientist/methods/autotune/benchmark_pareto.py", "policy-engine/src/polisyos/core/llm/cost.py"],
+      "test_files": ["policy-engine/tests/unit/scientist/methods/autotune/test_benchmark_evaluation_accounting.py", "policy-engine/tests/unit/scientist/methods/autotune/test_benchmark_pareto.py"],
+      "local_command": "cd policy-engine && uv run pytest -q tests/unit/scientist/methods/autotune/test_benchmark_evaluation_accounting.py tests/unit/scientist/methods/autotune/test_benchmark_pareto.py",
+      "scope_limit": "These tests cover selected benchmark accounting and Pareto behavior, not a live-provider comparison on one independently held-out series dataset."
+    },
+    {
+      "id": "Стенд-2.21",
+      "title": "Проверить частичный ответ и восстановление маршрута через инструмент",
+      "code_files": ["policy-engine/src/polisyos/core/llm/retry.py", "policy-engine/src/polisyos/runtime/http/services/_control_llm_queue.py"],
+      "test_files": ["policy-engine/tests/integration/runtime/http/test_nl_paid_methodjob_provider_recovery.py", "policy-engine/tests/unit/runtime/http/test_control_llm_queue.py", "policy-engine/tests/unit/scientist/orchestration/engine/test_async_cache_recovery.py"],
+      "local_command": "cd policy-engine && uv run pytest -q tests/integration/runtime/http/test_nl_paid_methodjob_provider_recovery.py tests/unit/runtime/http/test_control_llm_queue.py tests/unit/scientist/orchestration/engine/test_async_cache_recovery.py",
+      "scope_limit": "Local recovery fixtures do not prove a live partial response and successful switch between two currently available paid providers."
+    },
+    {
+      "id": "Стенд-2.22",
+      "title": "Закрыть все заявленные операции реальными результатами",
+      "code_files": ["policy-engine/src/polisyos/foundry/methods/registry.py", "policy-engine/src/polisyos/runtime/quality/capability_discovery.py"],
+      "test_files": ["policy-engine/tests/unit/foundry/validation/test_method_quality.py", "policy-engine/tests/unit/runtime/quality/test_capability_discovery.py", "policy-engine/tests/unit/runtime/http/test_capability_discovery_api.py"],
+      "local_command": "cd policy-engine && uv run pytest -q tests/unit/foundry/validation/test_method_quality.py tests/unit/runtime/quality/test_capability_discovery.py tests/unit/runtime/http/test_capability_discovery_api.py",
+      "scope_limit": "These local registry and discovery tests do not enumerate or prove real successful results for every declared operation/provider pair in the series."
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+# Qualification evidence must cover the full task interval
+
+### Decision
+
+Should a PolicyOS feasibility claim use a point-in-time qualification snapshot, or require evidence that each required role remains qualified for the whole proposed task interval? The decision is about the evidence needed to support a coverage claim. It does not grant PolicyOS authority to assign or license people.
+
+### Confirmed record
+
+In its April 19–22, 2021 inspection, the NRC reported that two licensed operators missed a March 2020 requalification meeting, did not make it up within the licensee’s required timeframe, became “out of requal,” and performed several licensed activities before making up the meeting requirement. The NRC recorded a non-cited violation of 10 CFR 55.53(h) (NCV 05000288/2021201-01). The report records that operators were briefed on meeting attendance and makeup. The licensee committed to redesign the requalification database for usability and revise SOP 63 with more detail on supervisors’ qualification-status monitoring duties. The report says the later review of the material lowered safety consequences. It gives no task dates or durations, makeup date, full roster, or qualified substitute availability. [NRC inspection report 05000288/2021201, §4](https://adamswebsearch2.nrc.gov/webSearch2/main.jsp?AccessionNumber=ML21134A127#page=10)
+
+The NRC-posted Reed requalification plan dated November 18, 2020 says a person missing a meeting must review and document the material within 30 days and may not perform licensed activities before doing so. This is a concrete makeup path, but it postdates the March event. The inspection establishes that a required timeframe applied in 2020, while the exact historical plan text and deadline for that event are not established by these records. The plan also has a separate six-hour supervised route for insufficient quarterly operating hours. That is a different condition and should not be treated as the cure for a missed meeting. [Requalification Plan, §§3–5](https://adamswebsearch2.nrc.gov/webSearch2/main.jsp?AccessionNumber=ML20335A566#page=1)
+
+The 2020 annual CFR distinguishes requalification under §§55.53(h) and 55.59 from license expiration and renewal under §§55.55 and 55.57. The inspected finding is about completing the requalification program, not evidence that either NRC license expired. Program details remain facility-specific within the governing requirements. [10 CFR Part 55, 2020 edition](https://www.govinfo.gov/content/pkg/CFR-2020-title10-vol2/pdf/CFR-2020-title10-vol2-part55.pdf)
+
+A separate 2020 NRC inspection found staffing met technical-specification requirements after reviewing console records. That finding does not establish qualification-specific spare hours during the later reported task intervals. [NRC follow-up inspection report 05000288/2020201, §1](https://adamswebsearch2.nrc.gov/webSearch2/main.jsp?AccessionNumber=ML20237F406#page=1)
+
+### Current PolicyOS path
+
+In `policy-engine/src/polisyos/scientist/evidence/claims/source_semantics.py`, `SourceClaimReviewAppointment` carries a `valid_until` timestamp and `_reviewer_is_appointed` checks it against the current `now`. `SourceClaimTarget.as_of` and `_project_scoped_source_claim` project evidence for a single date within an effective or observation window. This is a real point-in-time path. In the inspected path, I found no binding from qualification-status events to a worker’s complete task interval and no aggregate qualified-hours consumer. This is a bounded code observation, not a repository-wide census.
+
+### Alternatives and recommendation
+
+A start-of-task snapshot is cheaper and can reuse point-in-time evidence. It can still accept a long task whose evidence expires or is invalidated after the check. A whole-interval rule carries the assignment interval, required role, evidence issuer, program/rule version, status effective times, and task-hour demand into a coverage projection. Recommend the second approach as a candidate evidence consumer in the existing canonical claim path. A missing, stale, or conflicting makeup record yields `unknown/revalidation_required`; a documented makeup changes status only at the effective time supported by the applicable program. A known lapse before or during a proposed interval limits the coverage claim for that interval. Human licensee authority remains responsible for actual scheduling, supervision, and return to duty.
+
+For a numeric counterfactual, suppose one generic task needs one currently qualified operator for six hours. A distinct replacement with six available qualified hours exactly covers the demand. Four available hours leave a two-hour shortfall. These numbers are illustrative arithmetic, not Reed staffing facts. Hours must be counted by role and non-overlapping interval. The NRC records do not establish the actual aggregate fit, complete roster, schedule conflicts, or whether each activity could be reassigned. Quarterly operating-hour requirements are experience obligations, not a count of spare staff capacity.
+
+### Distinguishing experiment and pattern pass
+
+Replay a hypothetical task interval against a missed-meeting status event, then add a dated, verified makeup record under the exact applicable program version. The whole-interval projection should limit the task when any portion lacks supported qualification and permit a later interval after documented cure. I did not run this experiment. A negative control is an unaffected qualified operator whose task ends before the lapse; that result should not change. The recommendation is falsified if the canonical production path already reconciles effective status changes across full task intervals and computes qualified, non-overlapping coverage, or if the case’s task intervals are shown to predate the lapse.
+
+Relevant register risks are P01/P02 (evidence-to-consumer bridge), P04/P09 (composed status and warning closure), P05 (institutional authority boundary), P07/P08 (program-version and time-role replay), P10/P14 (semantic adequacy and evidence independence), P21 (grounded capacity), and P27 (reuse the canonical owner). The NRC report establishes the event; the plan describes a later facility program. Treating them as independent confirmations of every condition would overstate the evidence.

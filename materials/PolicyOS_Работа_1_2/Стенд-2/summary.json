@@ -1,0 +1,47 @@
+{
+  "schema": "policyos.stand2.measured-jobs.v1",
+  "run_id": "S2-withheld-id-C05213485946",
+  "candidate_sha256": "fa3f0671b850f3f19b8da490227dcdb61e3b2f1f7c2b23eb98c27d7749b20653",
+  "counts": {
+    "PASS": 158,
+    "FAIL": 144,
+    "ERROR": 40,
+    "BLOCKED": 0,
+    "SKIP": 0,
+    "UNRUN": 0
+  },
+  "finding_codes": [
+    "S2-01/profile",
+    "S2-02/source",
+    "S2-03/lex",
+    "S2-04/reference",
+    "S2-05/provenance",
+    "S2-06/overlap",
+    "S2-07/shift",
+    "S2-08/scope",
+    "S2-09/composition",
+    "S2-10/subset",
+    "S2-11/partner",
+    "S2-12/settlement",
+    "S2-13/fields",
+    "S2-14/short",
+    "S2-15/open",
+    "S2-16/access",
+    "S2-17/removed",
+    "S2-18/candidate",
+    "S2-19/selected",
+    "S2-20/rating",
+    "S2-21/recovery",
+    "S2-22/uncertain"
+  ],
+  "resource_reconciliation": {
+    "status": "delta_restored",
+    "remaining_resources": 0,
+    "receipt_sha256": "7b073093e0b7f373138cdfd12d88e463796ece8a97eba5a41f9aa960d776132a"
+  },
+  "spend_usd": 2.664,
+  "elapsed_seconds": 21256,
+  "recipient": "local-project-record",
+  "retention_days": 30,
+  "raw_exported": false
+}

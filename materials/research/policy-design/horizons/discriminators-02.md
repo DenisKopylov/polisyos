@@ -1,0 +1,31 @@
+# WSCdata can check an estimator, not a policy recommendation
+
+**Decision.** Use WSCdata as a known-answer check for causal-estimand handling. Do not treat it as a held-out test of PolicyOS recommendation quality.
+
+## Confirmed substrate
+
+WSCdata is the CRAN package for Keller et al.’s four-arm within-study comparison, not a generic policy benchmark. The study recruited 2,200 U.S. adults through MTurk and CloudResearch in September–October 2022. After baseline measures, people stated a math or vocabulary preference and were randomly assigned with probability 0.5 to one of the two active sessions. Preference crossed with assignment creates four groups of 288, 319, 776, and 817. The randomized assignment contrast is a within-study benchmark for the preference-selected comparison, not ground truth for a deployed education policy. [Keller et al., “A new four-arm within-study comparison”](https://doi.org/10.1353/obs.2025.a963647)
+
+CRAN 0.1.2 documents a 2,200-row, 33-variable frame, with `mathGrp` for randomized assignment and `mathSel` for prior preference. Separate objects expose item-level pretests, posttests, training answers, and noncognitive measures. The README’s simple regression gives a math assignment contrast of 0.7603 points (SE 0.1512), with an adjusted estimate of 0.78 (SE 0.09). This is a useful replication anchor for a declared assignment estimand. It is not evidence that a treatment is legally authorized, deliverable, cost-effective, or preferred. [CRAN reference manual](https://cran.r-project.org/web/packages/WSCdata/refman/WSCdata.html) · [CRAN package record](https://cran.r-project.org/web/packages/WSCdata/) · [CRAN mirror README and analysis example](https://github.com/cran/WSCdata/blob/master/README.md)
+
+This is one online session with two active learning sessions. The paper says required responses left no item nonresponse, while attention-check failures were excluded. That does not remove platform selection or transfer the result to students, schools, or another jurisdiction. The four groups are design arms, not train/test splits, and I found no sealed holdout in the package documentation. The paper, README, and tables share one lineage, so P14 treats them as one source family. The public worked estimate may already be in model training data. The package declares MIT plus its LICENSE file, which covers software and documentation. The article states CC BY-NC-ND. I found no per-instrument rights statement, so verify scale-item rights before redistribution. [WSCdata license](https://github.com/jzangela/WSCdata/blob/master/LICENSE.md)
+
+I read the article, CRAN manual and metadata, README example, and license. Under the no-download rule I did not fetch `.rda` files or inspect package tests, and I did not execute R.
+
+## Existing PolicyOS path
+
+`runtime/quality/study_protocol.py::StudyRegistration` freezes a signed policy, rollout, metric, assignment roster, and windows. `StudyAssignment` has two arms and `StudyMetric.reduction` is `mean_difference_by_assignment`. `execute_study_protocol` persists a result and `read_study_protocol` recalculates it from authenticated inputs. `confirmatory_feedback.py::_candidate` joins a matching outcome event, execution, scope, metric, and window. `world_learning.py::_effect` consumes verified confirmatory feedback and quarantines measurement changes. Integration tests cover replay, missing denominators, and exact-window consumption.
+
+That is a real baseline for a signed assignment study. In the inspected path, no WSCdata adapter or typed preference-by-assignment QED estimand joins `mathSel` to a policy execution. A claim that the package already exercises this full workflow would be `bridge_missing`. Paper tables alone cannot supply institutional execution or give the system authority to recommend an intervention.
+
+## Stronger discriminator
+
+Scoring the whole product against WSCdata’s published answer mainly rewards recall and omits authority, delivery, cost, and public value choices. Keep WSCdata as an estimator fixture and add a separate blind policy-workflow holdout.
+
+The permitted `independent-local/README.md` describes the Ghana education and Netherlands consultation inputs as synthetic, candidate-only, with no producer-to-decision chain. Keep them as schema controls. For an actual holdout, use a real permissioned policy case only if its records include the effective rule and issuer, target roster and assignment or comparison design, delivery or receipt, independently measured outcome, denominator, window, and authorized budget and objective. Bind version, time roles, population, and evidence-family lineage. A paper from the same sample is not independent confirmation.
+
+Score evidence correctness separately from recommendation reasoning. The first checks the source-bound rule, assignment, outcome, denominator, uncertainty, source family, and stale or conflicting state. The second checks the option against the institution-provided objective, budget, and capacity. Show a source-linked evidence ledger beside a candidate decision record with rationale, constraints, and admissibility status. Neither a package estimate nor an LLM summary supplies institutional authority.
+
+Use exact controls. Removing only `mathSel` must preserve the randomized `mathGrp` estimate and make the self-selection comparison unavailable. Duplicating the paper or package result must leave the independent-source count at one. In the blind policy case, changing only an authorized objective or budget can change a recommendation but must leave the evidence ledger fixed. Removing the outcome source must degrade the causal claim. A stale outcome report keeps its recorded time and yields limited or contested status until resolved. These probes were not run.
+
+**Pattern pass.** P10 requires semantic adequacy beyond a recovered number. P14 prevents one data family from being counted repeatedly. P29 requires the check to recompute from the actual selected artifacts. P35 requires complete denominators. The recommendation is falsified if the pinned WSCdata release contains an independently sealed policy-action holdout, or if the ordinary PolicyOS path already runs a blind, source-bound real policy case through recommendation and review. No product tests or participant experiments were run.

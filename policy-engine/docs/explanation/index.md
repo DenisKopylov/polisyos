@@ -9,6 +9,8 @@
 
 Use these pages to understand why the system is shaped as it is. Start with
 [Architecture](architecture.md) for the boundary and design direction, then choose a topic below.
+Read [policy design and evidence boundaries](policy-design-evidence-boundaries.md)
+to interpret a recommendation or refusal.
 For implementation behavior, follow the source-qualified references linked
 from each page; this index does not establish an end-to-end capability.
 

@@ -12,9 +12,10 @@ Related how-to: [Write Governance Pass](../how-to/write-governance-pass.md). Rel
     The previous revision recorded imports of `PassContext` / `ValidatorPass`
     and a dry-run scaffold in the environment used at that time. This is not a
     receipt that the full tutorial or its tests were run. Source paths were read
-    at pin `bafca83bff9ff49eef1466bc491a8420b5cd1dbb`; the production
-    implementation under `src/polisyos/` has not changed since that pin. The
-    examples and tests were not run for this documentation refresh.
+    at pin `bafca83bff9ff49eef1466bc491a8420b5cd1dbb`. The current checkout has
+    changes in the governance implementation since that pin, so this historical
+    review does not establish that the code example matches the current
+    contract. The examples and tests were not run for this documentation refresh.
 
 This tutorial walks through adding a pass and registering its factory, then
 shows a unit test for a blocker case. Warning and info are described separately

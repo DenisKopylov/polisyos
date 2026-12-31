@@ -1,0 +1,39 @@
+# Singapore Food Services PWM Turns on a Worker, Employer and Premise Join
+
+## Decision
+
+Bind applicability to one source-bound relation over employer, worker, premise, duty and period.
+
+## Confirmed policy and scope
+
+On 15 February 2023 the TCF issued its original recommendations, accepted by Government that day. The wage schedule began 1 March 2023. After the wage run-in ended 31 August 2023, MOM could advise employers to rectify non-compliance within a reasonable timeframe and suspend work-pass privileges if it continued. Training had a separate grace period through 29 February 2024. [TCF’s 2023 recommendations](https://www.mom.gov.sg/-/media/mom/documents/employment-practices/pwm/tcf-recommendations_2023.pdf) · [MOM’s acceptance and implementation notice](https://www.mom.gov.sg/newsroom/press-releases/2023/0215-41-000-food-services-workers-to-benefit-from-new-food-services-pwm-recommendations)
+
+Coverage requires both worker and employer facts. The worker must be a Singapore citizen or permanent resident, work full-time or part-time under a contract of service, and work at an SFA Food Retail or Food Processing (Central Kitchen) licensed premise. The employer must hire foreign employees on mainstream Work Permits, S Passes or Employment Passes, regardless of its SSIC. Resident employees receive the Food Services PWM wage and training terms. Pass holders supply the employer gate. The SFA licence is a location predicate. MOM enforces the PWM through work-pass eligibility. For Work Permits, an SFA foodshop licence also enables the operator to hire migrant workers. [Current MOM scope and wage schedule](https://www.mom.gov.sg/employment-practices/progressive-wage-model/food-services-sector) · [Services-sector Work Permit rules](https://www.mom.gov.sg/passes-and-permits/work-permit-for-foreign-worker/sector-specific-rules/services-sector-requirements)
+
+This separates a pass-hiring coffee-shop operator with Food Shop and stall licences from an independent stallholder with only a Food Stall licence. The TCF exempts firms that are not allowed to hire foreign workers on mainstream work passes, including individually operated stalls whose licensee does not also hold an SFA Food Shop licence. The main operator’s employees at its food shop and stall are covered. Assess the licence against the worksite and pass status against the employer.
+
+## Role and time variation
+
+Category A covers quick-service counters and ready-to-eat supermarket stations. Category B covers full-service premises with wait staff, caterers and central kitchens. Employers map PWM roles from actual duties. The TCF applies a majority-of-working-time rule for cross-deployed food-service and delivery work. MOM’s guidance also uses actual duties. [MOM’s role guidance](https://www.mom.gov.sg/faq/progressive-wage-model/how-do-i-know-if-my-employees-are-covered-under-the-food-services-pwm)
+
+Other wage rules are distinct inputs. The TCF identifies the Cleaning PWM for in-house dishwashers. MOM also sets occupational PWs for local administrators and drivers at firms employing foreign workers. One food business can therefore contain several role-specific schedules. [Cleaning PWM coverage](https://www.mom.gov.sg/employment-practices/progressive-wage-model/cleaning-sector) · [Occupational PWs for administrators and drivers](https://www.mom.gov.sg/employment-practices/progressive-wage-model/occupational-pws-for-administrators-and-drivers)
+
+Time is part of the rule identity. Government accepted a new TCF schedule in March 2026, with wage steps on 1 July 2026, 2027 and 2028, ending 30 June 2029. A full-time Category A Food/Drink Stall Assistant moves from a $2,080 monthly gross baseline through 30 June 2026 to $2,220 from 1 July. Part-time wages are pro-rated. Overtime carries an additional Employment Act coverage condition. [MOM’s 2026 acceptance](https://www.mom.gov.sg/newsroom/press-releases/2026/0316-government-accepts-tcf-recommendations-on-food-services-pwm-2026-to-2028)
+
+## Existing PolicyOS path and gap
+
+The checked synthesis and follow-up have no Singapore PWM case. `incidence-04` and `mandatefit-03` address legal time and scoped replay. `interactions/frontiers-00` and `vintage-02` inspect the adjacent threshold and legal-source reader. This case adds the employer, premise, worker and duty join.
+
+`policy-engine/src/polisyos/data_forge/domains/legal/source_relation.py::LegalSourceRelationAttestation` binds the cited source, target, scope, use, knowledge time and effective interval. `policy-engine/src/polisyos/runtime/quality/legal_action_applicability.py::execute_legal_action_applicability` stores a finding over a selected Lex corpus, docket, target, `as_of` and `known_at`. `policy-engine/src/polisyos/runtime/quality/legal_action_applicability.py::read_legal_action_applicability` recomputes it. `policy-engine/src/polisyos/runtime/quality/policy_package.py::_legal_reading` requires one exact policy, step, requirement, scope and time match in the current docket. `policy-engine/tests/integration/runtime_quality/test_legal_action_applicability.py::test_later_known_norm_revision_limits_exact_action_and_keeps_prior_history` shows a later source limits the affected action while preserving the earlier read. `policy-engine/tests/integration/runtime_quality/test_legal_action_applicability.py::test_publication_applicability_replay_binds_action_and_refuses_local_authority` checks the publication boundary. The assessment is authoritative only for local scoped legal applicability and excludes publication.
+
+On this inspected route I found no PWM-specific producer or artifact joining a firm’s pass-hiring record, SFA licence holder and premise, worker status and contract, actual duties and time split, and wage-schedule edition. The missing states for this claim are `producer_missing`, `artifact_missing`, `bridge_missing`, `consumer_missing` and `surface_missing`. This finding is bounded to the inspected route.
+
+## Recommendation and discriminator
+
+Reuse the Lex source relation and exact reader contract. Bind the accepted rule edition to SFA licence type, holder and validity, employer pass status and interval, employee residency, contract and site assignment, duty and time split, and the wage, training and overtime schedule. Return a per-worker, per-premise, per-period row with applicability, category, role, rule version, source refs and unresolved predicates. Missing or stale licence or pass evidence maps to `not_established`. Exemption requires affirmative evidence. Public authorities retain licensing, work-pass, wage-setting and enforcement powers. A payment-compliance claim also needs payroll evidence.
+
+The semantic test is proposed and unrun. For one resident full-time stall assistant at a licensed quick-service premise and a pass-hiring firm, changing `as_of` from 30 June to 1 July 2026 changes the baseline from $2,080 to $2,220. Changing only SSIC leaves applicability unchanged. Changing only the premise licence or employer pass-hiring fact changes the relevant gate. Compare the main operator’s worker with an independent stallholder at the neighboring counter. Missing current evidence remains unresolved. An exact 50/50 split leaves majority classification unresolved pending a competent interpretation. Falsify this recommendation if an existing consumer already resolves, replays and exposes these predicates and mixed cases.
+
+## Pattern pass
+
+Relevant patterns are P04/P05/P07/P08/P10/P32/P37. The target is mixed-state composition, scoped authority, versioned rules and distinct time roles, with source-resolved licence, employer and duty predicates. Acceptance is a changed worker result when one gate changes, an unchanged result after an SSIC edit, and `not_established` when evidence is missing. Legal context only. Current compliance advice is outside this note.

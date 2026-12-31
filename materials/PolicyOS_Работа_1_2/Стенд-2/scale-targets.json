@@ -1,0 +1,975 @@
+{
+  "tests/unit/core/contracts/test_resource_policy.py": [
+    "Д49"
+  ],
+  "tests/unit/runtime/http/test_resource_limits.py": [
+    "Д49",
+    "Д67"
+  ],
+  "tests/repo_quality/tools/test_resource_limit_ownership.py": [
+    "Д49",
+    "Д82"
+  ],
+  "tests/unit/runtime/quality/test_workspace_foundry_consumption.py": [
+    "Д49"
+  ],
+  "tests/unit/runtime/http/test_workspace_loop_transition.py": [
+    "Д49"
+  ],
+  "tests/unit/pdc/test_layer2_s2_design_search.py": [
+    "Д49"
+  ],
+  "tests/integration/runtime/http/test_run_design_workspace.py": [
+    "Д49"
+  ],
+  "tests/unit/core/artifacts/test_inventory_resource_profile.py": [
+    "Д49",
+    "Д59"
+  ],
+  "tests/unit/core/artifacts/test_json_structure_bounds.py": [
+    "Д49"
+  ],
+  "tests/unit/runtime/http/test_declared_profile_api_refusal.py": [
+    "Д49"
+  ],
+  "tests/unit/runtime/http/test_declared_profile_refusal.py": [
+    "Д49"
+  ],
+  "tests/unit/core/resources/test_reservation.py": [
+    "Д50"
+  ],
+  "tests/unit/scientist/search/strategies/test_resource_arbiter.py": [
+    "Д50"
+  ],
+  "tests/unit/foundry/methods/backends/test_async_chain_pool.py": [
+    "Д50",
+    "Д57"
+  ],
+  "tests/unit/scientist/orchestration/engine/test_physical_attempt_store.py": [
+    "Д50"
+  ],
+  "tests/unit/common/test_async_tools.py": [
+    "Д50"
+  ],
+  "tests/unit/runtime/http/services/control/test_nl_pipeline_timeout.py": [
+    "Д50",
+    "Д71"
+  ],
+  "tests/unit/runtime/http/test_rest_ingestion_indexed_e2e.py": [
+    "Д50"
+  ],
+  "tests/unit/runtime/quality/test_credal_reference.py": [
+    "Д50"
+  ],
+  "tests/unit/runtime/quality/test_cycle_substrate.py": [
+    "Д50"
+  ],
+  "tests/unit/runtime/quality/test_generation_source.py": [
+    "Д50"
+  ],
+  "tests/unit/runtime/quality/test_grounding_benchmark.py": [
+    "Д50"
+  ],
+  "tests/unit/runtime/quality/test_grounding_phrasing_defense.py": [
+    "Д50"
+  ],
+  "tests/unit/runtime/quality/test_promotion_sequence.py": [
+    "Д50",
+    "Д81"
+  ],
+  "tests/unit/scientist/orchestration/engine/test_node_invocation_timeout_owner.py": [
+    "Д50"
+  ],
+  "tests/unit/scientist/search/strategies/test_bayesian.py": [
+    "Д50"
+  ],
+  "tests/unit/runtime/quality/test_credal_replay.py": [
+    "Д50"
+  ],
+  "tests/integration/runtime/http/test_model_context_request_profile.py": [
+    "Д51"
+  ],
+  "tests/unit/scientist/orchestration/llm/test_context_probe_profile.py": [
+    "Д51"
+  ],
+  "tests/unit/scientist/orchestration/llm/test_request_profile.py": [
+    "Д51"
+  ],
+  "tests/integration/runtime/http/test_context_candidate_v32.py": [
+    "Д51",
+    "Д52"
+  ],
+  "tests/unit/runtime/quality/test_lever_slice_growth.py": [
+    "Д51"
+  ],
+  "apps/runtime-dashboard/src/features/clerk/components/ClerkContextCandidate.test.tsx": [
+    "Д51"
+  ],
+  "tests/integration/runtime/http/test_context_windows_local.py": [
+    "Д52"
+  ],
+  "tests/unit/fabric/connectors/reference/test_rest_json_streaming_growth.py": [
+    "Д53"
+  ],
+  "tests/unit/fabric/ingestion/test_source_progress_scale.py": [
+    "Д53"
+  ],
+  "tests/unit/fabric/ingestion/test_finite_source_owner.py": [
+    "Д53"
+  ],
+  "tests/unit/fabric/ingestion/test_source_rights_batch.py": [
+    "Д53"
+  ],
+  "tests/unit/fabric/connectors/reference/test_rest_json.py": [
+    "Д53"
+  ],
+  "tests/unit/fabric/ingestion/test_private_source.py": [
+    "Д53"
+  ],
+  "tests/integration/fabric/test_http_document_library.py": [
+    "Д53"
+  ],
+  "tests/unit/fabric/test_docs_pipeline.py": [
+    "Д53"
+  ],
+  "tests/unit/fabric/connectors/test_public_facade.py": [
+    "Д53"
+  ],
+  "tests/unit/fabric/connectors/test_connection_state_contract.py": [
+    "Д53"
+  ],
+  "tests/unit/fabric/connectors/test_pool_e02.py": [
+    "Д53"
+  ],
+  "tests/unit/fabric/connectors/test_protocol_compliance.py": [
+    "Д53"
+  ],
+  "tests/unit/fabric/connectors/test_regulator_lifetime_e02.py": [
+    "Д53"
+  ],
+  "tests/unit/fabric/data_plane/test_e02_c_streaming_oracle.py": [
+    "Д53"
+  ],
+  "tests/unit/fabric/data_plane/test_modes.py": [
+    "Д53"
+  ],
+  "tests/unit/fabric/data_plane/test_partition_capture.py": [
+    "Д53"
+  ],
+  "tests/unit/fabric/test_federated_fetch.py": [
+    "Д53"
+  ],
+  "tests/unit/fabric/ingestion/test_batch_dependency_bridge.py": [
+    "Д53"
+  ],
+  "tests/integration/runtime/http/test_nl_source_collection_trace_served.py": [
+    "Д53"
+  ],
+  "tests/unit/fabric/test_data_catalog.py": [
+    "Д54"
+  ],
+  "tests/unit/fabric/test_retrieval_service_catalog.py": [
+    "Д54"
+  ],
+  "tests/unit/scholar/search/test_openalex_provider.py": [
+    "Д54"
+  ],
+  "tests/unit/scholar/search/test_service_jobs_tools.py": [
+    "Д54"
+  ],
+  "tests/unit/scholar/search/test_scoped_search.py": [
+    "Д54"
+  ],
+  "tests/unit/scholar/search/test_providers.py": [
+    "Д54"
+  ],
+  "tests/unit/scholar/test_api_web_bootstrap.py": [
+    "Д54"
+  ],
+  "tests/unit/data_requirement/test_compiler.py": [
+    "Д54"
+  ],
+  "tests/unit/runtime/quality/test_n7_requirement_basis_persistence.py": [
+    "Д54",
+    "Д76"
+  ],
+  "tests/unit/evidence/portfolio/test_effective_independence_graph.py": [
+    "Д55"
+  ],
+  "tests/unit/scientist/cross_graph/test_cross_graph_evidence.py": [
+    "Д55"
+  ],
+  "tests/unit/scientist/nodes/builtins/planning/test_compile_cross_graph_evidence.py": [
+    "Д55",
+    "Д64"
+  ],
+  "tests/unit/foundry/calibration/test_identifiability_response_basis.py": [
+    "Д55"
+  ],
+  "tests/repo_quality/tools/test_layer3_gy_promotion_contract.py": [
+    "Д55"
+  ],
+  "tests/unit/policy_grammar/test_linked_policy_program.py": [
+    "Д56"
+  ],
+  "tests/integration/runtime_quality/test_recursive_graph_scaling.py": [
+    "Д56"
+  ],
+  "tests/unit/scientist/orchestration/engine/test_workflow_spec.py": [
+    "Д56"
+  ],
+  "tests/integration/scientist/orchestration/test_workflow_scale_oracle.py": [
+    "Д57",
+    "Д84"
+  ],
+  "tests/unit/scientist/orchestration/engine/test_parallel_tier_pool.py": [
+    "Д57"
+  ],
+  "tests/unit/scientist/orchestration/engine/test_engine_executor_idempotency.py": [
+    "Д57"
+  ],
+  "tests/unit/runtime/http/services/control/test_workflow_stress_intent.py": [
+    "Д57"
+  ],
+  "tests/integration/scientist/test_checkpoint_resume.py": [
+    "Д58"
+  ],
+  "tests/unit/scientist/orchestration/engine/test_checkpoint.py": [
+    "Д58"
+  ],
+  "tests/unit/scientist/orchestration/engine/test_checkpoint_owner_archive.py": [
+    "Д58",
+    "Д81"
+  ],
+  "tests/unit/scientist/orchestration/engine/test_checkpoint_publication_budget.py": [
+    "Д58"
+  ],
+  "tests/unit/core/artifacts/test_segmented_artifact.py": [
+    "Д59"
+  ],
+  "tests/unit/core/artifacts/test_verified_inventory_cursor.py": [
+    "Д59"
+  ],
+  "tests/unit/core/artifacts/test_verified_inventory_resume.py": [
+    "Д59"
+  ],
+  "tests/unit/core/audit/test_assembler_streaming_trace.py": [
+    "Д59",
+    "Д80"
+  ],
+  "tests/unit/runtime/http/test_inventory_runtime_composition.py": [
+    "Д59"
+  ],
+  "tests/unit/core/artifacts/test_bounded_default_inventory.py": [
+    "Д59"
+  ],
+  "tests/unit/core/artifacts/test_content_bound_handoff.py": [
+    "Д59"
+  ],
+  "tests/unit/core/artifacts/test_streaming_integrity.py": [
+    "Д59"
+  ],
+  "tests/unit/runtime/http/test_artifact_inspector_service.py": [
+    "Д59"
+  ],
+  "tests/unit/runtime/quality/test_generation_cycle.py": [
+    "Д59",
+    "Д64",
+    "Д69",
+    "Д80",
+    "Д81",
+    "Д84"
+  ],
+  "tests/integration/scientist/governance/test_claim_source_rights_dependency_diamond.py": [
+    "Д60"
+  ],
+  "tests/integration/scientist/governance/test_epoch_claim_atomicity.py": [
+    "Д60"
+  ],
+  "tests/unit/scientist/evidence/claims/test_pending_checkpoint_scan.py": [
+    "Д60"
+  ],
+  "tests/unit/scientist/validation/test_epoch_index_scan.py": [
+    "Д60"
+  ],
+  "tests/integration/scientist/governance/test_claim_source_rights_owner.py": [
+    "Д60"
+  ],
+  "tests/unit/scientist/evidence/claims/test_head_index.py": [
+    "Д60"
+  ],
+  "tests/unit/scientist/evidence/claims/test_export.py": [
+    "Д60"
+  ],
+  "tests/unit/runtime/http/test_run_paper_api.py": [
+    "Д60",
+    "Д68"
+  ],
+  "tests/unit/scientist/evidence/claims/test_pending_checkpoint.py": [
+    "Д60"
+  ],
+  "tests/unit/scientist/evidence/claims/test_ledger.py": [
+    "Д60"
+  ],
+  "tests/unit/scientist/methods/causal/test_causal_validity.py": [
+    "Д60"
+  ],
+  "tests/integration/scientist/publishing/test_fenced_publication.py": [
+    "Д60"
+  ],
+  "tests/integration/runtime_quality/test_candidate_mechanism_growth.py": [
+    "Д61"
+  ],
+  "tests/unit/policy_grammar/test_mechanism_candidates.py": [
+    "Д61"
+  ],
+  "tests/unit/policy_grammar/test_authority_program_replay.py": [
+    "Д61",
+    "Д81"
+  ],
+  "tests/integration/runtime_quality/test_design_search_growth_513.py": [
+    "Д62"
+  ],
+  "tests/integration/runtime_quality/test_design_search_n6_cli.py": [
+    "Д62"
+  ],
+  "tests/unit/scientist/search/test_portfolio_paid.py": [
+    "Д62"
+  ],
+  "tests/unit/scientist/search/test_portfolio_resolution.py": [
+    "Д62",
+    "Д78"
+  ],
+  "tests/integration/runtime_quality/test_policy_package.py": [
+    "Д62"
+  ],
+  "tests/integration/runtime_quality/test_policy_package_holder_exchange.py": [
+    "Д62"
+  ],
+  "tests/unit/runtime/quality/test_design_search_capacity_profile.py": [
+    "Д62"
+  ],
+  "tests/unit/scientist/search/test_portfolio_search.py": [
+    "Д62"
+  ],
+  "tests/unit/core/resources/test_subset_counts.py": [
+    "Д62",
+    "Д70"
+  ],
+  "tests/unit/core/resources/test_counts.py": [
+    "Д62",
+    "Д70"
+  ],
+  "tests/unit/foundry/methods/catalog/causal/test_dowhy_worker.py": [
+    "Д63",
+    "Д72"
+  ],
+  "tests/unit/foundry/methods/catalog/causal/test_installed_worker_profile.py": [
+    "Д63"
+  ],
+  "tests/unit/foundry/methods/catalog/causal/test_nuisance_importance_scope.py": [
+    "Д63"
+  ],
+  "tests/unit/foundry/methods/causal/test_worker_process_adapter.py": [
+    "Д63",
+    "Д72"
+  ],
+  "tests/unit/foundry/methods/catalog/causal/test_graph_reconciliation.py": [
+    "Д64"
+  ],
+  "tests/unit/ir/analytics/test_mediation_path_boundaries.py": [
+    "Д64"
+  ],
+  "tests/unit/scientist/nodes/builtins/causal/test_reconcile_causal_graph.py": [
+    "Д64"
+  ],
+  "tests/unit/scientist/methods/causal/test_phase14_causal_ensemble_e2e.py": [
+    "Д64"
+  ],
+  "tests/integration/runtime_quality/test_conditional_transport_candidate_served.py": [
+    "Д64"
+  ],
+  "tests/integration/runtime_quality/test_transport_legal_basis.py": [
+    "Д64",
+    "Д65"
+  ],
+  "tests/unit/scientist/nodes/builtins/causal/test_run_causal_readiness.py": [
+    "Д64"
+  ],
+  "tests/unit/scientist/nodes/builtins/causal/test_resolve_parameters.py": [
+    "Д64"
+  ],
+  "tests/unit/scientist/nodes/builtins/simulate/test_distributional_analysis_justification.py": [
+    "Д64"
+  ],
+  "tests/unit/scientist/nodes/builtins/causal/test_run_causal_ensemble.py": [
+    "Д64"
+  ],
+  "tests/unit/scientist/nodes/builtins/simulate/test_run_distributional_analysis.py": [
+    "Д64"
+  ],
+  "tests/unit/scientist/methods/causal/test_composed_graph_consumers.py": [
+    "Д64"
+  ],
+  "tests/unit/scientist/methods/causal/test_run_causal_ensemble_node.py": [
+    "Д64"
+  ],
+  "tests/unit/scientist/methods/causal/test_run_transportability_node.py": [
+    "Д64"
+  ],
+  "tests/unit/ir/test_causal_ensemble_contract.py": [
+    "Д64"
+  ],
+  "tests/unit/scientist/methods/causal/test_reconcile_causal_graph_node.py": [
+    "Д64"
+  ],
+  "tests/unit/scientist/nodes/builtins/causal/test_resolve_transport.py": [
+    "Д64"
+  ],
+  "tests/unit/scientist/nodes/builtins/causal/test_transport_candidate_graph_source.py": [
+    "Д64"
+  ],
+  "tests/unit/scientist/nodes/builtins/causal/test_transport_resolution_inputs.py": [
+    "Д64"
+  ],
+  "tests/unit/scientist/nodes/builtins/causal/test_transport_candidate_resource_admission.py": [
+    "Д64"
+  ],
+  "tests/unit/scientist/nodes/builtins/causal/test_transport_candidate_work_preflight.py": [
+    "Д64"
+  ],
+  "tests/unit/scientist/nodes/builtins/causal/test_transport_resolution_results.py": [
+    "Д64"
+  ],
+  "tests/unit/scientist/nodes/builtins/causal/test_conditional_transport_candidate_output_budget.py": [
+    "Д64"
+  ],
+  "tests/unit/scientist/nodes/builtins/causal/test_conditional_transport_legal_refusal_hook.py": [
+    "Д64"
+  ],
+  "tests/unit/scientist/methods/causal/test_run_causal_queries_node.py": [
+    "Д64"
+  ],
+  "tests/unit/scientist/nodes/builtins/causal/test_run_causal_queries.py": [
+    "Д64"
+  ],
+  "tests/unit/runtime/quality/test_policy_design_jurisdiction_spine.py": [
+    "Д65"
+  ],
+  "tests/unit/scientist/policy_design/test_policy_verified_nodes.py": [
+    "Д65"
+  ],
+  "tests/unit/scientist/policy_design/test_policy_verified_workflow_e2e.py": [
+    "Д65"
+  ],
+  "apps/runtime-dashboard/src/features/artifacts/bureaucratic/BureaucraticArtifactView.a11y.test.tsx": [
+    "Д65"
+  ],
+  "apps/runtime-dashboard/src/features/artifacts/bureaucratic/BureaucraticArtifactView.test.tsx": [
+    "Д65"
+  ],
+  "tests/unit/fabric/catalog/test_registry_pages.py": [
+    "Д66"
+  ],
+  "tests/unit/runtime/http/services/test_run_index_generation.py": [
+    "Д66"
+  ],
+  "tests/unit/runtime/http/test_runs_api.py": [
+    "Д66"
+  ],
+  "tests/unit/runtime/http/test_artifact_inspector_api.py": [
+    "Д66"
+  ],
+  "tests/unit/runtime/http/test_artifact_surface_safety.py": [
+    "Д66"
+  ],
+  "tests/unit/runtime/http/test_artifact_census_http.py": [
+    "Д66",
+    "Д74"
+  ],
+  "architecture/atlas_surfaces/test_status_retirement_inventory.py": [
+    "Д66"
+  ],
+  "architecture/atlas_surfaces/test_frontend_disposition_register.py": [
+    "Д66"
+  ],
+  "apps/runtime-dashboard/src/features/runs/routes/RunsListPage.test.tsx": [
+    "Д66"
+  ],
+  "apps/runtime-dashboard/src/features/runs/routes/useRunDetailSummary.test.tsx": [
+    "Д66"
+  ],
+  "tests/unit/runtime/http/services/test_run_cursor_leases.py": [
+    "Д66"
+  ],
+  "apps/runtime-dashboard/src/api/hooks/useCompareRuns.test.tsx": [
+    "Д66"
+  ],
+  "apps/runtime-dashboard/src/api/validators.modelInputInventory.test.ts": [
+    "Д66"
+  ],
+  "apps/runtime-dashboard/src/features/runs/compare/CompareCommandDialog.test.tsx": [
+    "Д66"
+  ],
+  "apps/runtime-dashboard/src/features/runs/components/ModelInputUseN5ResultHistory.test.tsx": [
+    "Д66"
+  ],
+  "tests/unit/core/contracts/test_run_model_input_initial_observation.py": [
+    "Д66"
+  ],
+  "tests/unit/runtime/http/routes/test_runs_model_input_use_actions.py": [
+    "Д66"
+  ],
+  "tests/unit/runtime/http/test_model_input_inventory_pages.py": [
+    "Д66"
+  ],
+  "tests/unit/runtime/http/test_model_input_inventory_postgres.py": [
+    "Д66"
+  ],
+  "tests/unit/runtime/http/test_run_compare_api.py": [
+    "Д66"
+  ],
+  "tests/unit/runtime/quality/test_generic_initial_frontier_candidate_lookup.py": [
+    "Д66"
+  ],
+  "apps/runtime-dashboard/src/api/hooks/runQueries.test.tsx": [
+    "Д66"
+  ],
+  "apps/runtime-dashboard/src/api/hooks/useRuns.cache.test.ts": [
+    "Д66"
+  ],
+  "tests/unit/runtime/http/test_error_semantics.py": [
+    "Д66"
+  ],
+  "apps/runtime-dashboard/src/shared/i18n/parity.test.ts": [
+    "Д66"
+  ],
+  "apps/runtime-dashboard/src/api/governedQueryPolicy.test.ts": [
+    "Д66"
+  ],
+  "architecture/atlas_surfaces/test_atlas_enforcement.py": [
+    "Д66",
+    "Д82"
+  ],
+  "tests/unit/scientist/orchestration/engine/test_convergence.py": [
+    "Д67"
+  ],
+  "tests/unit/scientist/orchestration/engine/test_convergence_c49.py": [
+    "Д67"
+  ],
+  "tests/unit/scientist/orchestration/engine/test_iteration_state_machine.py": [
+    "Д67"
+  ],
+  "tests/unit/scientist/orchestration/llm/test_llm_cycle_preflight.py": [
+    "Д67"
+  ],
+  "tests/unit/runtime/http/test_nl_pipeline_materialization.py": [
+    "Д67"
+  ],
+  "tests/integration/runtime/http/test_control_job_iteration_resume_readback.py": [
+    "Д67"
+  ],
+  "tests/unit/fabric/data_plane/test_epoch_source_progress.py": [
+    "Д68"
+  ],
+  "tests/unit/fabric/data_plane/test_processing_guarantees.py": [
+    "Д68"
+  ],
+  "tests/unit/fabric/data_plane/test_streaming_accounting.py": [
+    "Д68"
+  ],
+  "tests/unit/foundry/agent_sim/test_population.py": [
+    "Д69"
+  ],
+  "tests/unit/foundry/execute/mechanisms/test_registered_agent_slot.py": [
+    "Д69"
+  ],
+  "tests/unit/foundry/execute/test_model_state_execution_dispatch.py": [
+    "Д69"
+  ],
+  "tests/unit/foundry/execute/test_model_state_patching.py": [
+    "Д69"
+  ],
+  "tests/unit/foundry/runtime/test_model_state_slots.py": [
+    "Д69"
+  ],
+  "tests/unit/runtime/quality/test_world_model_record.py": [
+    "Д69"
+  ],
+  "tests/unit/foundry/test_model_state_slot_facade.py": [
+    "Д69"
+  ],
+  "tests/unit/foundry/runtime/test_registered_agent_slot_graph_delta.py": [
+    "Д69"
+  ],
+  "tests/unit/foundry/contracts/test_state_contracts.py": [
+    "Д69"
+  ],
+  "tests/unit/foundry/data_plane/test_bindings.py": [
+    "Д69"
+  ],
+  "tests/unit/runtime/quality/test_n5_modelwise_program_comparison.py": [
+    "Д69"
+  ],
+  "tests/unit/foundry/agent_sim/test_wiring.py": [
+    "Д69"
+  ],
+  "tests/unit/foundry/runtime/test_executor_snapshots.py": [
+    "Д69"
+  ],
+  "tests/unit/foundry/methods/test_patch_contracts.py": [
+    "Д69"
+  ],
+  "tests/unit/runtime/quality/test_n5_quota_intake.py": [
+    "Д69",
+    "Д71"
+  ],
+  "tests/unit/foundry/data_plane/test_bindings_multiscale.py": [
+    "Д69"
+  ],
+  "tests/unit/foundry/runtime/test_execute_input_bindings.py": [
+    "Д69"
+  ],
+  "tests/unit/foundry/methods/catalog/causal/test_hte_importance_sampling.py": [
+    "Д70"
+  ],
+  "tests/unit/foundry/methods/catalog/ml/test_shift_diagnostics.py": [
+    "Д70"
+  ],
+  "tests/unit/scientist/validation/test_fairness_audit.py": [
+    "Д70"
+  ],
+  "tests/integration/scientist/orchestration/test_gateway_route_budget_race.py": [
+    "Д71"
+  ],
+  "tests/unit/scientist/orchestration/engine/test_budget_compute_reservations.py": [
+    "Д71"
+  ],
+  "tests/unit/scientist/orchestration/engine/test_budget_physical_scope.py": [
+    "Д71"
+  ],
+  "tests/unit/scientist/orchestration/llm/test_dispatch_budget.py": [
+    "Д71"
+  ],
+  "tests/unit/scientist/orchestration/llm/test_fallback_router.py": [
+    "Д71"
+  ],
+  "tests/integration/runtime_quality/test_b10_alternative_candidate_served.py": [
+    "Д71"
+  ],
+  "tests/unit/scientist/orchestration/llm/test_factory.py": [
+    "Д71"
+  ],
+  "tests/unit/runtime/quality/test_benchmark_universality_assurance_accounting.py": [
+    "Д71"
+  ],
+  "tests/unit/foundry/methods/catalog/econometrics/test_ruptures_worker.py": [
+    "Д72"
+  ],
+  "tests/unit/remediation/test_res_03.py": [
+    "Д72"
+  ],
+  "tests/integration/runtime_quality/test_recursive_n5_capacity_frontier.py": [
+    "Д72"
+  ],
+  "tests/unit/runtime/http/test_recursive_graph_budget_profile.py": [
+    "Д72"
+  ],
+  "tests/unit/foundry/methods/catalog/econometrics/test_advanced.py": [
+    "Д72"
+  ],
+  "workers/ruptures-1110/tests/test_worker_protocol.py": [
+    "Д72"
+  ],
+  "tests/unit/runtime/http/services/control/test_stress_launch_idempotency.py": [
+    "Д73"
+  ],
+  "tests/unit/runtime/http/test_e2e_ingestion.py": [
+    "Д73"
+  ],
+  "tests/unit/runtime/http/test_mutation_response_capacity.py": [
+    "Д73"
+  ],
+  "tests/unit/runtime/http/test_scoped_mutation_intents.py": [
+    "Д73"
+  ],
+  "apps/runtime-dashboard/src/api/hooks/useControlPreAdmissionRecovery.test.tsx": [
+    "Д73"
+  ],
+  "apps/runtime-dashboard/src/api/hooks/mutationHooks.test.tsx": [
+    "Д73"
+  ],
+  "apps/runtime-dashboard/src/api/controlPreAdmissionRecovery.test.ts": [
+    "Д73"
+  ],
+  "apps/runtime-dashboard/src/features/runs/routes/LaunchedNlRun.test.tsx": [
+    "Д73"
+  ],
+  "tests/unit/runtime/http/test_auth_api.py": [
+    "Д73"
+  ],
+  "tests/unit/runtime/http/test_control_api.py": [
+    "Д73"
+  ],
+  "tests/unit/runtime/test_mutation_policy.py": [
+    "Д73"
+  ],
+  "apps/runtime-dashboard/src/features/clerk/hooks/useClerkNlRun.test.tsx": [
+    "Д73"
+  ],
+  "apps/runtime-dashboard/src/features/composer/routes/LaunchRunPage.test.tsx": [
+    "Д73"
+  ],
+  "tests/unit/runtime/http/test_control_job_execution_intent.py": [
+    "Д73"
+  ],
+  "tests/unit/runtime/http/test_artifact_handoff.py": [
+    "Д74"
+  ],
+  "tests/unit/runtime/http/test_bounded_artifact_egress.py": [
+    "Д74"
+  ],
+  "tests/unit/runtime/http/test_decision_grade_segmented_delivery.py": [
+    "Д74"
+  ],
+  "tests/unit/runtime/http/test_raw_artifact_admission_bounds.py": [
+    "Д74"
+  ],
+  "tests/unit/runtime/http/test_segmented_decision_selection.py": [
+    "Д74"
+  ],
+  "tests/unit/runtime/http/test_decision_grade_http_delivery_guard.py": [
+    "Д74"
+  ],
+  "tests/unit/runtime/http/test_artifact_census_guard.py": [
+    "Д74"
+  ],
+  "tests/unit/runtime/http/test_temporary_artifact_grants.py": [
+    "Д74"
+  ],
+  "tests/unit/core/artifacts/test_multi_tenant_shared_cas.py": [
+    "Д74"
+  ],
+  "tests/unit/scientist/orchestration/orchestrator/test_decision_grade_compiler.py": [
+    "Д74"
+  ],
+  "apps/runtime-dashboard/e2e/journeys/ux11-bureaucratic-export.spec.ts": [
+    "Д74"
+  ],
+  "apps/runtime-dashboard/src/api/hooks/useBureaucraticRender.test.tsx": [
+    "Д74"
+  ],
+  "tests/unit/runtime/http/test_public_export.py": [
+    "Д74"
+  ],
+  "tests/repo_quality/tools/test_compilation_truthfulness.py": [
+    "Д75"
+  ],
+  "tests/repo_quality/tools/test_domain_coverage_breadth.py": [
+    "Д75"
+  ],
+  "tests/repo_quality/tools/test_w12d_universal_outcome_corpus_run.py": [
+    "Д75"
+  ],
+  "tests/unit/ir/governance/test_temporal_formula_preflight.py": [
+    "Д75"
+  ],
+  "tests/unit/obligation_graph/test_component_scoped_compiler.py": [
+    "Д75"
+  ],
+  "tests/integration/obligation_graph/test_unverified_source_lifecycle.py": [
+    "Д75"
+  ],
+  "tests/unit/runtime/quality/test_obligation_unverified_consumer.py": [
+    "Д75"
+  ],
+  "tests/repo_quality/tools/test_w12b_compilation_truthfulness_audit.py": [
+    "Д75"
+  ],
+  "tests/repo_quality/tools/test_w12c_domain_coverage_critic_diversity_audit.py": [
+    "Д75",
+    "Д80"
+  ],
+  "tests/repo_quality/tools/test_policy_design_case_local_validation_ladder.py": [
+    "Д75"
+  ],
+  "tests/unit/data_requirement/test_pi_domain_binding.py": [
+    "Д76"
+  ],
+  "tests/unit/data_requirement/test_scenario_domain_identity.py": [
+    "Д76"
+  ],
+  "tests/unit/ir/governance/test_candidate_domain_selection.py": [
+    "Д76"
+  ],
+  "tests/unit/scientist/agent/test_formalizer_domain_identity.py": [
+    "Д76"
+  ],
+  "tests/unit/data_requirement/test_grammar_scope_bridge.py": [
+    "Д76"
+  ],
+  "tests/unit/runtime/quality/test_pi_requirement_bridge.py": [
+    "Д76"
+  ],
+  "tests/repo_quality/tools/test_compiled_pdc_graph_smoke.py": [
+    "Д76"
+  ],
+  "tests/repo_quality/tools/test_outcome_corpus_first_pass.py": [
+    "Д76"
+  ],
+  "tests/repo_quality/tools/test_pdc_graph_consumer_contract.py": [
+    "Д76"
+  ],
+  "tests/repo_quality/tools/test_policy_design_case_contract_fixtures.py": [
+    "Д76"
+  ],
+  "tests/repo_quality/tools/test_universal_compilation_smoke.py": [
+    "Д76"
+  ],
+  "tests/unit/ir/kernel/test_method_metric_contracts.py": [
+    "Д77"
+  ],
+  "tests/unit/ir/test_geo_registry_transitions.py": [
+    "Д77"
+  ],
+  "tests/unit/scientist/nodes/builtins/decide/test_policy_runtime_method_metrics.py": [
+    "Д77"
+  ],
+  "tests/unit/runtime/quality/test_policy_package_mandate_lattice.py": [
+    "Д77",
+    "Д79"
+  ],
+  "tests/unit/runtime/quality/test_duration_preserving_recording.py": [
+    "Д77",
+    "Д84"
+  ],
+  "tests/integration/runtime_quality/test_native_composition_capacity.py": [
+    "Д78"
+  ],
+  "tests/unit/ir/test_portfolio_joint_resources.py": [
+    "Д78"
+  ],
+  "tests/unit/runtime/quality/test_composition_capacity.py": [
+    "Д78"
+  ],
+  "tests/unit/runtime/quality/test_policy_package_work.py": [
+    "Д78"
+  ],
+  "tests/integration/runtime_quality/test_joint_portfolio_comparison.py": [
+    "Д78",
+    "Д79"
+  ],
+  "tests/integration/runtime_quality/test_joint_portfolio_triple.py": [
+    "Д78",
+    "Д79"
+  ],
+  "tests/unit/runtime/quality/test_joint_simulation_horizon.py": [
+    "Д79",
+    "Д84"
+  ],
+  "tests/integration/runtime_quality/test_policy_package_portfolio_bridge.py": [
+    "Д79"
+  ],
+  "tests/integration/runtime/http/test_bureaucratic_docx.py": [
+    "Д80"
+  ],
+  "tests/unit/runtime/http/test_bureaucratic_export_scope.py": [
+    "Д80"
+  ],
+  "tests/unit/runtime/http/test_bureaucratic_render_scope.py": [
+    "Д80"
+  ],
+  "tests/unit/runtime/http/test_bureaucratic_rendering_api.py": [
+    "Д80"
+  ],
+  "apps/runtime-dashboard/src/features/runs/domain/publicationPacket.test.ts": [
+    "Д80"
+  ],
+  "apps/runtime-dashboard/src/features/runs/components/PublicationPacketPanel.test.tsx": [
+    "Д80"
+  ],
+  "apps/runtime-dashboard/src/features/runs/routes/tabs/OverviewTab.test.tsx": [
+    "Д80"
+  ],
+  "apps/runtime-dashboard/e2e/journeys/ux12-bureaucratic-draft-editor.spec.ts": [
+    "Д80"
+  ],
+  "apps/runtime-dashboard/src/features/artifacts/bureaucratic/BureaucraticDraftEditor.test.tsx": [
+    "Д80"
+  ],
+  "tests/unit/core/components/test_cli_audit.py": [
+    "Д80"
+  ],
+  "tests/unit/runtime/quality/test_s8_blocked_generation_owner.py": [
+    "Д80"
+  ],
+  "tests/unit/scientist/methods/backtesting/test_backtesting.py": [
+    "Д81"
+  ],
+  "tests/unit/remediation/test_cyc_02.py": [
+    "Д81"
+  ],
+  "tests/unit/foundry/runtime/test_executor_runtime_semantics.py": [
+    "Д81"
+  ],
+  "tests/integration/foundry/test_candidate_frame_capacity_bridge.py": [
+    "Д83"
+  ],
+  "tests/unit/ir/governance/test_problem_frame_capacity.py": [
+    "Д83"
+  ],
+  "tests/unit/ir/governance/test_problem_frame_capacity_scope.py": [
+    "Д83"
+  ],
+  "tests/unit/ir/trinity/test_problem_frame_parts.py": [
+    "Д83"
+  ],
+  "tests/unit/scientist/cross_graph/test_problem_frame_link_gate.py": [
+    "Д83"
+  ],
+  "tests/unit/scientist/policy_design/test_phase3_frame_capacity.py": [
+    "Д83"
+  ],
+  "tests/integration/runtime/test_coordinated_policy_scale.py": [
+    "Д84"
+  ],
+  "tests/integration/runtime_quality/test_multi_region_program.py": [
+    "Д84"
+  ],
+  "tests/integration/runtime_quality/test_policy_package_work_profile.py": [
+    "Д84"
+  ],
+  "tests/unit/runtime/quality/test_multi_region_program.py": [
+    "Д84"
+  ],
+  "tests/unit/runtime/quality/test_policy_package_work_receipt.py": [
+    "Д84"
+  ],
+  "tests/integration/runtime/http/test_policy_target_service_identity.py": [
+    "Д84"
+  ],
+  "tests/unit/runtime/http/services/control/test_context_policy_target.py": [
+    "Д84"
+  ],
+  "tests/unit/runtime/http/services/control/test_policy_target_audience.py": [
+    "Д84"
+  ],
+  "tests/unit/runtime/quality/test_native_package_exact_counts.py": [
+    "Д84"
+  ],
+  "tests/unit/tools/ops_runners/test_local_json_input.py": [
+    "Д84"
+  ],
+  "tests/integration/runtime_frontend/test_capability_discovery_free_growth.py": [
+    "Д84"
+  ],
+  "tests/unit/runtime/http/test_control_llm_queue.py": [
+    "Д84"
+  ],
+  "tests/unit/tools/ops_runners/test_scientist_input_limits.py": [
+    "Д84"
+  ],
+  "tests/unit/tools/ops_runners/test_lifecycle_input_limits.py": [
+    "Д84"
+  ]
+}

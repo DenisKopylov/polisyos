@@ -418,8 +418,41 @@ def test_selected_worker_replays_graph_with_observation_source(
     monkeypatch.setenv("POLISYOS_DOWHY_WORKER_PYTHON", worker)
     rng = np.random.default_rng(9)
     z = rng.normal(size=300)
-    x = 0.8 * z + rng.normal(0.0, 0.2, size=300)
+    x = rng.binomial(1, 1 / (1 + np.exp(-0.8 * z)))
     y = 1.1 * x + z + rng.normal(0.0, 0.2, size=300)
+    report, source = _source_bound_graph_report(admit_causal_evaluation, x, y, z)
+    assert report.status == EstimationStatus.SUCCESS, report.status_reason
+    beta = np.linalg.lstsq(np.column_stack([np.ones(len(x)), x, z]), y, rcond=None)[0]
+    assert report.point_estimate == pytest.approx(beta[1], abs=1e-10)
+    assert report.metadata["worker"]["source"]["artifact_ref"] == source.model_dump(mode="json")
+
+
+@pytest.mark.parametrize("exposure", ["continuous", "only_control", "only_treated", "third_arm"])
+def test_selected_worker_refuses_unavailable_binary_contrast_before_launch(
+    admit_causal_evaluation, monkeypatch, exposure: str
+) -> None:
+    """Incompatible observations cannot turn into an apparent numerical failure."""
+    monkeypatch.delenv("POLISYOS_DOWHY_WORKER_PYTHON", raising=False)
+    rng = np.random.default_rng(9)
+    z = rng.normal(size=300)
+    if exposure == "continuous":
+        x = 0.8 * z + rng.normal(0.0, 0.2, size=300)
+    elif exposure == "third_arm":
+        x = np.arange(len(z)) % 3
+    else:
+        x = np.full(len(z), int(exposure == "only_treated"))
+    y = 1.1 * x + z + rng.normal(0.0, 0.2, size=300)
+    report, _ = _source_bound_graph_report(admit_causal_evaluation, x, y, z)
+    assert report.status == EstimationStatus.INPUT_INVALID, report.status_reason
+    assert report.point_estimate is None
+    assert report.metadata["capability"] == "worker_binding_refused"
+    assert "both binary treatment arms" in str(report.status_reason)
+    assert "worker" not in report.metadata
+
+
+def _source_bound_graph_report(
+    admit_causal_evaluation, x: np.ndarray, y: np.ndarray, z: np.ndarray
+) -> tuple[CausalEffectReport, ArtifactRef]:
     data = GraphCausalData(
         data=np.column_stack([x, y, z]),
         column_names=["X", "Y", "Z"],
@@ -443,10 +476,7 @@ def test_selected_worker_replays_graph_with_observation_source(
     assert outcome.status == "ok", outcome.error
     ref = outcome.state.artifacts_index[ARTIFACT_CAUSAL_REPORT_REF]
     report = CausalEffectReport.model_validate(from_canonical_bytes(ctx.store.get_bytes(ref)))
-    assert report.status == EstimationStatus.SUCCESS, report.status_reason
-    beta = np.linalg.lstsq(np.column_stack([np.ones(len(x)), x, z]), y, rcond=None)[0]
-    assert report.point_estimate == pytest.approx(beta[1], abs=1e-10)
-    assert report.metadata["worker"]["source"]["artifact_ref"] == source.model_dump(mode="json")
+    return report, source
 
 
 def test_causal_evaluation_node_wires_query_treatment_and_sutva_risk(

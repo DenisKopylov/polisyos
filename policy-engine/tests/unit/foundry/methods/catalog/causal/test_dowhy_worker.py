@@ -297,6 +297,39 @@ def test_actual_dowhy_adapter_reserves_memory_and_persists_verified_receipt(tmp_
         )
 
 
+@pytest.mark.parametrize("mismatch", ["continuous", "treatment", "outcome", "same_column"])
+def test_source_contrast_is_checked_before_launch_and_on_replay(tmp_path, monkeypatch, mismatch):
+    """The same unsupported contrast must fail before capacity or receipt checks."""
+    data = dgp(n=12)
+    if mismatch == "continuous":
+        data.data[0, 0] = 0.5
+    if mismatch == "same_column":
+        data = data.model_copy(update={"outcome": data.treatment})
+    store, ref = admit(tmp_path, data)
+    payload = {"treatment": data.treatment, "outcome": data.outcome}
+    if mismatch in {"treatment", "outcome"}:
+        payload[mismatch] = "X"
+    reason = "both binary treatment arms" if mismatch == "continuous" else "bound treatment/outcome"
+    monkeypatch.setattr(
+        bridge._worker_process,
+        "observe_available_worker_memory",
+        lambda: pytest.fail("the incompatible contrast reached capacity admission"),
+    )
+    with (
+        bridge.worker_execution_context(store=store, source_ref=ref),
+        pytest.raises(bridge.WorkerBindingError, match=reason),
+    ):
+        bridge.run_worker(operation="linear_ate", state=data, payload=payload, seed=9)
+    response = {
+        "operation": "linear_ate",
+        "parent_observed": {"request_binding": {"seed": 9, "payload": payload}},
+    }
+    with pytest.raises(bridge.WorkerBindingError, match=reason):
+        bridge.validate_persisted_worker_response(
+            response=response, state=data, store=store, source_ref=ref
+        )
+
+
 def test_persisted_worker_consumer_requires_parent_resource_preflight(tmp_path):
     data = dgp(n=12)
     store, source = admit(tmp_path, data)

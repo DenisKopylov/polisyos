@@ -407,19 +407,37 @@ def _bound_request(
         ) from exc
     if _digest(source_state.model_dump(mode="json")) != _digest(state.model_dump(mode="json")):
         raise WorkerBindingError("actual method input differs from the resolved source rows/graph")
-    matrix = state.data.tolist()
     columns = list(state.column_names)
-    rows = [f"{context.source_ref.artifact_id}:{i}" for i in range(len(matrix))]
     parameters = dict(payload)
     if operation == "linear_ate":
         graph = {"representation": "dot", "payload": state.graph_dot}
         if not isinstance(state.graph_dot, str) or not state.graph_dot.strip():
             raise WorkerBindingError("selected DoWhy profile requires an explicit bound DOT graph")
+        if (
+            state.treatment == state.outcome
+            or parameters.get("treatment", state.treatment) != state.treatment
+            or parameters.get("outcome", state.outcome) != state.outcome
+        ):
+            raise WorkerBindingError("selected contrast differs from the bound treatment/outcome")
+        # This profile estimates a 0-to-1 contrast. Keep the shared graph type
+        # general and reject unsupported data before materializing worker rows.
+        seen_control = seen_treated = False
+        for value in state.data[:, columns.index(state.treatment)]:
+            if value == 0:
+                seen_control = True
+            elif value == 1:
+                seen_treated = True
+            else:
+                raise WorkerBindingError("both binary treatment arms required (0 and 1 only)")
+        if not (seen_control and seen_treated):
+            raise WorkerBindingError("both binary treatment arms required (0 and 1 only)")
     elif operation == "gcm_fit":
         graph = {"representation": "dag", "payload": parameters.pop("graph")}
     else:
         raise WorkerBindingError("unsupported worker operation")
     graph["sha256"] = _digest(graph["payload"])
+    matrix = state.data.tolist()
+    rows = [f"{context.source_ref.artifact_id}:{i}" for i in range(len(matrix))]
     request = {
         "schema": _REQUEST_SCHEMA,
         "profile": PROFILE_ID,

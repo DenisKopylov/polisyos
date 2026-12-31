@@ -1988,10 +1988,14 @@ def _run_activated_held_out_stock_scenario(
                     f"?manifest_profile_sha256={selected_result_ref.manifest_profile_sha256}"
                 )
                 raw_headers = {**read_headers(), "Accept": "application/octet-stream"}
-                # Structural capacity is evaluated before the owner can read the subject.
-                # Exercise both refusals on the same selected bytes. Each lexical element
-                # must consume at least one byte, so the manifest bounds the second probe.
-                result_size = fresh.get_manifest(selected_result_ref).byte_size
+                # The exact manifest grants a scoped view, not publication authority.
+                # At least one byte is required per JSON element, so use the actual
+                # byte count to reach the independent authority decision.
+                result_manifest = fresh.get_manifest(selected_result_ref)
+                assert result_manifest.tenant_context is not None
+                assert result_manifest.tenant_context.tenant_id == served.TENANT
+                assert result_manifest.tenant_context.cell_id == served.CELL
+                result_size = result_manifest.byte_size
                 with monkeypatch.context() as capacity:
                     capacity.setenv("POLISYOS_RUNTIME_RAW_JSON_MAX_ELEMENTS", "1")
                     limited = reader.get(result_url, headers=raw_headers)
@@ -2000,8 +2004,32 @@ def _run_activated_held_out_stock_scenario(
                     assert limited.json()["extensions"]["observed_payload_bytes"] == result_size
                     capacity.setenv("POLISYOS_RUNTIME_RAW_JSON_MAX_ELEMENTS", str(result_size))
                     result_content = reader.get(result_url, headers=raw_headers)
-                assert result_content.status_code == 403, result_content.text
-                assert result_content.json()["code"] == "artifact_tenant_unscoped"
+                assert result_content.status_code == 409, result_content.text
+                conflict = result_content.json()
+                assert conflict["code"] == "authority_surface_admission_blocked"
+                decision = conflict["extensions"]["authority_surface_decision"]
+                assert decision["surface"] == "artifact"
+                assert decision["purpose"] == "runtime_closeout_authority"
+                assert decision["integrity_status"] == "verified"
+                assert decision["status"] == "blocked" and decision["blocking"] is True
+                assert decision["reason"] == "authority_surface_signal_missing"
+                assert decision["consumed_authority_boundary"] is False
+
+                # A digest alone still requires a tenant link in the run index.
+                # Pick a distinct, unindexed artifact for this denial, regardless
+                # of whether the selected result is also indexed by the core run.
+                orphan = fresh.put_json(
+                    {"test": "unindexed-result", "job": action_job_id},
+                    PutOptions(kind="test.acquisition.unindexed", media_type="application/json"),
+                )
+                context = reader.app.state.runtime_container.runtime_api_context
+                assert not context.allow_unscoped_artifacts
+                assert not context.run_index.get_artifact_tenants(str(orphan.artifact_id))
+                unscoped = reader.get(
+                    f"/api/v1/artifacts/{orphan.artifact_id}/content", headers=raw_headers
+                )
+                assert unscoped.status_code == 403, unscoped.text
+                assert unscoped.json()["code"] == "artifact_tenant_unscoped"
             reader_control = reader.app.state.runtime_container.control_service
             reservations_before_binding_controls = reader_control.llm_producer_settlement_store._ledger.snapshot().invocation_reservations
             action_before_binding_controls = reader_control._control_store.get_job(action_job_id)

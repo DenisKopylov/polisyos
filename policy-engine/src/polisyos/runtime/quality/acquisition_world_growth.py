@@ -8371,12 +8371,20 @@ class AcquisitionWorldGrowthBridge:
                     budget_state=reentry_budget_state,
                     reentry_budget_scope=native_budget_window.scope,
                 )
-            controller_kwargs: dict[str, object] = {}
-            if native_budget_observer is not None:
-                controller_kwargs["_producer_budget_reconciler"] = native_budget_observer
             ordinary_budget_observer = ordinary_budget[2] if ordinary_budget is not None else None
-            if ordinary_budget_observer is not None:
-                controller_kwargs["_producer_budget_reconciler"] = ordinary_budget_observer
+            budget_observer = (
+                ordinary_budget_observer
+                if ordinary_budget_observer is not None
+                else native_budget_observer
+            )
+            controller_context = None
+            selected_configuration = None
+            selected_port = None
+            generic_admission_owner = None
+            generic_handoff = None
+            generic_currentness = None
+            candidate_handoff = None
+            candidate_currentness = None
             native_reentry_coordinator = None
             if native_collections:
                 context, handoff, context_owner, currentness_resolver = (
@@ -8405,26 +8413,16 @@ class AcquisitionWorldGrowthBridge:
                         handoff=handoff,
                         collection_ref=native_collections[0],
                     )
-                    controller_kwargs.update(
-                        {
-                            "cycle_substrate_context": context,
-                            "generic_cycle_simulation_admission_owner": (
-                                self._source_control_service._generic_cycle_simulation_admission_owner
-                            ),
-                            "generic_cycle_simulation_handoff": handoff,
-                            "generic_cycle_simulation_currentness_resolver": currentness_resolver,
-                            "_prepared_n5_configuration": prepared_n5_configuration,
-                        }
+                    generic_admission_owner = (
+                        self._source_control_service._generic_cycle_simulation_admission_owner
                     )
+                    generic_handoff = handoff
+                    generic_currentness = currentness_resolver
                 else:
-                    controller_kwargs.update(
-                        {
-                            "cycle_substrate_context": context,
-                            "candidate_simulation_handoff": handoff,
-                            "candidate_simulation_currentness_resolver": currentness_resolver,
-                            "_prepared_n5_configuration": prepared_n5_configuration,
-                        }
-                    )
+                    candidate_handoff = handoff
+                    candidate_currentness = currentness_resolver
+                controller_context = context
+                selected_configuration = prepared_n5_configuration
                 if native_context is not None:
                     if (
                         type(native_context) is not CandidateN5NativeContext
@@ -8438,7 +8436,7 @@ class AcquisitionWorldGrowthBridge:
                         artifact_store=self.artifact_store,
                         currentness_resolver=currentness_resolver,
                     )
-                    controller_kwargs["simulation_port"] = native_context.port
+                    selected_port = native_context.port
             elif refresh is not None:
                 context, handoff, context_owner, currentness_resolver = (
                     self._candidate_world_context_handoff(
@@ -8450,13 +8448,10 @@ class AcquisitionWorldGrowthBridge:
                         n5_execution_configuration=prepared_n5_configuration,
                     )
                 )
-                controller_kwargs = {
-                    **controller_kwargs,
-                    "cycle_substrate_context": context,
-                    "candidate_simulation_handoff": handoff,
-                    "candidate_simulation_currentness_resolver": currentness_resolver,
-                    "_prepared_n5_configuration": prepared_n5_configuration,
-                }
+                controller_context = context
+                selected_configuration = prepared_n5_configuration
+                candidate_handoff = handoff
+                candidate_currentness = currentness_resolver
                 if native_context is not None:
                     if (
                         type(native_context) is not CandidateN5NativeContext
@@ -8471,7 +8466,7 @@ class AcquisitionWorldGrowthBridge:
                         artifact_store=self.artifact_store,
                         currentness_resolver=currentness_resolver,
                     )
-                    controller_kwargs["simulation_port"] = native_context.port
+                    selected_port = native_context.port
             if ordinary_budget is None:
                 self._native_derivation_reentry_readiness(
                     closure=closure,
@@ -8487,7 +8482,15 @@ class AcquisitionWorldGrowthBridge:
                 # N4 proposal. It has no grant for another paid generation.
                 model_id=model if ordinary_budget is None else None,
                 promotion_runtime=self.promotion_runtime,
-                **controller_kwargs,
+                _producer_budget_reconciler=budget_observer,
+                cycle_substrate_context=controller_context,
+                simulation_port=selected_port,
+                _prepared_n5_configuration=selected_configuration,
+                generic_cycle_simulation_admission_owner=generic_admission_owner,
+                generic_cycle_simulation_handoff=generic_handoff,
+                generic_cycle_simulation_currentness_resolver=generic_currentness,
+                candidate_simulation_handoff=candidate_handoff,
+                candidate_simulation_currentness_resolver=candidate_currentness,
             )
             if refresh is not None or native_collections:
                 if (
@@ -11450,12 +11453,8 @@ class AcquisitionWorldGrowthBridge:
                 candidate_simulation_handoff=selected_world.handoff,
                 candidate_simulation_currentness_resolver=selected_world.currentness_resolver,
                 _producer_budget_reconciler=observer,
-                **({"simulation_port": native_context.port} if native_context is not None else {}),
-                **(
-                    {"_prepared_n5_configuration": prepared_n5_configuration}
-                    if prepared_n5_configuration is not None
-                    else {}
-                ),
+                simulation_port=native_context.port if native_context is not None else None,
+                _prepared_n5_configuration=prepared_n5_configuration,
             )
             if recover_before_work:
                 self._require_candidate_reentry_before_physical_work(observer, window)

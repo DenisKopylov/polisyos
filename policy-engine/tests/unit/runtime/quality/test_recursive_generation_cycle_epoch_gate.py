@@ -1232,18 +1232,29 @@ def _assert_constructor_contract(
     assert ambiguous == ()
     expected_production = {
         (
-            "polisyos.runtime.quality.acquisition_world_growth",
-            "src/polisyos/runtime/quality/acquisition_world_growth.py",
-            "AcquisitionWorldGrowthBridge.resume",
+            "polisyos.runtime.http.services.control.generation_cycle",
+            "src/polisyos/runtime/http/services/control/generation_cycle.py",
+            "compile_and_run_recursive_generation_cycle",
             "polisyos.runtime.quality.generation_cycle.GenerationCycleController",
             frozenset(
                 {
                     "repo_root",
-                    "model_id",
-                    "promotion_runtime",
                     "cycle_substrate_context",
-                    "candidate_simulation_handoff",
-                    "candidate_simulation_currentness_resolver",
+                    "eval_safety_verifier",
+                    "candidate_cycle_verified_nl_job_scope",
+                    "generic_cycle_simulation_handoff",
+                    "fastlane_resolution_policy",
+                    "generation_port",
+                    "_producer_budget_reconciler",
+                    "candidate_cycle_context_artifact_owner",
+                    "artifact_store",
+                    "catalog_serving_source",
+                    "catalog_run_profile",
+                    "model_id",
+                    "generic_cycle_simulation_admission_owner",
+                    "generic_cycle_simulation_currentness_resolver",
+                    "promotion_runtime",
+                    "physical_n5_budget_scope",
                 }
             ),
         ),
@@ -1262,6 +1273,150 @@ def _assert_constructor_contract(
                     "catalog_run_profile",
                     "measurement_root_execution_binding",
                     "catalog_serving_source",
+                    "capability_resolver",
+                    "fastlane_resolution_policy",
+                    "native_derivation_planning_selector",
+                }
+            ),
+        ),
+        (
+            "polisyos.runtime.http.services.model_input_successor_action",
+            "src/polisyos/runtime/http/services/model_input_successor_action.py",
+            "run_native_model_input_use_action",
+            "polisyos.runtime.quality.generation_cycle.GenerationCycleController",
+            frozenset(
+                {
+                    "repo_root",
+                    "_producer_budget_reconciler",
+                    "cycle_substrate_context",
+                    "catalog_serving_source",
+                    "generic_cycle_simulation_admission_owner",
+                    "generic_cycle_simulation_currentness_resolver",
+                    "promotion_runtime",
+                    "generic_cycle_simulation_handoff",
+                }
+            ),
+        ),
+        (
+            "polisyos.runtime.quality.acquisition_evaluation_dispatch",
+            "src/polisyos/runtime/quality/acquisition_evaluation_dispatch.py",
+            "dispatch_candidate_experiment_reuse",
+            "polisyos.runtime.quality.generation_cycle.GenerationCycleController",
+            frozenset(
+                {
+                    "capability_resolver",
+                    "repo_root",
+                    "candidate_simulation_currentness_resolver",
+                    "cycle_substrate_context",
+                    "artifact_store",
+                    "catalog_serving_source",
+                    "candidate_simulation_handoff",
+                    "model_id",
+                    "_prepared_n5_configuration",
+                    "promotion_runtime",
+                    "simulation_port",
+                }
+            ),
+        ),
+        (
+            "polisyos.runtime.quality.acquisition_evaluation_dispatch",
+            "src/polisyos/runtime/quality/acquisition_evaluation_dispatch.py",
+            "dispatch_candidate_experiment_evaluation",
+            "polisyos.runtime.quality.generation_cycle.GenerationCycleController",
+            frozenset(
+                {
+                    "capability_resolver",
+                    "repo_root",
+                    "candidate_simulation_currentness_resolver",
+                    "cycle_substrate_context",
+                    "artifact_store",
+                    "catalog_serving_source",
+                    "candidate_simulation_handoff",
+                    "model_id",
+                    "_prepared_n5_configuration",
+                    "promotion_runtime",
+                }
+            ),
+        ),
+        (
+            "polisyos.runtime.quality.acquisition_evaluation_dispatch",
+            "src/polisyos/runtime/quality/acquisition_evaluation_dispatch.py",
+            "_current_cheap_continuation",
+            "polisyos.runtime.quality.generation_cycle.GenerationCycleController",
+            frozenset(
+                {
+                    "capability_resolver",
+                    "repo_root",
+                    "candidate_simulation_currentness_resolver",
+                    "cycle_substrate_context",
+                    "artifact_store",
+                    "catalog_serving_source",
+                    "candidate_simulation_handoff",
+                    "model_id",
+                    "_prepared_n5_configuration",
+                    "promotion_runtime",
+                }
+            ),
+        ),
+        (
+            "polisyos.runtime.quality.acquisition_evaluation_dispatch",
+            "src/polisyos/runtime/quality/acquisition_evaluation_dispatch.py",
+            "_dispatch_candidate_retained_continuation",
+            "polisyos.runtime.quality.generation_cycle.GenerationCycleController",
+            frozenset(
+                {
+                    "capability_resolver",
+                    "repo_root",
+                    "candidate_simulation_currentness_resolver",
+                    "cycle_substrate_context",
+                    "artifact_store",
+                    "catalog_serving_source",
+                    "candidate_simulation_handoff",
+                    "model_id",
+                    "_prepared_n5_configuration",
+                    "promotion_runtime",
+                }
+            ),
+        ),
+        (
+            "polisyos.runtime.quality.acquisition_world_growth",
+            "src/polisyos/runtime/quality/acquisition_world_growth.py",
+            "AcquisitionWorldGrowthBridge.resume",
+            "polisyos.runtime.quality.generation_cycle.GenerationCycleController",
+            frozenset(
+                {
+                    "repo_root",
+                    "model_id",
+                    "promotion_runtime",
+                    "_producer_budget_reconciler",
+                    "cycle_substrate_context",
+                    "generic_cycle_simulation_admission_owner",
+                    "generic_cycle_simulation_handoff",
+                    "generic_cycle_simulation_currentness_resolver",
+                    "_prepared_n5_configuration",
+                    "candidate_simulation_handoff",
+                    "candidate_simulation_currentness_resolver",
+                    "simulation_port",
+                }
+            ),
+        ),
+        (
+            "polisyos.runtime.quality.acquisition_world_growth",
+            "src/polisyos/runtime/quality/acquisition_world_growth.py",
+            "AcquisitionWorldGrowthBridge."
+            "_prepare_candidate_source_reentry_with_evaluation",
+            "polisyos.runtime.quality.generation_cycle.GenerationCycleController",
+            frozenset(
+                {
+                    "candidate_simulation_handoff",
+                    "model_id",
+                    "repo_root",
+                    "_producer_budget_reconciler",
+                    "promotion_runtime",
+                    "candidate_simulation_currentness_resolver",
+                    "cycle_substrate_context",
+                    "simulation_port",
+                    "_prepared_n5_configuration",
                 }
             ),
         ),
@@ -1280,37 +1435,45 @@ def _assert_constructor_contract(
                     "catalog_run_profile",
                     "measurement_root_execution_binding",
                     "catalog_serving_source",
+                    "capability_resolver",
+                    "fastlane_resolution_policy",
+                    "native_derivation_planning_selector",
                 }
             ),
         ),
         (
             "polisyos.runtime.quality.recursive_generation_cycle",
             "src/polisyos/runtime/quality/recursive_generation_cycle.py",
-            "RecursiveGenerationCycleController.run.route",
+            "RecursiveGenerationCycleController.run.evaluate_node",
             "polisyos.runtime.quality.generation_cycle.GenerationCycleController",
             frozenset(
                 {
-                    "generation_port",
                     "repo_root",
-                    "model_id",
-                    "cycle_substrate_context",
-                    "promotion_runtime",
-                    "value_port",
-                    "eval_safety_verifier",
-                    "artifact_store",
-                    "candidate_cycle_context_artifact_owner",
-                    "candidate_cycle_verified_nl_job_scope",
-                    "candidate_simulation_context_admission_owner",
-                    "candidate_simulation_handoff",
+                    "generic_cycle_simulation_child_selection",
                     "candidate_simulation_currentness_resolver",
+                    "eval_safety_verifier",
+                    "cycle_substrate_context",
+                    "measurement_root_execution_binding",
+                    "candidate_cycle_verified_nl_job_scope",
+                    "generic_cycle_simulation_handoff",
+                    "candidate_simulation_context_admission_owner",
+                    "fastlane_resolution_policy",
+                    "capability_resolver",
+                    "generation_port",
+                    "_producer_budget_reconciler",
+                    "candidate_cycle_context_artifact_owner",
+                    "artifact_store",
+                    "catalog_serving_source",
                     "catalog_run_profile",
+                    "candidate_simulation_handoff",
+                    "model_id",
                     "generic_cycle_simulation_admission_owner",
                     "generic_cycle_simulation_currentness_resolver",
-                    "measurement_root_execution_binding",
                     "generic_n4_child_profile_set_ref",
-                    "_producer_budget_reconciler",
-                    "catalog_serving_source",
-                    "generic_cycle_simulation_handoff",
+                    "native_derivation_planning_selector",
+                    "promotion_runtime",
+                    "value_port",
+                    "physical_n5_budget_scope",
                 }
             ),
         ),
@@ -1373,6 +1536,7 @@ def _assert_constructor_contract(
             "polisyos.runtime.quality.generation_cycle.GenerationCycleController",
             frozenset(
                 {
+                    "artifact_store",
                     "authority_scope",
                     "generation_port",
                     "grounding_port",
@@ -1390,7 +1554,15 @@ def _assert_constructor_contract(
             "_build_lane0_depth_n_run",
             "polisyos.runtime.quality.recursive_generation_cycle."
             "RecursiveGenerationCycleController.for_contract_testing",
-            frozenset({"cycle_controller_factory", "repo_root"}),
+            frozenset({"artifact_store", "cycle_controller_factory", "repo_root"}),
+            None,
+        ),
+        (
+            "tools.quality.validation.check_layer3_gy_composition_artifacts",
+            "tools/quality/validation/check_layer3_gy_composition_artifacts.py",
+            "_build_lane0_depth_n_run._lane0_leaf_controller",
+            "polisyos.runtime.quality.promotion_sequence.CanonicalN9PromotionPort",
+            frozenset({"repo_root"}),
             None,
         ),
         (
@@ -1540,8 +1712,12 @@ def _assert_constructor_contract(
         if row.source_path.startswith("docs/")
     }
     assert observed_executable_documentation == expected_executable_documentation
+    # The HTTP route has two branches that invoke the same default factory with
+    # the same signature, so the production signature set contains one fewer
+    # row than its source call-site count.
+    expected_production_call_sites = len(expected_production) + 1
     assert len(constructors) == (
-        len(expected_production)
+        expected_production_call_sites
         + len(expected_executable_documentation)
         + len(expected_verification)
     )
@@ -1942,10 +2118,19 @@ async def test_non_simulation_leaf_requires_current_eval_safety_head(
     assert current_run.promotion_port.reason == (
         "generation_cycle_blocked_before_n9:voi_safety_cap_reached_without_scheduler_stop"
     )
-    assert current_run.deployment_identity_status == currentness.loaded_identity_status
-    assert current_run.deployment_identity_status == "not_established"
-    assert current_run.deployment_identity is None
-    assert current_run.deployment_identity_reason == currentness.loaded_identity_reason_code
+    assert (
+        current_run.deployment_identity_status
+        == currentness.loaded_identity_status
+        == "established"
+    )
+    assert currentness.census_verdict == "UNRUN"
+    assert currentness.reason_code == "n6_census_issuer_not_appointed"
+    assert current_run.deployment_identity == currentness.loaded_deployment_identity
+    assert (
+        current_run.deployment_identity_reason
+        == currentness.loaded_identity_reason_code
+        is None
+    )
     stale_context = fixture.execution_context.model_copy(
         update={
             "eval_safety_revision_head_ref": c02_test._ref(  # noqa: SLF001
@@ -2202,7 +2387,7 @@ async def test_http_recursive_route_carries_one_cycle_context_without_manual_con
     assert leaf_cycle.strangle_receipt.status == "not_established"
     assert leaf_cycle.promotion_port.status == "not_promoted"
     assert leaf_cycle.promotion_port.reason == (
-        "generation_cycle_n6_census_not_established:loaded_deployment_identity_not_established"
+        "generation_cycle_n6_census_not_established:n6_census_issuer_not_appointed"
     )
     assert simulation.status == "simulation_blocked"
     assert simulation.authority_blockers == ("joint_simulation_ncm_spec_missing",)
@@ -3282,6 +3467,9 @@ def test_task_44_public_export_denominator_is_exact() -> None:
     )
     expected_decision_names = (
         *shared_decision_names,
+        "DecisionMonitoringConsentTerms",
+        "DecisionMonitoringCostAssessment",
+        "EpochValidityOwnerSnapshot",
         "RegisteredSQLAdmissionBinding",
         "RegisteredSQLCapture",
         "RegisteredSQLUseContract",
@@ -3340,6 +3528,7 @@ def test_task_44_public_export_denominator_is_exact() -> None:
         "WorkflowRunRequest",
         "WorkflowStressObjectiveAdmission",
         "WorkflowStressObjectiveIntent",
+        "WorldModelCorrectionRequest",
         "require_production_approval_currentness_receipt",
     )
     control_epoch_names = ("EpochValidityBatchRequest", "EpochValidityBatchResponse")

@@ -5,13 +5,14 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import duckdb
 import pytest
 
 from polisyos.core.artifacts import Ed25519Signer, FileSystemCAS, KeyPair
 from polisyos.data_forge.read_api.legal import (
+    LegalCitationTarget,
     LegalSourceRelationVerificationMissingError,
     read_legal_source_relation,
 )
@@ -27,7 +28,7 @@ from polisyos.lex.knowledge.threshold_review import (
     LegalThresholdStatement,
     persist_legal_threshold_statement,
 )
-from polisyos.lex.normpack.corpus_review import execute_legal_corpus_review
+from polisyos.lex.normpack.corpus_review import LegalCorpusRequirement, execute_legal_corpus_review
 from tests._helpers.legal_corpus_review import instant, make_legal_corpus_fixture
 
 if TYPE_CHECKING:
@@ -55,6 +56,12 @@ def _bind(
     legal_day: date,
     version_label: str,
     value: float,
+    threshold_id: str = "notice-days",
+    metric: str = "notice_days",
+    operator: str = "gte",
+    unit: str = "day",
+    applies_to: str = "residents",
+    requirement_id: str = "notice_rule",
 ) -> tuple[LegalThresholdReviewAccess, LegalThresholdStatement, KeyPair]:
     version = corpus.versions[version_label]
     key = KeyPair.generate()
@@ -63,21 +70,21 @@ def _bind(
         corpus_review_ref=corpus.review_ref,
         source_relation_ref=version.relation_ref,
         action_id="publish_notice",
-        requirement_id="notice_rule",
+        requirement_id=requirement_id,
         scope=corpus.source.scope,
         target=version.target,
         reviewed_at=corpus.request.knowledge_cutoff,
         review_valid_until=datetime.now(UTC) + timedelta(days=30),
-        threshold_id="notice-days",
-        fact_id="notice-fact",
+        threshold_id=threshold_id,
+        fact_id=threshold_id + "-fact",
         doc_id="notice-doc-" + version.target.version_id,
-        metric="notice_days",
-        operator="gte",
+        metric=metric,
+        operator=operator,
         values=(Decimal(str(value)),),
         source_value_decimal=Decimal(str(value)),
         source_value_text="",
-        unit="day",
-        applies_to="residents",
+        unit=unit,
+        applies_to=applies_to,
         condition="applicable",
         excluded_populations=("temporary visitors",),
     )
@@ -170,6 +177,203 @@ def _resolve_threshold_at(
         return store.resolve_rule_threshold(threshold_id=statement.threshold_id)
     finally:
         store.close()
+
+
+def _make_numeric_threshold_corpus(tmp_path: Path) -> LegalCorpusFixture:
+    """Bind distinct controlled source clauses to rate, age, days, and money units."""
+    corpus = make_legal_corpus_fixture(tmp_path)
+    start = corpus.request.start
+    known = start - timedelta(days=10)
+    dependencies = corpus.versions["notice_v1"].dependencies
+    definitions = (
+        ("rate", "A rate of at most 25 percent applies to residents."),
+        ("age", "A resident is eligible from age 21 years."),
+        ("days", "The fictional notice window is no more than 180 days."),
+        ("uah", "The resident grant ceiling is exactly 8800 UAH."),
+    )
+    added: dict[str, Any] = {}
+    for label, quote in definitions:
+        added[label] = corpus.source.version(
+            "controlled-threshold-" + label,
+            target=LegalCitationTarget(
+                act_id="fictional-notice-act",
+                version_id="threshold-" + label,
+                provision_id="section-" + label,
+                language="en",
+            ),
+            level="statute",
+            quote=quote,
+            starts=start,
+            known=known,
+            dependencies=dependencies,
+        )
+
+    requirement_rows = list(corpus.profile.requirements)
+    actions = list(corpus.profile.actions)
+    for label, _quote in definitions:
+        version = added[label]
+        requirement_id = "controlled_" + label
+        requirement_rows.append(
+            LegalCorpusRequirement(
+                requirement_id=requirement_id, level="statute", versions=(version,)
+            )
+        )
+        for index, action in enumerate(actions):
+            if action.action_id == "publish_notice":
+                actions[index] = action.model_copy(
+                    update={"requirements": (*action.requirements, requirement_id)}
+                )
+                break
+        else:
+            raise AssertionError("fixture action missing")
+    profile = corpus.profile.model_copy(
+        update={"requirements": tuple(requirement_rows), "actions": tuple(actions)}
+    )
+    profile_ref = corpus.source.sign_profile(profile)
+    relation_refs = tuple(
+        version.relation_ref
+        for requirement in profile.requirements
+        for version in requirement.versions
+    )
+    request = corpus.request.model_copy(
+        update={"profile_ref": profile_ref, "relation_refs": relation_refs}
+    )
+    review_ref = execute_legal_corpus_review(corpus.store, request, trust=corpus.trust)
+    return replace(
+        corpus,
+        profile=profile,
+        request=request,
+        review_ref=review_ref,
+        versions={**corpus.versions, **added},
+    )
+
+
+def test_signed_numeric_thresholds_preserve_units_scope_and_decisions(
+    tmp_path: Path,
+) -> None:
+    """Recheck controlled signed thresholds across the complete former numeric matrix."""
+    corpus = _make_numeric_threshold_corpus(tmp_path / "numeric-corpus")
+    cases = (
+        (
+            "rate",
+            "controlled_rate",
+            "threshold-rate",
+            "resident_rate",
+            "lte",
+            25.0,
+            "percent",
+            (
+                (24.0, "percent", "admitted", "threshold_satisfied", 24.0),
+                (0.24, "ratio", "admitted", "threshold_satisfied", 24.0),
+                (26.0, "percent", "blocked", "threshold_violated", 26.0),
+                (None, "percent", "blocked", "candidate_bound_missing", None),
+            ),
+        ),
+        (
+            "age",
+            "controlled_age",
+            "threshold-age",
+            "resident_age",
+            "gte",
+            21.0,
+            "year",
+            (
+                (22.0, "year", "admitted", "threshold_satisfied", 8030.0),
+                (20.0, "year", "blocked", "threshold_violated", 7300.0),
+            ),
+        ),
+        (
+            "days",
+            "controlled_days",
+            "threshold-days",
+            "notice_window",
+            "lte",
+            180.0,
+            "днів",
+            (
+                (179.0, "днів", "admitted", "threshold_satisfied", 179.0),
+                (181.0, "днів", "blocked", "threshold_violated", 181.0),
+            ),
+        ),
+        (
+            "uah",
+            "controlled_uah",
+            "threshold-uah",
+            "resident_grant_ceiling",
+            "eq",
+            8800.0,
+            "uah",
+            (
+                (8800.0, "грн", "admitted", "threshold_satisfied", 8800.0),
+                (880000.0, "коп", "admitted", "threshold_satisfied", 8800.0),
+                (9000.0, "грн", "blocked", "threshold_violated", 9000.0),
+            ),
+        ),
+    )
+    for index, (
+        label,
+        requirement_id,
+        threshold_id,
+        metric,
+        operator,
+        value,
+        unit,
+        inputs,
+    ) in enumerate(cases):
+        access, statement, _ = _bind(
+            corpus,
+            legal_day=corpus.request.start + timedelta(days=1),
+            version_label=label,
+            value=value,
+            threshold_id=threshold_id,
+            metric=metric,
+            operator=operator,
+            unit=unit,
+            applies_to="residents",
+            requirement_id=requirement_id,
+        )
+        db = tmp_path / f"reviewed-{label}-{index}.duckdb"
+        _write_graph(db, statement)
+        store = LegalKnowledgeStore(db, tmp_path, threshold_review=access)
+        try:
+            for candidate, candidate_unit, status, reason, normalized in inputs:
+                result = store.evaluate_rule_threshold(
+                    threshold_id=statement.threshold_id,
+                    candidate_value=candidate,
+                    candidate_unit=candidate_unit,
+                    applies_to=statement.applies_to,
+                    as_of=access.as_of.isoformat(),
+                )
+                assert result.status == status
+                assert result.reason == reason
+                assert result.normalized_candidate_value == normalized
+                expected_threshold = (
+                    None if candidate is None else value * (365.0 if unit == "year" else 1.0)
+                )
+                assert result.normalized_threshold_value == expected_threshold
+                expected_unit = (
+                    ""
+                    if candidate is None
+                    else "day"
+                    if unit in {"year", "днів"}
+                    else "percent"
+                    if unit == "percent"
+                    else "uah"
+                )
+                assert result.canonical_unit == expected_unit
+
+            with pytest.raises(
+                LegalThresholdReviewError,
+                match="legal_threshold_query_scope_or_time_mismatch",
+            ):
+                store.evaluate_rule_threshold(
+                    threshold_id=statement.threshold_id,
+                    candidate_value=value,
+                    candidate_unit=unit,
+                    applies_to="temporary visitors",
+                )
+        finally:
+            store.close()
 
 
 def test_signed_threshold_cold_read_and_scope_boundary(tmp_path: Path) -> None:

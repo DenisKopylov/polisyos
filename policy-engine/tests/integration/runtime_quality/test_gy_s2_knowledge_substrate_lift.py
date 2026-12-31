@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import duckdb
 import pytest
 
 from polisyos.data_forge.domains.academic.knowledge.skg_query import SKGQuery
+from polisyos.data_forge.read_api.legal import LegalSourceRelationVerificationMissingError
 from polisyos.lex.knowledge.store import LegalKnowledgeStore
 from polisyos.runtime.quality.substrate_registry import (
     SubstrateLayer,
@@ -37,6 +39,42 @@ L3_CURRENCY_EQ_THRESHOLD_ID = "019cab2db39f0f14b0051ed5"
 L3_LINEAGE_DOC_FAMILY_ID = "05640c577d76bebf85"
 L3_LINEAGE_OLD_THRESHOLD_ID = "2a516f4ad0a279af6cbc19cd"
 L3_SUPERSEDED_THRESHOLD_ID = "9d73aecb2a07e040897f34bf"
+
+# Preserve every former real-row query as an unreviewed-candidate case. Signed
+# controlled positive consumer coverage remains in the reviewed-threshold unit
+# tests; the real graph below is not promoted to authority by these inputs.
+L3_THRESHOLD_CASES = (
+    (L3_THRESHOLD_ID, 24.0, "percent", "25 percent"),
+    (L3_THRESHOLD_ID, 0.24, "ratio", "25 percent"),
+    (L3_THRESHOLD_ID, 26.0, "percent", "25 percent"),
+    (L3_THRESHOLD_ID, None, "percent", "25 percent"),
+    (L3_THRESHOLD_ID, 24.0, "percent", "completely different scope"),
+    (L3_YEAR_GTE_THRESHOLD_ID, 22.0, "year", "неодружені діти віком до 21 року"),
+    (L3_YEAR_GTE_THRESHOLD_ID, 20.0, "year", "неодружені діти віком до 21 року"),
+    (L3_DAY_LTE_THRESHOLD_ID, 179.0, "днів", "строк продовження не більше 180 днів"),
+    (L3_DAY_LTE_THRESHOLD_ID, 181.0, "днів", "строк продовження не більше 180 днів"),
+    (
+        L3_CURRENCY_EQ_THRESHOLD_ID,
+        8800.0,
+        "грн",
+        "максимальна інтервенційна ціна (з урахуванням податку на додану "
+        "вартість) на цукор-пісок (буряковий)",
+    ),
+    (L3_DAY_LTE_THRESHOLD_ID, 179.0, "грн", "строк продовження не більше 180 днів"),
+)
+L3_THRESHOLD_CASE_IDS = (
+    "percent-admitted",
+    "ratio-normalized-admitted",
+    "percent-threshold-violated",
+    "missing-candidate-bound",
+    "different-population-not-applicable",
+    "year-admitted",
+    "year-threshold-violated",
+    "days-admitted",
+    "days-threshold-violated",
+    "currency-admitted",
+    "incompatible-unit-blocked",
+)
 
 
 def test_l2_parameter_estimate_lowers_to_interval_value_outer_set() -> None:
@@ -122,128 +160,146 @@ def test_l2_grounding_resolves_content_and_fails_closed_for_unrelated_query() ->
         query.close()
 
 
-def test_l3_threshold_admits_blocks_units_and_missing_bound_fail_closed() -> None:
+def _assert_unreviewed_legal_source_refusal(
+    error: LegalSourceRelationVerificationMissingError,
+) -> None:
+    assert error.refusal.to_payload() == {
+        "code": "legal_source_relation_verification_not_established",
+        "status": "verification_missing",
+    }
+
+
+@pytest.mark.parametrize(
+    ("threshold_id", "candidate_value", "candidate_unit", "applies_to"),
+    L3_THRESHOLD_CASES,
+    ids=L3_THRESHOLD_CASE_IDS,
+)
+def test_l3_unreviewed_real_thresholds_refuse_numeric_authority(
+    threshold_id: str,
+    candidate_value: float | None,
+    candidate_unit: str,
+    applies_to: str,
+) -> None:
+    """Real graph rows remain candidates until a scoped source review is supplied."""
     store = LegalKnowledgeStore(L3_DB, L3_DB.parent)
-
-    admitted = store.evaluate_rule_threshold(
-        threshold_id=L3_THRESHOLD_ID,
-        candidate_value=24.0,
-        candidate_unit="percent",
-        applies_to="25 percent",
-    )
-    admitted_from_ratio = store.evaluate_rule_threshold(
-        threshold_id=L3_THRESHOLD_ID,
-        candidate_value=0.24,
-        candidate_unit="ratio",
-        applies_to="25 percent",
-    )
-    blocked = store.evaluate_rule_threshold(
-        threshold_id=L3_THRESHOLD_ID,
-        candidate_value=26.0,
-        candidate_unit="percent",
-        applies_to="25 percent",
-    )
-    missing = store.evaluate_rule_threshold(
-        threshold_id=L3_THRESHOLD_ID,
-        candidate_value=None,
-        candidate_unit="percent",
-        applies_to="25 percent",
-    )
-    outside = store.evaluate_rule_threshold(
-        threshold_id=L3_THRESHOLD_ID,
-        candidate_value=24.0,
-        candidate_unit="percent",
-        applies_to="completely different scope",
-    )
-    year_admitted = store.evaluate_rule_threshold(
-        threshold_id=L3_YEAR_GTE_THRESHOLD_ID,
-        candidate_value=22.0,
-        candidate_unit="year",
-        applies_to="неодружені діти віком до 21 року",
-    )
-    year_blocked = store.evaluate_rule_threshold(
-        threshold_id=L3_YEAR_GTE_THRESHOLD_ID,
-        candidate_value=20.0,
-        candidate_unit="year",
-        applies_to="неодружені діти віком до 21 року",
-    )
-    day_admitted = store.evaluate_rule_threshold(
-        threshold_id=L3_DAY_LTE_THRESHOLD_ID,
-        candidate_value=179.0,
-        candidate_unit="днів",
-        applies_to="строк продовження не більше 180 днів",
-    )
-    day_blocked = store.evaluate_rule_threshold(
-        threshold_id=L3_DAY_LTE_THRESHOLD_ID,
-        candidate_value=181.0,
-        candidate_unit="днів",
-        applies_to="строк продовження не більше 180 днів",
-    )
-    currency_admitted = store.evaluate_rule_threshold(
-        threshold_id=L3_CURRENCY_EQ_THRESHOLD_ID,
-        candidate_value=8800.0,
-        candidate_unit="грн",
-        applies_to=(
-            "максимальна інтервенційна ціна (з урахуванням податку на додану "
-            "вартість) на цукор-пісок (буряковий)"
-        ),
-    )
-    incompatible = store.evaluate_rule_threshold(
-        threshold_id=L3_DAY_LTE_THRESHOLD_ID,
-        candidate_value=179.0,
-        candidate_unit="грн",
-        applies_to="строк продовження не більше 180 днів",
-    )
-
-    assert admitted.status == "admitted"
-    assert admitted_from_ratio.status == "admitted"
-    assert admitted_from_ratio.normalized_candidate_value == 24.0
-    assert blocked.status == "blocked"
-    assert blocked.reason == "threshold_violated"
-    assert missing.status == "blocked"
-    assert missing.reason == "candidate_bound_missing"
-    assert outside.status == "not_applicable"
-    assert year_admitted.status == "admitted"
-    assert year_blocked.status == "blocked"
-    assert day_admitted.status == "admitted"
-    assert day_blocked.status == "blocked"
-    assert currency_admitted.status == "admitted"
-    assert incompatible.status == "blocked"
-    assert incompatible.reason == "unit_incompatible"
+    try:
+        with pytest.raises(LegalSourceRelationVerificationMissingError) as exc_info:
+            store.evaluate_rule_threshold(
+                threshold_id=threshold_id,
+                candidate_value=candidate_value,
+                candidate_unit=candidate_unit,
+                applies_to=applies_to,
+            )
+        _assert_unreviewed_legal_source_refusal(exc_info.value)
+    finally:
+        store.close()
 
 
-def test_l3_amendment_effective_from_gates_temporal_competence() -> None:
+def test_l3_real_amendment_without_target_anchor_remains_blocked() -> None:
     store = LegalKnowledgeStore(L3_DB, L3_DB.parent)
+    try:
+        before = store.resolve_amendment_temporal_competence(
+            amendment_id=L3_AMENDMENT_ID,
+            as_of="2016-12-31",
+        )
+        after = store.resolve_amendment_temporal_competence(
+            amendment_id=L3_AMENDMENT_ID,
+            as_of="2017-01-02",
+        )
 
-    before = store.resolve_amendment_temporal_competence(
-        amendment_id=L3_AMENDMENT_ID,
-        as_of="2016-12-31",
-    )
-    after = store.resolve_amendment_temporal_competence(
-        amendment_id=L3_AMENDMENT_ID,
-        as_of="2017-01-02",
-    )
-    old_mid = store.resolve_threshold_temporal_competence(
-        threshold_id=L3_LINEAGE_OLD_THRESHOLD_ID,
-        as_of="2000-01-01",
-    )
-    mid_threshold = store.resolve_rule_threshold(
-        metric="днів",
-        doc_family_id=L3_LINEAGE_DOC_FAMILY_ID,
-        as_of="2021-12-01",
-    )
-    superseded = store.resolve_threshold_temporal_competence(
-        threshold_id=L3_SUPERSEDED_THRESHOLD_ID,
-        as_of="2036-12-31",
-    )
+        assert (before.status, before.reason) == ("blocked", "amendment_unresolved")
+        assert (after.status, after.reason) == ("blocked", "amendment_unresolved")
 
-    assert before.status == "not_yet_in_force"
-    assert after.status == "in_force"
-    assert before.effective_from == after.effective_from == "2017-01-01"
-    assert old_mid.status == "in_force"
-    assert mid_threshold is not None
-    assert mid_threshold.doc_family_id == L3_LINEAGE_DOC_FAMILY_ID
-    assert superseded.status == "stale"
+        # Candidate threshold rows cannot establish old, current, or superseded
+        # legal authority until their source relations have independent review.
+        with pytest.raises(LegalSourceRelationVerificationMissingError) as old_exc_info:
+            store.resolve_threshold_temporal_competence(
+                threshold_id=L3_LINEAGE_OLD_THRESHOLD_ID,
+                as_of="2000-01-01",
+            )
+        _assert_unreviewed_legal_source_refusal(old_exc_info.value)
+
+        with pytest.raises(LegalSourceRelationVerificationMissingError) as current_exc_info:
+            store.resolve_rule_threshold(
+                metric="днів",
+                doc_family_id=L3_LINEAGE_DOC_FAMILY_ID,
+                as_of="2021-12-01",
+            )
+        _assert_unreviewed_legal_source_refusal(current_exc_info.value)
+
+        with pytest.raises(LegalSourceRelationVerificationMissingError) as stale_exc_info:
+            store.resolve_threshold_temporal_competence(
+                threshold_id=L3_SUPERSEDED_THRESHOLD_ID,
+                as_of="2036-12-31",
+            )
+        _assert_unreviewed_legal_source_refusal(stale_exc_info.value)
+    finally:
+        store.close()
+
+
+def test_l3_controlled_amendment_dates_keep_half_open_temporal_windows(
+    tmp_path: Path,
+) -> None:
+    """Verify date-boundary behavior on explicitly controlled source rows."""
+    db_path = tmp_path / "controlled-amendments.duckdb"
+    with duckdb.connect(str(db_path)) as connection:
+        connection.execute(
+            """
+            CREATE TABLE lex_amendments (
+                amendment_id VARCHAR,
+                amendment_type VARCHAR,
+                effective_from DATE,
+                amended_doc_id VARCHAR,
+                target_anchor VARCHAR
+            )
+            """
+        )
+        connection.executemany(
+            "INSERT INTO lex_amendments VALUES (?, 'changes', ?, ?, ?)",
+            [
+                ("controlled-current", "2017-01-01", "law-a", "article-1"),
+                ("controlled-next", "2018-01-01", "law-a", "article-1"),
+            ],
+        )
+
+    store = LegalKnowledgeStore(db_path=db_path, index_dir=tmp_path)
+    try:
+        before = store.resolve_amendment_temporal_competence(
+            amendment_id="controlled-current",
+            as_of="2016-12-31",
+        )
+        at_start = store.resolve_amendment_temporal_competence(
+            amendment_id="controlled-current",
+            as_of="2017-01-01",
+        )
+        inside = store.resolve_amendment_temporal_competence(
+            amendment_id="controlled-current",
+            as_of="2017-01-02",
+        )
+        at_successor = store.resolve_amendment_temporal_competence(
+            amendment_id="controlled-current",
+            as_of="2018-01-01",
+        )
+    finally:
+        store.close()
+
+    assert (before.status, before.reason, before.effective_from) == (
+        "not_yet_in_force",
+        "as_of_before_effective_from",
+        "2017-01-01",
+    )
+    for current in (at_start, inside):
+        assert (
+            current.status,
+            current.reason,
+            current.effective_from,
+            current.effective_to,
+        ) == ("in_force", "amendment_in_force", "2017-01-01", "2018-01-01")
+    assert (at_successor.status, at_successor.reason, at_successor.stale_after) == (
+        "stale",
+        "superseded_by_later_amendment",
+        "2018-01-01",
+    )
 
 
 def test_s0_registers_l2_and_l3_real_knowledge_substrates() -> None:

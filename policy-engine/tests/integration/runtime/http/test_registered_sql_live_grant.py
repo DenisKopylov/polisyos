@@ -2089,10 +2089,10 @@ def test_real_sql_workflows_recheck_current_use_on_every_debug_get(
     # SQL baseline values represent current income; scenario values represent
     # policy-case reported income. The fixture's baseline/scenario aliases use
     # those per-agent physical paths and a USD method ABI. Binding materializes
-    # the source decimals into the declared float64 model state. Keep the
+    # the exact source integers into GlobalState's float32 income arrays. Keep the
     # oracle derived from fixture values and that boundary, not the captured
     # output's claimed dtype or digest.
-    model_input_dtype = np.dtype(np.float64)
+    model_input_dtype = np.dtype(np.float32)
 
     def expected_input(slot, values):
         array = np.asarray(values, dtype=model_input_dtype)

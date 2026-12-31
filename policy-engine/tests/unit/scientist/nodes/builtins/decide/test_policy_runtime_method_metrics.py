@@ -1678,11 +1678,18 @@ def _exercise_public_execute_method_metric_source(
                 shape=["n_agents"],
             )
     else:
+        baseline_dtype = "float64"
+        if registered_sql_state_path_source:
+            from polisyos.foundry.contracts import GlobalState
+
+            physical = GlobalState.empty(n_agents=1, n_firms=1).agents
+            baseline_dtype = np.asarray(physical.income).dtype.name
+            assert baseline_dtype == np.asarray(physical.reported_income).dtype.name
         slots["baseline"] = slots["agents.income"].model_copy(
             update={
                 "slot_id": "baseline",
                 "state_path": "agents.income",
-                "dtype": "float64",
+                "dtype": baseline_dtype,
                 "shape": ["n_agents"],
             },
         )
@@ -1692,7 +1699,7 @@ def _exercise_public_execute_method_metric_source(
                 update={
                     "slot_id": "scenario",
                     "state_path": scenario_source_slot,
-                    "dtype": "float64",
+                    "dtype": baseline_dtype,
                     "shape": ["n_agents"],
                 },
             )
@@ -1719,7 +1726,7 @@ def _exercise_public_execute_method_metric_source(
         if not registered_sql_state_path_source:
             assert slots["scenario"].kind is SlotKind.STOCK
             assert slots["scenario"].reset_rule == "carry"
-        assert slots["baseline"].dtype == slots["scenario"].dtype == "float64"
+        assert slots["baseline"].dtype == slots["scenario"].dtype == baseline_dtype
         assert slots["baseline"].shape == slots["scenario"].shape == ["n_agents"]
     registry = build_registry_bundle(
         store,

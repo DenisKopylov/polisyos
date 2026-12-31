@@ -437,7 +437,7 @@ def _reconcile_selected_sql_inputs(
     if bindings.schema_version == "1.3" and bindings.resolved_binding_manifest_ref is not None:
         from polisyos.core.contracts import ResolvedInputBindingManifest
 
-        _, resolved, _, _ = reader.read_typed_model(
+        resolved_manifest, resolved, _, _ = reader.read_typed_model(
             ResolvedInputBindingManifest, bindings.resolved_binding_manifest_ref
         )
         if resolved.schema_version == "5.0":
@@ -451,6 +451,7 @@ def _reconcile_selected_sql_inputs(
                 basis=basis,
                 bindings_manifest=bindings_manifest,
                 bindings=bindings,
+                resolved_manifest=resolved_manifest,
                 resolved=resolved,
                 payload=payload.value,
                 slots=slots,
@@ -489,6 +490,7 @@ def _reconcile_selected_sql_state_vectors(
     basis: FoundryExecutionInputBasis,
     bindings_manifest: ArtifactManifest,
     bindings: FoundryInputBindings,
+    resolved_manifest: ArtifactManifest,
     resolved: ResolvedInputBindingManifest,
     slots: SlotRegistry,
     graph: ProgramGraph,
@@ -532,14 +534,12 @@ def _reconcile_selected_sql_state_vectors(
     ):
         raise ValueError("registered_sql_state_vector_profile_not_established")
     require_resolved_input_binding_manifest_edge(bindings, bindings_manifest)
-    manifest, selected = reader.read_typed_model(
-        ResolvedInputBindingManifest, bindings.resolved_binding_manifest_ref
-    )
-    if selected != resolved or manifest.artifact_schema != SchemaInfo(
+    # Validate the manifest and model from the same bounded, profile-selected read.
+    if resolved_manifest.artifact_schema != SchemaInfo(
         name=ResolvedInputBindingManifest.ARTIFACT_SCHEMA_NAME, version="5.0"
     ):
         raise ValueError("registered_sql_state_vector_manifest_profile_mismatch")
-    selected.require_lineage(manifest)
+    resolved.require_lineage(resolved_manifest)
 
     rows = resolved.sql_state_vectors
     rules = tuple(bindings.rules)
@@ -664,19 +664,13 @@ def _reconcile_selected_sql_state_vectors(
             if path is None or path not in arrays:
                 raise ValueError("registered_sql_state_vector_state_path_missing")
             state_values = np.asarray(arrays[path])
-            expected = np.asarray(
-                aligned.values_by_binding_id[row.binding_id], dtype=state_values.dtype
-            )
+            aligned.verify_materialized_values(row.binding_id, port, state_values)
             captured = captured_by_slot[input_slot_by_binding[row.binding_id]]
             captured_values = np.asarray(captured.values, dtype=state_values.dtype).reshape(
                 captured.shape
             )
             if (
-                port.physical_encoding is None
-                or state_values.dtype != np.dtype(port.physical_encoding.dtype)
-                or state_values.shape != (axis.cardinality,)
-                or expected.shape != state_values.shape
-                or expected.tobytes(order="C") != state_values.tobytes(order="C")
+                state_values.shape != (axis.cardinality,)
                 or captured.dtype != state_values.dtype.str
                 or captured.shape != state_values.shape
                 or captured_values.tobytes(order="C") != state_values.tobytes(order="C")

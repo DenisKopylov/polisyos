@@ -3380,6 +3380,8 @@ def _prepare_registered_sql_state_vector_bindings(
             or len(port.physical_encoding.shape) != 1
             or slot is None
             or slot.scope != SlotScope.PER_AGENT
+            or slot.value_type != SlotValueType.DECIMAL
+            or slot.dtype != port.physical_encoding.dtype
             or slot.state_path != port.state_path
             or rule.entity_id_source_path is None
             or not rule.required
@@ -3414,6 +3416,13 @@ def _prepare_registered_sql_state_vector_bindings(
         aligned.agent_ids
     ):
         raise ValueError("registered_sql_state_vector_materialized_identity_mismatch")
+    for binding_id, member in members_by_binding.items():
+        path = member.port.state_path
+        if path is None:
+            raise ValueError("registered_sql_state_vector_state_path_missing")
+        aligned.verify_materialized_values(
+            binding_id, member.port, get_state_path(preparation.materialized_state, path)
+        )
     replayed, _ = _recompute_registered_sql_state(
         store,
         snapshot=snapshot,

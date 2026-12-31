@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 
 from polisyos.core.artifacts.manifest import ArtifactRef
@@ -300,3 +302,41 @@ def test_axis_validation_rejects_wrong_axis_population_or_port_shape() -> None:
         verify_registered_sql_state_vector_axis(aligned, _ports(reference), _axis((2, 8)))
     with pytest.raises(ValueError, match="physical_shape_mismatch"):
         verify_registered_sql_state_vector_axis(aligned, _ports(reference, count=3), _axis((2, 7)))
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+def test_sql_vector_replay_uses_selected_encoding_and_exact_state(precision: str) -> None:
+    rows = [
+        {"agent_id": 7, "baseline": 3.0, "scenario": 4.0},
+        {"agent_id": 2, "baseline": 1.0, "scenario": 2.0},
+    ]
+    aligned = align_registered_sql_state_vector_rows(rows, _rules())
+    port = _ports(_ref())["baseline"]
+    port.physical_encoding.dtype = precision
+    port.physical_encoding.max_absolute_error = Decimal(0)
+    physical = np.array([1.0, 3.0], dtype=precision)
+    aligned.verify_materialized_values("baseline", port, physical)
+    for changed in (
+        physical[::-1],
+        physical.reshape(1, 2),
+        physical.astype("float32" if precision == "float64" else "float64"),
+        np.nextafter(physical, np.full_like(physical, np.inf)),
+    ):
+        with pytest.raises(ValueError, match="registered_sql_state_vector_physical_value_mismatch"):
+            aligned.verify_materialized_values("baseline", port, changed)
+
+
+def test_sql_vector_roundtrip_cannot_hide_loss_above_the_selected_tolerance() -> None:
+    rows = [
+        {"agent_id": 2, "baseline": 16777217, "scenario": 2},
+        {"agent_id": 7, "baseline": 3, "scenario": 4},
+    ]
+    aligned = align_registered_sql_state_vector_rows(rows, _rules())
+    port = _ports(_ref())["baseline"]
+    port.physical_encoding.dtype = "float32"
+    port.physical_encoding.max_absolute_error = Decimal("0.99")
+    narrowed = np.asarray([16777216, 3], dtype=np.float32)
+    with pytest.raises(ValueError, match="semantic_binding_precision_loss"):
+        aligned.verify_materialized_values("baseline", port, narrowed)
+    port.physical_encoding.max_absolute_error = Decimal(1)
+    aligned.verify_materialized_values("baseline", port, narrowed)

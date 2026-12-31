@@ -30,6 +30,36 @@ class AlignedRegisteredSQLStateVectors:
     source_paths_by_binding_id: Mapping[str, str]
     target_slot_ids_by_binding_id: Mapping[str, str]
 
+    def verify_materialized_values(
+        self, binding_id: str, port: ModelInputPort, materialized: object
+    ) -> None:
+        """Compare the keyed source and physical state under the selected precision policy."""
+        import numpy as np
+
+        from .selected_tensors import encode_selected_tensor
+
+        encoding = port.physical_encoding
+        if (
+            encoding is None
+            or encoding.shape != (len(self.agent_ids),)
+            or self.target_slot_ids_by_binding_id.get(binding_id) != port.slot_id
+        ):
+            raise ValueError("registered_sql_state_vector_port_binding_mismatch")
+        # Never narrow the expected values to a dtype inferred from the result.
+        expected = encode_selected_tensor(
+            self.values_by_binding_id[binding_id],
+            shape=encoding.shape,
+            dtype=encoding.dtype,
+            max_absolute_error=encoding.max_absolute_error,
+        )
+        actual = np.asarray(materialized)
+        if (
+            actual.dtype != expected.dtype
+            or actual.shape != expected.shape
+            or actual.tobytes(order="C") != expected.tobytes(order="C")
+        ):
+            raise ValueError("registered_sql_state_vector_physical_value_mismatch")
+
 
 def align_registered_sql_state_vector_rows(
     payload: object,

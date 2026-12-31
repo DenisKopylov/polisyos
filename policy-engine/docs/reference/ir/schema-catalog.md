@@ -21,7 +21,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | ------- | ------------ |
 | `polisyos.ir` | 563 |
 | `polisyos.ir.analytics` | 357 |
-| `polisyos.ir.kernel` | 84 |
+| `polisyos.ir.kernel` | 85 |
 | `polisyos.ir.loading` | 28 |
 | `polisyos.ir.model_layer` | 6 |
 | `polisyos.ir.registry` | 130 |

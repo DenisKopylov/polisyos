@@ -22,6 +22,17 @@ from polisyos.ir import (
 from polisyos.ir.schemas import IRPublicStatus, abi_snapshot_path
 
 
+def test_schema_package_exposes_exact_catalog_objects() -> None:
+    """Every named schema export is the canonical object, including non-root helpers."""
+
+    package = importlib.import_module("polisyos.ir.schemas")
+    catalog = importlib.import_module("polisyos.ir.schemas.catalog")
+    assert package.__all__ is catalog.__all__
+    assert len(catalog.__all__) == len(set(catalog.__all__))
+    for name in catalog.__all__:
+        assert vars(package)[name] is vars(catalog)[name]
+
+
 def test_schema_catalog_exposes_root_metadata() -> None:
     catalog = get_ir_schema_catalog()
     assert len(catalog.types) >= 700

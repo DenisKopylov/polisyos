@@ -157,6 +157,9 @@ if TYPE_CHECKING:
         ArtifactRecord as ArtifactRecord,
     )
     from polisyos.data_forge.domains.ukraine.manifests import (
+        BuildRunManifest as BuildRunManifest,
+    )
+    from polisyos.data_forge.domains.ukraine.manifests import (
         CalibrationBundleManifest as CalibrationBundleManifest,
     )
     from polisyos.data_forge.domains.ukraine.manifests import (
@@ -1390,6 +1393,7 @@ def build_static_aging_state(
 # Preserve the previous case-sensitive sorted order of this public sequence.
 __all__ = [  # noqa: RUF022
     "ArtifactRecord",
+    "BuildRunManifest",
     "CalibrationBundleManifest",
     "D5ReleaseHandoffRequest",
     "DemographyRoleProjection",

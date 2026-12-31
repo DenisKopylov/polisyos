@@ -699,6 +699,7 @@ UKRAINE_EXPORTS: dict[str, tuple[str, str]] = {
     "UkraineShadowBundle": ("polisyos.data_forge.domains.ukraine", "UkraineShadowBundle"),
     "UkraineShadowDiff": ("polisyos.data_forge.domains.ukraine", "UkraineShadowDiff"),
     "UkraineSourceSummary": ("polisyos.data_forge.domains.ukraine", "UkraineSourceSummary"),
+    "BuildRunManifest": ("polisyos.data_forge.domains.ukraine.manifests", "BuildRunManifest"),
     "CalibrationBundleManifest": (
         "polisyos.data_forge.domains.ukraine.manifests",
         "CalibrationBundleManifest",

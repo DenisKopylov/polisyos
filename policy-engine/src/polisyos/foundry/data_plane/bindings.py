@@ -2479,10 +2479,8 @@ def _verify_ukraine_panel_d2_output(
         or not isinstance(raw_payload, dict)
     ):
         raise ValueError("Ukraine panel D2 stage manifest bytes do not match its receipt")
-    from polisyos.data_forge.domains.ukraine.manifests import BuildRunManifest
-
     try:
-        build_manifest = BuildRunManifest.model_validate(raw_payload)
+        build_manifest = read_api.ukraine.BuildRunManifest.model_validate(raw_payload)
     except (TypeError, ValueError, ValidationError) as exc:
         raise ValueError("Ukraine panel D2 stage manifest DTO is invalid") from exc
     records = [record for record in build_manifest.outputs if record.path == output.source_path]

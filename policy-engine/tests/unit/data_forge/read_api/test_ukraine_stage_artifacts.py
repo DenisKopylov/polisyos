@@ -34,6 +34,14 @@ from polisyos.data_forge.read_api.ukraine import (
 )
 
 
+def test_selected_stage_manifest_uses_the_producer_contract() -> None:
+    """Foundry must reopen the exact emitted stage schema through the public reader."""
+    from polisyos.data_forge.read_api import ukraine
+
+    assert "BuildRunManifest" in ukraine.__all__
+    assert ukraine.BuildRunManifest is BuildRunManifest
+
+
 def test_d5_handoff_contract_is_neutral_strict_and_legacy_exports_are_identical() -> None:
     from polisyos.data_forge.read_api import ukraine
 

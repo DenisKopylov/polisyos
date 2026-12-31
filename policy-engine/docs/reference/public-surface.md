@@ -11689,7 +11689,7 @@ validate_web_evidence_source_binding
 | `polisyos.data_forge.read_api.academic` | `src/polisyos/data_forge/read_api/academic.py` | `lazy_facade` | 113 |
 | `polisyos.data_forge.read_api.catalog` | `src/polisyos/data_forge/read_api/catalog.py` | `lazy_facade` | 182 |
 | `polisyos.data_forge.read_api.legal` | `src/polisyos/data_forge/read_api/legal.py` | `lazy_facade` | 76 |
-| `polisyos.data_forge.read_api.ukraine` | `src/polisyos/data_forge/read_api/ukraine.py` | `lazy_facade` | 75 |
+| `polisyos.data_forge.read_api.ukraine` | `src/polisyos/data_forge/read_api/ukraine.py` | `lazy_facade` | 76 |
 
 #### `polisyos.data_forge`
 
@@ -12212,10 +12212,11 @@ search_legal_knowledge_graph
 - Facade: `lazy_facade`
 - Summary: Runtime-safe read API for Ukraine source snapshots and demographic artifacts.
 
-<details><summary>Entrypoint exports (75)</summary>
+<details><summary>Entrypoint exports (76)</summary>
 
 ```text
 ArtifactRecord
+BuildRunManifest
 CalibrationBundleManifest
 D5ReleaseHandoffRequest
 DemographyRoleProjection

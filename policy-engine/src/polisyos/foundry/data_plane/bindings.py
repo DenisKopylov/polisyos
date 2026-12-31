@@ -27,6 +27,7 @@ from decimal import (
     localcontext,
 )
 from io import BytesIO
+from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, Protocol
 
@@ -1626,6 +1627,102 @@ class _UkraineMethodInputBundle(BaseModel):
     source_snapshot_profile_reads: dict[str, read_api.ukraine.UkraineJSONSnapshotProvenance]
 
 
+_UKRAINE_REQUIRED_STAGE_OUTPUTS = (
+    ("d0_p0", ("runtime_bundle_manifest.json",)),
+    (
+        "d1",
+        (
+            "proxy_identification_bundle_v1.json",
+            "multiplex_network_data.json",
+            "trade_network_data.json",
+            "trade_network_causal_data.json",
+            "distress_network_data.json",
+            "distress_network_causal_data.json",
+            "public_service_network_data.json",
+            "public_service_network_causal_data.json",
+        ),
+    ),
+    (
+        "d2",
+        (
+            "panel_observational_contract.json",
+            "dynamic_treatment_contract.json",
+            "microsim_survey_contract_preview.json",
+            "survival_contract.json",
+            "panel_econometric_contract.json",
+        ),
+    ),
+    ("d3", ("microsim_survey_contract_v1.json",)),
+)
+_UKRAINE_STAGE_IDS = tuple(stage_id for stage_id, _ in _UKRAINE_REQUIRED_STAGE_OUTPUTS)
+
+
+def _ukraine_required_stage_outputs() -> dict[str, tuple[str, ...]]:
+    """Return the exact source-stage/output requirements used by intake."""
+    return dict(_UKRAINE_REQUIRED_STAGE_OUTPUTS)
+
+
+def _ukraine_stage_intake_inputs(stage_receipt: Any) -> list[InputRef]:
+    """Build the stage-receipt inputs in the single producer-owned order."""
+    return [
+        input_ref_from_artifact_ref(stage_receipt.manifest_ref, role="verified_stage_manifest"),
+        *[
+            input_ref_from_artifact_ref(
+                output.content_ref,
+                role=f"verified_stage_output:{output_name}",
+            )
+            for output_name, output in sorted(stage_receipt.outputs.items())
+        ],
+    ]
+
+
+def _ukraine_method_contract_inputs(
+    output_ref: ArtifactRef,
+    stage_receipt_ref: ArtifactRef,
+) -> list[InputRef]:
+    """Build one selected method contract's producer lineage."""
+    return [
+        input_ref_from_artifact_ref(output_ref, role="verified_stage_output"),
+        input_ref_from_artifact_ref(stage_receipt_ref, role="verified_stage_receipt"),
+    ]
+
+
+def _ukraine_method_bundle_inputs(
+    contracts: Mapping[str, _UkraineMethodInputContract],
+    stage_receipt_refs: Mapping[str, ArtifactRef],
+) -> list[InputRef]:
+    """Build method-bundle inputs with the producer's sorted contract/stage order."""
+    return [
+        *[
+            input_ref_from_artifact_ref(
+                entry.artifact_ref,
+                role=f"method_contract:{name}",
+            )
+            for name, entry in sorted(contracts.items())
+        ],
+        *[
+            input_ref_from_artifact_ref(ref, role=f"stage_receipt:{stage_id}")
+            for stage_id, ref in sorted(stage_receipt_refs.items())
+        ],
+    ]
+
+
+def _ukraine_intake_receipt_inputs(
+    bundle_ref: ArtifactRef,
+    data_snapshot_ref: ArtifactRef,
+    stage_receipt_refs: Mapping[str, ArtifactRef],
+) -> list[InputRef]:
+    """Build intake-receipt inputs with the producer's exact order."""
+    return [
+        input_ref_from_artifact_ref(bundle_ref, role="method_input_bundle"),
+        input_ref_from_artifact_ref(data_snapshot_ref, role="data_snapshot"),
+        *[
+            input_ref_from_artifact_ref(ref, role=f"stage_receipt:{stage_id}")
+            for stage_id, ref in sorted(stage_receipt_refs.items())
+        ],
+    ]
+
+
 _SURVEY_DIAGNOSTIC_SCHEMA = "policyos.data_forge.ukraine.survey_micro_data_diagnostic.v1"
 _SURVEY_REQUIRED_FIELDS = frozenset({"household_id", "market_income", "weight"})
 _SURVEY_DIAGNOSTIC_FIELDS = frozenset(
@@ -1780,6 +1877,80 @@ def _validated_survey_diagnostic(
     }
 
 
+def _ukraine_method_contract_specs() -> tuple[tuple[str, str, str, type[Any]], ...]:
+    """Return the producer-owned contract names, stages, outputs, and DTOs."""
+    return (
+        (
+            "d1_multiplex_network",
+            "d1",
+            "multiplex_network_data.json",
+            MultiplexNetworkData,
+        ),
+        ("d1_trade_network", "d1", "trade_network_data.json", NetworkData),
+        (
+            "d1_trade_network_causal",
+            "d1",
+            "trade_network_causal_data.json",
+            NetworkCausalData,
+        ),
+        ("d1_distress_network", "d1", "distress_network_data.json", NetworkData),
+        (
+            "d1_distress_network_causal",
+            "d1",
+            "distress_network_causal_data.json",
+            NetworkCausalData,
+        ),
+        (
+            "d1_public_service_network",
+            "d1",
+            "public_service_network_data.json",
+            NetworkData,
+        ),
+        (
+            "d1_public_service_network_causal",
+            "d1",
+            "public_service_network_causal_data.json",
+            NetworkCausalData,
+        ),
+        (
+            "d2_panel_observational",
+            "d2",
+            "panel_observational_contract.json",
+            PanelObservationalData,
+        ),
+        (
+            "d2_dynamic_treatment",
+            "d2",
+            "dynamic_treatment_contract.json",
+            DynamicTreatmentData,
+        ),
+        (
+            "d2_microsim_survey",
+            "d2",
+            "microsim_survey_contract_preview.json",
+            SurveyMicroData,
+        ),
+        ("d2_survival", "d2", "survival_contract.json", SurvivalData),
+        ("d2_panel_econometric", "d2", "panel_econometric_contract.json", PanelData),
+        (
+            "d3_microsim_survey",
+            "d3",
+            "microsim_survey_contract_v1.json",
+            SurveyMicroData,
+        ),
+    )
+
+
+def _ukraine_panel_contract_spec() -> tuple[str, str, str, type[Any]]:
+    """Resolve the panel contract through the producer's registered specs."""
+    matches = tuple(
+        spec for spec in _ukraine_method_contract_specs() if spec[3] is PanelObservationalData
+    )
+    if len(matches) != 1:
+        raise ValueError("Ukraine panel contract specification is ambiguous")
+    return matches[0]
+
+
 def load_ukraine_foundry_intake(
     store: FileSystemCAS,
     *,
@@ -1810,27 +1981,7 @@ def load_ukraine_foundry_intake(
             concrete Foundry contract is missing or invalid.
     """
 
-    required_outputs = {
-        "d0_p0": ("runtime_bundle_manifest.json",),
-        "d1": (
-            "proxy_identification_bundle_v1.json",
-            "multiplex_network_data.json",
-            "trade_network_data.json",
-            "trade_network_causal_data.json",
-            "distress_network_data.json",
-            "distress_network_causal_data.json",
-            "public_service_network_data.json",
-            "public_service_network_causal_data.json",
-        ),
-        "d2": (
-            "panel_observational_contract.json",
-            "dynamic_treatment_contract.json",
-            "microsim_survey_contract_preview.json",
-            "survival_contract.json",
-            "panel_econometric_contract.json",
-        ),
-        "d3": ("microsim_survey_contract_v1.json",),
-    }
+    required_outputs = _ukraine_required_stage_outputs()
     missing_stages = sorted(set(required_outputs).difference(stage_manifests))
     if missing_stages:
         raise ValueError("missing Ukraine stage manifests: " + ",".join(missing_stages))
@@ -1891,66 +2042,7 @@ def load_ukraine_foundry_intake(
                 "runtime_bundle_manifest has invalid data_snapshot_artifact_id"
             ) from exc
 
-    contract_specs: tuple[tuple[str, str, str, type[Any]], ...] = (
-        (
-            "d1_multiplex_network",
-            "d1",
-            "multiplex_network_data.json",
-            MultiplexNetworkData,
-        ),
-        ("d1_trade_network", "d1", "trade_network_data.json", NetworkData),
-        (
-            "d1_trade_network_causal",
-            "d1",
-            "trade_network_causal_data.json",
-            NetworkCausalData,
-        ),
-        ("d1_distress_network", "d1", "distress_network_data.json", NetworkData),
-        (
-            "d1_distress_network_causal",
-            "d1",
-            "distress_network_causal_data.json",
-            NetworkCausalData,
-        ),
-        (
-            "d1_public_service_network",
-            "d1",
-            "public_service_network_data.json",
-            NetworkData,
-        ),
-        (
-            "d1_public_service_network_causal",
-            "d1",
-            "public_service_network_causal_data.json",
-            NetworkCausalData,
-        ),
-        (
-            "d2_panel_observational",
-            "d2",
-            "panel_observational_contract.json",
-            PanelObservationalData,
-        ),
-        (
-            "d2_dynamic_treatment",
-            "d2",
-            "dynamic_treatment_contract.json",
-            DynamicTreatmentData,
-        ),
-        (
-            "d2_microsim_survey",
-            "d2",
-            "microsim_survey_contract_preview.json",
-            SurveyMicroData,
-        ),
-        ("d2_survival", "d2", "survival_contract.json", SurvivalData),
-        ("d2_panel_econometric", "d2", "panel_econometric_contract.json", PanelData),
-        (
-            "d3_microsim_survey",
-            "d3",
-            "microsim_survey_contract_v1.json",
-            SurveyMicroData,
-        ),
-    )
+    contract_specs = _ukraine_method_contract_specs()
     method_contracts: dict[str, Any] = {}
     validated_contracts: dict[str, dict[str, str]] = {}
     withheld_method_facts: dict[str, dict[str, Any]] = {}
@@ -2012,19 +2104,6 @@ def load_ukraine_foundry_intake(
 
     stage_receipt_refs: dict[str, ArtifactRef] = {}
     for stage_id, stage_receipt in receipts.items():
-        stage_inputs = [
-            InputRef(
-                artifact_id=stage_receipt.manifest_ref.artifact_id,
-                role="verified_stage_manifest",
-            )
-        ]
-        stage_inputs.extend(
-            InputRef(
-                artifact_id=output.content_ref.artifact_id,
-                role=f"verified_stage_output:{output_name}",
-            )
-            for output_name, output in sorted(stage_receipt.outputs.items())
-        )
         stage_receipt_refs[stage_id] = store.put_json(
             stage_receipt,
             PutOptions(
@@ -2034,8 +2113,9 @@ def load_ukraine_foundry_intake(
                     name="polisyos.foundry.UkraineStageIntakeReceipt",
                     version="2.0",
                 ),
-                inputs=stage_inputs,
+                inputs=_ukraine_stage_intake_inputs(stage_receipt),
             ),
+            return_selected_profile=True,
         )
 
     method_contract_refs: dict[str, ArtifactRef] = {}
@@ -2050,18 +2130,10 @@ def load_ukraine_foundry_intake(
                 kind="foundry.ukraine_method_input",
                 media_type="application/json",
                 schema=SchemaInfo(name=str(model_type.contract_id), version="1.0"),
-                inputs=[
-                    InputRef(
-                        artifact_id=output_ref.artifact_id,
-                        role="verified_stage_output",
-                    ),
-                    InputRef(
-                        artifact_id=stage_receipt_refs[stage_id].artifact_id,
-                        role="verified_stage_receipt",
-                    ),
-                ],
+                inputs=_ukraine_method_contract_inputs(output_ref, stage_receipt_refs[stage_id]),
             ),
             canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
         )
         method_contract_refs[contract_name] = contract_ref
         is_panel_consumer = contract_name == "d2_panel_observational"
@@ -2113,23 +2185,9 @@ def load_ukraine_foundry_intake(
                 name="polisyos.foundry.UkraineMethodInputBundle",
                 version="1.0",
             ),
-            inputs=[
-                *(
-                    InputRef(
-                        artifact_id=ref.artifact_id,
-                        role=f"method_contract:{key}",
-                    )
-                    for key, ref in sorted(method_contract_refs.items())
-                ),
-                *(
-                    InputRef(
-                        artifact_id=ref.artifact_id,
-                        role=f"stage_receipt:{stage_id}",
-                    )
-                    for stage_id, ref in sorted(stage_receipt_refs.items())
-                ),
-            ],
+            inputs=_ukraine_method_bundle_inputs(method_input_contracts, stage_receipt_refs),
         ),
+        return_selected_profile=True,
     )
 
     receipt = {
@@ -2172,21 +2230,11 @@ def load_ukraine_foundry_intake(
             kind="foundry.ukraine_intake_receipt",
             media_type="application/json",
             schema=SchemaInfo(name="polisyos.foundry.UkraineIntakeReceipt", version="1.0"),
-            inputs=[
-                InputRef(
-                    artifact_id=method_input_bundle_ref.artifact_id,
-                    role="method_input_bundle",
-                ),
-                input_ref_from_artifact_ref(data_snapshot_ref, role="data_snapshot"),
-                *(
-                    InputRef(
-                        artifact_id=ref.artifact_id,
-                        role=f"stage_receipt:{stage_id}",
-                    )
-                    for stage_id, ref in sorted(stage_receipt_refs.items())
-                ),
-            ],
+            inputs=_ukraine_intake_receipt_inputs(
+                method_input_bundle_ref, data_snapshot_ref, stage_receipt_refs
+            ),
         ),
+        return_selected_profile=True,
     )
 
     return UkraineFoundryIntakeResult(
@@ -2200,6 +2248,489 @@ def load_ukraine_foundry_intake(
         source_snapshot_profile_reads=json_snapshot_profile_reads,
         withheld_method_inputs=withheld_method_inputs,
     )
+
+
+def _require_ukraine_json_artifact(
+    store: ArtifactStore,
+    ref: ArtifactRef,
+    *,
+    kind: str,
+    schema: SchemaInfo,
+    label: str,
+) -> tuple[ArtifactManifest, Any]:
+    """Read one exact, verified JSON artifact view for the panel transport."""
+    if (
+        not isinstance(ref, ArtifactRef)
+        or ref.kind != kind
+        or ref.media_type != _JSON_MEDIA_TYPE
+        or ref.manifest_profile_sha256 is None
+    ):
+        raise ValueError(f"Ukraine panel {label} reference has the wrong type")
+    try:
+        manifest = store.get_manifest(ref)
+        verified = store.verify(ref)
+        payload = load_core_json_artifact(store, ref)
+    except Exception as exc:
+        raise ValueError(f"Ukraine panel {label} artifact is not readable and verified") from exc
+    if (
+        manifest.artifact_id != ref.artifact_id
+        or manifest.kind != kind
+        or manifest.media_type != _JSON_MEDIA_TYPE
+        or manifest.artifact_schema != schema
+        or not verified.ok
+    ):
+        raise ValueError(f"Ukraine panel {label} manifest is not verified")
+    return manifest, payload
+
+
+def _parse_ukraine_panel_receipt(
+    payload: Any,
+) -> tuple[
+    ArtifactRef,
+    ArtifactRef,
+    dict[str, read_api.ukraine.VerifiedUkraineStageArtifacts],
+]:
+    """Validate the intake receipt's exact shape and embedded stage DTOs."""
+    keys = {
+        "schema_version",
+        "authority_purpose",
+        "may_not_use_for",
+        "stage_receipts",
+        "validated_contracts",
+        "withheld_method_inputs",
+        "source_snapshot_profile_reads",
+        "method_input_bundle_ref",
+        "data_snapshot_ref",
+        "json_snapshot_profile_reads",
+        "proxy_identification_bundle",
+    }
+    if (
+        not isinstance(payload, dict)
+        or set(payload) != keys
+        or payload.get("schema_version") != "polisyos.foundry.ukraine_intake_receipt.v1"
+        or payload.get("authority_purpose") != "producer_artifact_content_binding"
+        or payload.get("may_not_use_for") != ["governance_admissibility", "method_validity"]
+    ):
+        raise ValueError("Ukraine panel intake receipt purpose or shape is not established")
+    raw_stages = payload.get("stage_receipts")
+    if not isinstance(raw_stages, dict) or set(raw_stages) != set(_UKRAINE_STAGE_IDS):
+        raise ValueError("Ukraine panel intake receipt stage set is incomplete")
+    if not all(
+        isinstance(payload.get(field), dict)
+        for field in (
+            "validated_contracts",
+            "withheld_method_inputs",
+            "source_snapshot_profile_reads",
+            "json_snapshot_profile_reads",
+            "proxy_identification_bundle",
+        )
+    ):
+        raise ValueError("Ukraine panel intake receipt contains an invalid object field")
+    try:
+        bundle_ref = ArtifactRef.model_validate(payload["method_input_bundle_ref"])
+        data_snapshot_ref = ArtifactRef.model_validate(payload["data_snapshot_ref"])
+        stages = {
+            stage_id: read_api.ukraine.VerifiedUkraineStageArtifacts.model_validate(
+                raw_stages[stage_id]
+            )
+            for stage_id in _UKRAINE_STAGE_IDS
+        }
+    except (TypeError, ValueError, ValidationError) as exc:
+        raise ValueError("Ukraine panel intake receipt contains an invalid typed field") from exc
+    return bundle_ref, data_snapshot_ref, stages
+
+
+def _load_ukraine_panel_transport_artifacts(
+    store: ArtifactStore,
+    *,
+    selected_ref: ArtifactRef,
+    bundle_ref: ArtifactRef,
+    receipt_ref: ArtifactRef,
+    contract_id: str,
+) -> tuple[ArtifactManifest, Any, ArtifactManifest, Any, ArtifactManifest, Any]:
+    """Load the three transport objects under their exact kinds and schemas."""
+    selected_manifest, raw_selected = _require_ukraine_json_artifact(
+        store,
+        selected_ref,
+        kind="foundry.ukraine_method_input",
+        schema=SchemaInfo(name=contract_id, version="1.0"),
+        label="selected contract",
+    )
+    bundle_manifest, raw_bundle = _require_ukraine_json_artifact(
+        store,
+        bundle_ref,
+        kind="foundry.ukraine_method_input_bundle",
+        schema=SchemaInfo(name="polisyos.foundry.UkraineMethodInputBundle", version="1.0"),
+        label="method bundle",
+    )
+    receipt_manifest, raw_receipt = _require_ukraine_json_artifact(
+        store,
+        receipt_ref,
+        kind="foundry.ukraine_intake_receipt",
+        schema=SchemaInfo(name="polisyos.foundry.UkraineIntakeReceipt", version="1.0"),
+        label="intake receipt",
+    )
+    return (
+        selected_manifest,
+        raw_selected,
+        bundle_manifest,
+        raw_bundle,
+        receipt_manifest,
+        raw_receipt,
+    )
+
+
+def _verify_ukraine_panel_receipt_lineage(
+    manifest: ArtifactManifest,
+    *,
+    bundle_ref: ArtifactRef,
+    data_snapshot_ref: ArtifactRef,
+) -> dict[str, ArtifactRef]:
+    """Bind stage receipt roles to their exact emitted order and IDs."""
+    edges = manifest.inputs
+    roles = [
+        "method_input_bundle",
+        "data_snapshot",
+        *(f"stage_receipt:{stage_id}" for stage_id in _UKRAINE_STAGE_IDS),
+    ]
+    if len(edges) != len(roles) or [edge.role for edge in edges] != roles:
+        raise ValueError("Ukraine panel intake receipt edges are not the emitted order")
+    if any(edge.manifest_profile_sha256 is None for edge in edges[:1] + edges[2:]):
+        raise ValueError("Ukraine panel intake receipt has an unselected input view")
+    stage_refs = {
+        stage_id: ArtifactRef(
+            artifact_id=edge.artifact_id,
+            kind="foundry.ukraine_stage_intake_receipt",
+            media_type=_JSON_MEDIA_TYPE,
+            manifest_profile_sha256=edge.manifest_profile_sha256,
+        )
+        for stage_id, edge in zip(_UKRAINE_STAGE_IDS, edges[2:], strict=True)
+    }
+    if edges != _ukraine_intake_receipt_inputs(bundle_ref, data_snapshot_ref, stage_refs):
+        raise ValueError("Ukraine panel intake receipt lineage changed")
+    return stage_refs
+
+
+def _verify_ukraine_panel_stage_receipts(
+    store: ArtifactStore,
+    *,
+    stage_refs: Mapping[str, ArtifactRef],
+    receipt_entries: Mapping[str, read_api.ukraine.VerifiedUkraineStageArtifacts],
+) -> None:
+    """Reopen persisted source receipts and verify their DTOs and edge order."""
+    schema = SchemaInfo(name="polisyos.foundry.UkraineStageIntakeReceipt", version="2.0")
+    for stage_id in _UKRAINE_STAGE_IDS:
+        stage_ref = stage_refs[stage_id]
+        manifest, payload = _require_ukraine_json_artifact(
+            store,
+            stage_ref,
+            kind="foundry.ukraine_stage_intake_receipt",
+            schema=schema,
+            label=f"{stage_id} receipt",
+        )
+        if not isinstance(payload, dict):
+            raise ValueError(f"Ukraine panel {stage_id} receipt payload is not an object")
+        try:
+            persisted = read_api.ukraine.VerifiedUkraineStageArtifacts.model_validate(payload)
+        except (TypeError, ValueError, ValidationError) as exc:
+            raise ValueError(f"Ukraine panel {stage_id} receipt DTO is invalid") from exc
+        if persisted != receipt_entries[stage_id] or persisted.stage_id != stage_id:
+            raise ValueError(f"Ukraine panel {stage_id} receipt payload changed")
+        if persisted.manifest_ref.manifest_profile_sha256 is None or any(
+            output.content_ref.manifest_profile_sha256 is None
+            for output in persisted.outputs.values()
+        ):
+            raise ValueError(f"Ukraine panel {stage_id} receipt has an unselected source view")
+        if manifest.inputs != _ukraine_stage_intake_inputs(persisted):
+            raise ValueError(f"Ukraine panel {stage_id} receipt edges changed")
+
+
+def _verify_ukraine_panel_d2_output(
+    store: ArtifactStore,
+    *,
+    stage_receipt: read_api.ukraine.VerifiedUkraineStageArtifacts,
+    output_name: str,
+) -> tuple[read_api.ukraine.VerifiedUkraineStageArtifact, dict[str, Any]]:
+    """Tie D2's selected JSON bytes and path to the verified stage manifest."""
+    output = stage_receipt.outputs.get(output_name)
+    if stage_receipt.stage_id != "d2" or output is None:
+        raise ValueError("Ukraine panel D2 stage receipt has no selected output")
+    manifest_ref = stage_receipt.manifest_ref
+    if (
+        manifest_ref.kind != "data_forge.ukraine.stage_manifest_snapshot"
+        or manifest_ref.media_type != _JSON_MEDIA_TYPE
+        or manifest_ref.manifest_profile_sha256 is None
+    ):
+        raise ValueError("Ukraine panel D2 stage manifest has the wrong artifact contract")
+    try:
+        manifest = store.get_manifest(manifest_ref)
+        verified = store.verify(manifest_ref)
+        raw_manifest = store.get_bytes(manifest_ref)
+        raw_payload = json.loads(raw_manifest)
+    except Exception as exc:
+        raise ValueError("Ukraine panel D2 stage manifest is not verified JSON") from exc
+    if (
+        manifest.kind != "data_forge.ukraine.stage_manifest_snapshot"
+        or manifest.media_type != _JSON_MEDIA_TYPE
+        or manifest.artifact_schema
+        != SchemaInfo(name="polisyos.data_forge.ukraine.BuildRunManifest", version="1.0")
+        or not verified.ok
+        or hashlib.sha256(raw_manifest).hexdigest() != stage_receipt.manifest_sha256
+        or not isinstance(raw_payload, dict)
+    ):
+        raise ValueError("Ukraine panel D2 stage manifest bytes do not match its receipt")
+    from polisyos.data_forge.domains.ukraine.manifests import BuildRunManifest
+
+    try:
+        build_manifest = BuildRunManifest.model_validate(raw_payload)
+    except (TypeError, ValueError, ValidationError) as exc:
+        raise ValueError("Ukraine panel D2 stage manifest DTO is invalid") from exc
+    records = [record for record in build_manifest.outputs if record.path == output.source_path]
+    if (
+        build_manifest.stage_id.value != "d2"
+        or build_manifest.run_id != stage_receipt.run_id
+        or build_manifest.status != "completed"
+        or build_manifest.finished_at != stage_receipt.finished_at
+        or len(records) != 1
+        or Path(records[0].path).name != output_name
+        or records[0].sha256 != output.sha256
+        or records[0].size_bytes != output.size_bytes
+        or records[0].artifact_id != output.producer_artifact_id
+    ):
+        raise ValueError("Ukraine panel D2 output is not bound to its source manifest")
+    output_ref = output.content_ref
+    if (
+        output_ref.kind != "data_forge.ukraine.stage_output_snapshot"
+        or output_ref.media_type != _JSON_MEDIA_TYPE
+        or output_ref.manifest_profile_sha256 is None
+    ):
+        raise ValueError("Ukraine panel D2 output snapshot has the wrong artifact contract")
+    try:
+        output_verified = store.verify(output_ref)
+        output_bytes = store.get_bytes(output_ref)
+        payload = json.loads(output_bytes)
+    except Exception as exc:
+        raise ValueError("Ukraine panel D2 stage output is not verified JSON") from exc
+    if (
+        not output_verified.ok
+        or hashlib.sha256(output_bytes).hexdigest() != output.sha256
+        or len(output_bytes) != output.size_bytes
+        or not isinstance(payload, dict)
+    ):
+        raise ValueError("Ukraine panel D2 stage output bytes do not match its receipt")
+    return output, payload
+
+
+def _validate_ukraine_panel_bundle(
+    payload: Any,
+    *,
+    selected_name: str,
+    selected_ref: ArtifactRef,
+    contract_id: str,
+    stage_ref: ArtifactRef,
+) -> tuple[_UkraineMethodInputBundle, _UkraineMethodInputContract]:
+    """Validate the bundle DTO and selected candidate-consumer binding."""
+    if not isinstance(payload, dict):
+        raise ValueError("Ukraine panel method bundle payload is not an object")
+    try:
+        bundle = _UkraineMethodInputBundle.model_validate(payload)
+    except (TypeError, ValueError, ValidationError) as exc:
+        raise ValueError("Ukraine panel method bundle DTO is invalid") from exc
+    if (
+        payload.get("schema_version") != "polisyos.foundry.ukraine_method_input_bundle.v1"
+        or payload.get("authority_purpose") != "method_input_transport"
+        or payload.get("authoritative_for") != ["verified_method_input_transport"]
+        or payload.get("may_not_use_for") != ["governance_admissibility", "method_validity"]
+    ):
+        raise ValueError("Ukraine panel method bundle purpose is not established")
+    if any(
+        entry.artifact_ref.manifest_profile_sha256 is None
+        or entry.stage_receipt_ref.manifest_profile_sha256 is None
+        for entry in bundle.contracts.values()
+    ):
+        raise ValueError("Ukraine panel bundle contains an unselected input view")
+    selected = bundle.contracts.get(selected_name)
+    if (
+        selected is None
+        or selected.contract_id != contract_id
+        or selected.artifact_ref != selected_ref
+        or selected.stage_receipt_ref != stage_ref
+        or selected.consumption_state != "exercised_workflow_consumer"
+        or selected.residual_state != "none"
+        or selected.workflow_consumer != "scientist_causal_full.run_causal_evaluation"
+    ):
+        raise ValueError("Ukraine panel selected contract is not bound by its bundle")
+    return bundle, selected
+
+
+def _materialize_ukraine_panel_contract(
+    payload: Any, *, contract_id: str
+) -> PanelObservationalData:
+    """Materialize one payload through the registered strict panel contract."""
+    try:
+        spec = _METHOD_CONTRACT_ALLOW_REGISTRY[contract_id]
+        panel = materialize_method_contract(
+            contract_target=ContractCompatibilityTarget(
+                contract_id=contract_id,
+                contract_fqn=spec.contract_fqn,
+            ),
+            contract_payload=payload,
+        )
+    except (KeyError, TypeError, ValueError, ValidationError) as exc:
+        raise ValueError("Ukraine panel payload is not the selected typed contract") from exc
+    if not isinstance(panel, PanelObservationalData):
+        raise ValueError("Ukraine panel payload resolved to another contract DTO")
+    return panel
+
+
+def _verify_ukraine_panel_receipt_contract(
+    raw_receipt: dict[str, Any],
+    *,
+    selected_name: str,
+    contract_id: str,
+    output: read_api.ukraine.VerifiedUkraineStageArtifact,
+    selected: _UkraineMethodInputContract,
+) -> None:
+    """Compare the receipt's profile and contract summary to verified D2."""
+    profile = selected.source_snapshot_profile.model_dump(mode="json")
+    profile_key = f"d2:{Path(output.source_path).name}"
+    if (
+        raw_receipt["source_snapshot_profile_reads"] != raw_receipt["json_snapshot_profile_reads"]
+        or raw_receipt["json_snapshot_profile_reads"].get(profile_key) != profile
+    ):
+        raise ValueError("Ukraine panel source snapshot profile is not bound by the receipt")
+    facts = raw_receipt["validated_contracts"].get(selected_name)
+    expected = {
+        "contract_id": contract_id,
+        "source_path": output.source_path,
+        "content_ref": str(output.content_ref.artifact_id),
+        "sha256": output.sha256,
+        "source_snapshot_profile": profile,
+    }
+    if not isinstance(facts, dict) or set(facts) != set(expected) or facts != expected:
+        raise ValueError("Ukraine panel intake receipt does not bind the D2 output")
+
+
+def _verify_ukraine_panel_lineage_edges(
+    selected_manifest: ArtifactManifest,
+    bundle_manifest: ArtifactManifest,
+    receipt_manifest: ArtifactManifest,
+    *,
+    selected_ref: ArtifactRef,
+    selected_name: str,
+    bundle: _UkraineMethodInputBundle,
+    bundle_ref: ArtifactRef,
+    data_snapshot_ref: ArtifactRef,
+    stage_refs: Mapping[str, ArtifactRef],
+    output_ref: ArtifactRef,
+) -> None:
+    """Match consumer checks to the exact producer-owned edge builders."""
+    if selected_manifest.inputs != _ukraine_method_contract_inputs(output_ref, stage_refs["d2"]):
+        raise ValueError("Ukraine panel method contract lineage changed")
+    if bundle_manifest.inputs != _ukraine_method_bundle_inputs(bundle.contracts, stage_refs):
+        raise ValueError("Ukraine panel method bundle lineage changed")
+    if receipt_manifest.inputs != _ukraine_intake_receipt_inputs(
+        bundle_ref, data_snapshot_ref, stage_refs
+    ):
+        raise ValueError("Ukraine panel intake receipt lineage changed")
+    selected_entry = bundle.contracts.get(selected_name)
+    if selected_entry is None or selected_entry.artifact_ref != selected_ref:
+        raise ValueError("Ukraine panel selected reference changed during lineage check")
+
+
+def load_selected_ukraine_panel_input(
+    store: ArtifactStore,
+    *,
+    selected_ref: ArtifactRef,
+    bundle_ref: ArtifactRef,
+    receipt_ref: ArtifactRef,
+) -> PanelObservationalData:
+    """Reopen one Ukraine D2 panel input and its exact producer lineage.
+
+    This verifies selected CAS views, the panel's typed method contract, and
+    the emitted edges from the source-stage receipt through the method bundle
+    and intake receipt. It preserves the producer receipt's candidate-only
+    scope and does not establish evaluation or publication authority.
+
+    Args:
+        store: Existing artifact store containing the intake artifacts.
+        selected_ref: Exact selected D2 panel method-contract reference.
+        bundle_ref: Exact method-input bundle reference emitted by intake.
+        receipt_ref: Exact intake receipt reference emitted by intake.
+
+    Returns:
+        The validated panel method input.
+
+    Raises:
+        ValueError: If a reference, payload, schema, or lineage edge differs.
+    """
+    selected_name, stage_id, output_name, model_type = _ukraine_panel_contract_spec()
+    contract_id = str(model_type.contract_id)
+    (
+        selected_manifest,
+        raw_selected,
+        bundle_manifest,
+        raw_bundle,
+        receipt_manifest,
+        raw_receipt,
+    ) = _load_ukraine_panel_transport_artifacts(
+        store,
+        selected_ref=selected_ref,
+        bundle_ref=bundle_ref,
+        receipt_ref=receipt_ref,
+        contract_id=contract_id,
+    )
+    receipt_bundle_ref, data_snapshot_ref, stage_receipts = _parse_ukraine_panel_receipt(
+        raw_receipt
+    )
+    if receipt_bundle_ref != bundle_ref:
+        raise ValueError("Ukraine panel intake receipt selects another method bundle")
+    stage_refs = _verify_ukraine_panel_receipt_lineage(
+        receipt_manifest,
+        bundle_ref=bundle_ref,
+        data_snapshot_ref=data_snapshot_ref,
+    )
+    _verify_ukraine_panel_stage_receipts(
+        store, stage_refs=stage_refs, receipt_entries=stage_receipts
+    )
+    bundle, selected = _validate_ukraine_panel_bundle(
+        raw_bundle,
+        selected_name=selected_name,
+        selected_ref=selected_ref,
+        contract_id=contract_id,
+        stage_ref=stage_refs[stage_id],
+    )
+    output, source_payload = _verify_ukraine_panel_d2_output(
+        store, stage_receipt=stage_receipts[stage_id], output_name=output_name
+    )
+    _verify_ukraine_panel_receipt_contract(
+        raw_receipt,
+        selected_name=selected_name,
+        contract_id=contract_id,
+        output=output,
+        selected=selected,
+    )
+    selected_panel = _materialize_ukraine_panel_contract(raw_selected, contract_id=contract_id)
+    source_panel = _materialize_ukraine_panel_contract(source_payload, contract_id=contract_id)
+    if to_canonical_bytes(
+        to_python_data(selected_panel, sort_keys=True), CanonSpec(forbid_floats=False)
+    ) != to_canonical_bytes(
+        to_python_data(source_panel, sort_keys=True), CanonSpec(forbid_floats=False)
+    ):
+        raise ValueError("Ukraine panel selected contract differs from the verified D2 output")
+    _verify_ukraine_panel_lineage_edges(
+        selected_manifest,
+        bundle_manifest,
+        receipt_manifest,
+        selected_ref=selected_ref,
+        selected_name=selected_name,
+        bundle=bundle,
+        bundle_ref=bundle_ref,
+        data_snapshot_ref=data_snapshot_ref,
+        stage_refs=stage_refs,
+        output_ref=output.content_ref,
+    )
+    return selected_panel
 
 
 def _load_verified_json_output(

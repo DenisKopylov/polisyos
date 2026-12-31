@@ -321,7 +321,9 @@ def _actual_causal_input_identities(
     ):
         raise ValueError("causal staged input set incomplete")
     resolved: list[tuple[str, str]] = []
-    for offered, expected_kind in ((state.observational_data_ref, None), *optional):
+    root = _revalidate_causal_artifact_ref(state.observational_data_ref)
+    selection = state.params.get(_UKRAINE_METHOD_SELECTION_CONFIG_KEY)
+    for offered, expected_kind in ((root, None), *optional):
         if offered is None:
             continue
         ref = _to_core_artifact_ref(offered)
@@ -342,13 +344,76 @@ def _actual_causal_input_identities(
             or not store.verify(ref).ok
         ):
             raise ValueError("causal input byte/manifest identity mismatch")
+        # The direct D2 producer assigns the very same selected view to two
+        # roles. Validate both roles, then challenge the verifier once per input.
+        if (
+            expected_kind == "foundry.ukraine_method_input"
+            and isinstance(selection, Mapping)
+            and selection.get("contract_key") == "d2_panel_observational"
+            and selection.get("method_fqn") == state.causal_method_fqn
+            and state.causal_method_fqn
+            and core_artifacts.artifact_ref_identity_key(ref)
+            == core_artifacts.artifact_ref_identity_key(root)
+        ):
+            continue
         resolved.append((str(ref.artifact_id), "sha256:" + digest))
     if len(resolved) != len({identity for identity, _ in resolved}):
         raise ValueError("causal input references duplicated")
     return tuple(resolved)
 
 
-def _selected_foundry_input_issues(state: ExperimentState) -> tuple[str, ...]:
+def _panel_matches_selection(
+    state: ExperimentState,
+    store: core_artifacts.ArtifactStore,
+    *,
+    selected: core_artifacts.ArtifactRef,
+    observation: core_artifacts.ArtifactRef,
+    method_fqn: str,
+) -> bool:
+    """Verify both direct and independently rooted observations before admission."""
+    from polisyos.foundry.data_plane import load_selected_ukraine_panel_input
+
+    direct = core_artifacts.artifact_ref_identity_key(
+        observation
+    ) == core_artifacts.artifact_ref_identity_key(selected)
+    if not direct and (
+        observation.kind != OBSERVATION_METHOD_INPUT_KIND
+        or observation.artifact_id == selected.artifact_id
+    ):
+        return False
+    panel = load_selected_ukraine_panel_input(
+        store,
+        selected_ref=selected,
+        bundle_ref=_revalidate_causal_artifact_ref(
+            state.inputs.get(INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF)
+        ),
+        receipt_ref=_revalidate_causal_artifact_ref(
+            state.artifacts_index.get(_UKRAINE_INTAKE_RECEIPT_KEY)
+        ),
+    )
+    registry = MethodRegistry.get_instance()
+    if registry.get_signature(method_fqn) is None:
+        ensure_causal_methods_registered()
+    if registry.get_signature(method_fqn) is None or not method_accepts_input_contract(
+        registry.get(method_fqn), PanelObservationalData.contract_id
+    ):
+        return False
+    if direct:
+        return True
+    envelope = ObservationMethodInputEnvelope.model_validate(
+        core_artifacts.load_core_json_artifact(store, observation)
+    )
+    materialized = materialize_method_contract(
+        contract_target=envelope.contract_target, contract_payload=envelope.contract_payload
+    )
+    return isinstance(materialized, PanelObservationalData) and _output_identity(
+        panel
+    ) == _output_identity(materialized) == _output_identity(envelope.contract_payload)
+
+
+def _selected_foundry_input_issues(
+    state: ExperimentState, *, store: core_artifacts.ArtifactStore
+) -> tuple[str, ...]:
     """Return missing or mismatched paths in an explicit Ukraine method selection."""
     selection = state.params.get(_UKRAINE_METHOD_SELECTION_CONFIG_KEY)
     if selection is None:
@@ -400,26 +465,26 @@ def _selected_foundry_input_issues(state: ExperimentState) -> tuple[str, ...]:
         for path in branch_fields:
             if getattr(state, path) is None:
                 issues.append(path)
-        selected_contract_ref = state.inputs.get(INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF)
-        if selected_contract_ref is not None and state.observational_data_ref is not None:
-            try:
-                selected_identity = core_artifacts.artifact_ref_identity_key(
-                    _revalidate_causal_artifact_ref(selected_contract_ref)
-                )
-                observation_identity = core_artifacts.artifact_ref_identity_key(
-                    _revalidate_causal_artifact_ref(state.observational_data_ref)
-                )
-            except _CAUSAL_EVALUATION_LOAD_ERRORS:
-                issues.append("observational_data_ref:selected_contract_ref_invalid")
-            else:
-                if observation_identity != selected_identity:
-                    issues.append("observational_data_ref:selected_contract_ref_mismatch")
         if (
             isinstance(selected_method_fqn, str)
             and state.causal_method_fqn is not None
             and state.causal_method_fqn != selected_method_fqn
         ):
             issues.append("causal_method_fqn:selection_mismatch")
+        if not issues and isinstance(selected_method_fqn, str):
+            try:
+                if not _panel_matches_selection(
+                    state,
+                    store,
+                    selected=_revalidate_causal_artifact_ref(
+                        state.inputs.get(INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF)
+                    ),
+                    observation=_revalidate_causal_artifact_ref(state.observational_data_ref),
+                    method_fqn=selected_method_fqn,
+                ):
+                    issues.append("observational_data_ref:selected_contract_ref_mismatch")
+            except _CAUSAL_EVALUATION_LOAD_ERRORS:
+                issues.append("observational_data_ref:selected_contract_ref_invalid")
     elif contract_key:
         for path in branch_fields:
             if getattr(state, path) is not None:
@@ -1535,7 +1600,7 @@ class RunCausalEvaluationNode:
                 raise ValueError(f"causal_output_refusal_lineage_mismatch:{key}")
 
     def execute(self, ctx: ExecutionContext, state: ExperimentState) -> NodeOutcome:
-        selected_issues = _selected_foundry_input_issues(state)
+        selected_issues = _selected_foundry_input_issues(state, store=ctx.store)
         if selected_issues:
             return NodeOutcome(
                 status="fail",

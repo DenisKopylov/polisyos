@@ -124,6 +124,155 @@ def test_complete_optional_source_set_resolves_all_refs(execution_context, minim
             _actual_causal_input_identities(partial, store=store)
 
 
+def test_selected_d2_contract_alias_is_one_identity_and_reaches_eval_safety(
+    execution_context, minimal_state, tmp_path
+):
+    """The same exact panel ref fills the observation and selected-contract roles."""
+    from polisyos.foundry.data_plane import load_ukraine_foundry_intake
+    from tests._helpers.ukraine_foundry_intake import _ukraine_intake_manifests
+
+    store = execution_context.store
+    intake = load_ukraine_foundry_intake(
+        store,
+        stage_manifests=_ukraine_intake_manifests(tmp_path),
+        allowed_root=tmp_path,
+    )
+    selected_ref = intake.method_contract_refs["d2_panel_observational"]
+    bundle_ref = intake.method_input_bundle_ref
+    receipt_ref = intake.receipt_ref
+    method_fqn = "causal.inference.did.standard@1.0.0"
+    state = _state(
+        minimal_state,
+        selected_ref,
+        inputs={
+            INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF: selected_ref,
+            INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF: bundle_ref,
+        },
+        artifacts_index={"ukraine_foundry_intake_receipt_ref": receipt_ref},
+    ).model_copy(
+        update={
+            "causal_method_fqn": method_fqn,
+            "params": {
+                "ukraine_foundry_method_selection": {
+                    "contract_key": "d2_panel_observational",
+                    "method_fqn": method_fqn,
+                }
+            },
+        }
+    )
+
+    expected = tuple(
+        (str(ref.artifact_id), "sha256:" + sha256(store.get_bytes(ref)).hexdigest())
+        for ref in (selected_ref, bundle_ref, receipt_ref)
+    )
+    identities = _actual_causal_input_identities(state, store=store)
+    assert identities == expected
+    assert len(identities) == len(set(identities)) == 3
+
+    outcome = RunCausalEvaluationNode().execute(execution_context, state)
+    assert outcome.status == "fail"
+    assert outcome.error is not None
+    assert outcome.error.details["blocker_codes"] == [
+        "polisyos.eval_safety.execution_context_missing@1.0.0"
+    ]
+
+
+def test_selected_d2_contract_alias_requires_the_same_manifest_profile(
+    execution_context, minimal_state
+):
+    """Equal content under a second selected manifest is not the chosen input."""
+    store = execution_context.store
+    payload = {"source": 33}
+    selected_ref = store.put_json(
+        payload,
+        PutOptions(
+            kind="foundry.ukraine_method_input",
+            media_type="application/json",
+            schema=SchemaInfo(name="selected-panel", version="1.0"),
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+    )
+    different_profile_ref = store.put_json(
+        payload,
+        PutOptions(
+            kind="foundry.ukraine_method_input",
+            media_type="application/json",
+            schema=SchemaInfo(name="other-panel-view", version="1.0"),
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+    )
+    assert different_profile_ref.artifact_id == selected_ref.artifact_id
+    assert different_profile_ref.manifest_profile_sha256 != selected_ref.manifest_profile_sha256
+    method_fqn = "causal.inference.did.standard@1.0.0"
+    state = _state(
+        minimal_state,
+        selected_ref,
+        inputs={
+            INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF: different_profile_ref,
+            INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF: _persist(
+                store, "foundry.ukraine_method_input_bundle", 34
+            ),
+        },
+        artifacts_index={
+            "ukraine_foundry_intake_receipt_ref": _persist(
+                store, "foundry.ukraine_intake_receipt", 35
+            )
+        },
+    ).model_copy(
+        update={
+            "causal_method_fqn": method_fqn,
+            "params": {
+                "ukraine_foundry_method_selection": {
+                    "contract_key": "d2_panel_observational",
+                    "method_fqn": method_fqn,
+                }
+            },
+        }
+    )
+
+    outcome = RunCausalEvaluationNode().execute(execution_context, state)
+    assert outcome.status == "fail"
+    assert outcome.error is not None
+    assert outcome.error.details["input_binding_issues"] == [
+        "observational_data_ref:selected_contract_ref_mismatch"
+    ]
+
+
+def test_selected_d2_contract_alias_does_not_allow_duplicates_in_other_roles(
+    execution_context, minimal_state
+):
+    """A selected panel ref cannot also satisfy the bundle's different type."""
+    store = execution_context.store
+    selected_ref = _persist(store, "foundry.ukraine_method_input", 36)
+    method_fqn = "causal.inference.did.standard@1.0.0"
+    state = _state(
+        minimal_state,
+        selected_ref,
+        inputs={
+            INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF: selected_ref,
+            INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF: selected_ref,
+        },
+        artifacts_index={
+            "ukraine_foundry_intake_receipt_ref": _persist(
+                store, "foundry.ukraine_intake_receipt", 37
+            )
+        },
+    ).model_copy(
+        update={
+            "causal_method_fqn": method_fqn,
+            "params": {
+                "ukraine_foundry_method_selection": {
+                    "contract_key": "d2_panel_observational",
+                    "method_fqn": method_fqn,
+                }
+            },
+        }
+    )
+
+    with pytest.raises(ValueError, match="causal input byte/manifest identity mismatch"):
+        _actual_causal_input_identities(state, store=store)
+
+
 def test_selected_foundry_branch_cannot_be_silently_skipped_when_inputs_are_missing(
     execution_context, minimal_state
 ):

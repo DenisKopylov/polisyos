@@ -1902,7 +1902,13 @@ def _staged_method_case(recorded_panel_owner, tmp_path):
         observational_data_ref=bound.observational_data_ref,
         causal_method_fqn=bound.receipt.method_fqn,
         causal_method_params={"n_placebo_runs": 0},
-        params={"random_seed": 17},
+        params={
+            "random_seed": 17,
+            "ukraine_foundry_method_selection": {
+                "contract_key": "d2_panel_observational",
+                "method_fqn": bound.receipt.method_fqn,
+            },
+        },
         inputs={
             "ukraine_selected_foundry_method_contract_ref": refs[
                 "ukraine_selected_method_contract"
@@ -2388,6 +2394,33 @@ def test_workspace_phase2_transports_verified_staged_input_owner_refs(
     key = "ukraine_foundry_intake_receipt_ref"
     assert state.artifacts_index.get(key) == offered.artifacts_index[key]
     assert state.observational_data_ref == bound.observational_data_ref
+    key = "ukraine_foundry_method_selection"
+    assert state.params[key] == offered.params[key]
+    assert state.params[key] is not offered.params[key]
+    outcome, verifier = _workspace_context_causal_node_result(recorded_panel_owner, state)
+    assert verifier.calls == 1
+    assert outcome.error is not None
+    assert outcome.error.details["blocker_codes"] == [
+        "polisyos.eval_safety.verifier_unappointed@1.0.0"
+    ]
+    # The producer's direct input aliases the selected contract. The workspace
+    # preserves its own separately grounded measurement root in either case.
+    original = offered.observational_data_ref
+    offered.observational_data_ref = offered.inputs["ukraine_selected_foundry_method_contract_ref"]
+    binding = kwargs["staged_foundry_inputs"]
+    installed = owner.install_verified_staged_foundry_inputs(
+        store=store, state=state, binding=binding
+    )
+    assert installed.observational_data_ref == original
+    offered.observational_data_ref = original
+    for field in ("method_fqn", "contract_key"):
+        offered.params[key][field] += ".other"
+        with pytest.raises(ValueError, match="foundry_staged_method_selection_mismatch"):
+            owner.install_verified_staged_foundry_inputs(store=store, state=state, binding=binding)
+        offered.params[key][field] = state.params[key][field]
+    del offered.params[key]
+    with pytest.raises(ValueError, match="foundry_staged_method_selection_missing"):
+        owner.install_verified_staged_foundry_inputs(store=store, state=state, binding=binding)
 
 
 @pytest.mark.parametrize(
@@ -2474,9 +2507,7 @@ def test_staged_intake_owner_readback_refuses_decisive_mutation(
         assert lineage_mutation_observed
 
 
-def _assert_workspace_context_reaches_actual_causal_safety_refusal(
-    recorded_panel_owner, state=None
-):
+def _workspace_context_causal_node_result(recorded_panel_owner, state=None):
     """A refusal-only port witness; this constructs no admitted authority."""
     import inspect
     from datetime import UTC, datetime
@@ -2535,6 +2566,9 @@ def _assert_workspace_context_reaches_actual_causal_safety_refusal(
             if raw is not None
         )
     )
+    # The verifier's evidence set is keyed by content, even when a selected
+    # input fills two roles. The node must independently verify both views.
+    actual_refs = tuple({ref.artifact_id: ref for ref in actual_refs}.values())
     context = EvaluationExecutionContext(
         intake_ref=fixture_ref("intake"),
         evaluator_owner_id=node.spec.metadata.component_id,
@@ -2582,18 +2616,20 @@ def _assert_workspace_context_reaches_actual_causal_safety_refusal(
     loop = WorkspaceLoop(**kwargs)
     actual_context, _ = loop._phase2_context(workspace_id="c3-refusal-context")
     outcome = node.execute(actual_context, state)
+    return outcome, verifier
+
+
+def test_workspace_context_reaches_actual_causal_safety_refusal(recorded_panel_owner):
+    outcome, verifier = _workspace_context_causal_node_result(recorded_panel_owner)
     assert outcome.status == "fail"
     assert verifier.calls == 1
+    assert outcome.error is not None
     assert outcome.error.details["blocker_codes"] == [
         "polisyos.eval_safety.verifier_unappointed@1.0.0"
     ]
 
 
-def test_workspace_context_reaches_actual_causal_safety_refusal(recorded_panel_owner):
-    _assert_workspace_context_reaches_actual_causal_safety_refusal(recorded_panel_owner)
-
-
-def test_validated_staged_refs_reach_actual_causal_safety_refusal(recorded_panel_owner, tmp_path):
+def _validated_staged_refs_state(recorded_panel_owner, tmp_path):
     from polisyos.core import artifacts
     from polisyos.runtime.quality.workspace.scientist_node_adapters import (
         _validated_node_state,
@@ -2609,7 +2645,103 @@ def test_validated_staged_refs_reach_actual_causal_safety_refusal(recorded_panel
         )
         for ref in mapping.values()
     )
-    _assert_workspace_context_reaches_actual_causal_safety_refusal(recorded_panel_owner, validated)
+    return _validated_node_state(validated)
+
+
+def test_validated_staged_refs_require_explicit_method_selection_before_safety_admission(
+    recorded_panel_owner, tmp_path
+):
+    validated = _validated_staged_refs_state(recorded_panel_owner, tmp_path)
+    del validated.params["ukraine_foundry_method_selection"]
+    outcome, verifier = _workspace_context_causal_node_result(recorded_panel_owner, validated)
+    assert outcome.status == "fail"
+    assert outcome.error is not None
+    assert outcome.error.details["input_binding_issues"] == [
+        "params.ukraine_foundry_method_selection:missing_for_selected_contract"
+    ]
+    assert verifier.calls == 0
+
+
+def test_selected_d2_staged_refs_reach_actual_causal_safety_refusal(recorded_panel_owner, tmp_path):
+    from polisyos.core.artifacts import load_core_json_artifact
+    from polisyos.core.canon import CanonSpec
+
+    validated = _validated_staged_refs_state(recorded_panel_owner, tmp_path)
+    outcome, verifier = _workspace_context_causal_node_result(recorded_panel_owner, validated)
+    assert outcome.status == "fail"
+    assert verifier.calls == 1
+    assert outcome.error is not None
+    assert outcome.error.details["blocker_codes"] == [
+        "polisyos.eval_safety.verifier_unappointed@1.0.0"
+    ]
+
+    # Here the context is fresh and selection unchanged. An altered observation
+    # still cannot explain the selected method input.
+    _, store, _, _ = recorded_panel_owner
+    root = validated.observational_data_ref
+    manifest = store.get_manifest(root)
+    payload = load_core_json_artifact(store, root)
+    payload["contract_payload"]["outcome"][0][0] += 1
+    changed = store.put_json(
+        payload,
+        PutOptions(
+            kind=root.kind,
+            media_type=root.media_type,
+            schema=manifest.artifact_schema,
+            inputs=manifest.inputs,
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    assert changed.artifact_id != root.artifact_id and store.verify(changed).ok
+    validated.observational_data_ref = changed
+    outcome, verifier = _workspace_context_causal_node_result(recorded_panel_owner, validated)
+    assert verifier.calls == 0
+    assert outcome.error is not None
+    assert outcome.error.details["input_binding_issues"] == [
+        "observational_data_ref:selected_contract_ref_mismatch"
+    ]
+
+
+def test_direct_d2_alias_reaches_verifier_only_for_the_typed_selected_input(
+    recorded_panel_owner, tmp_path
+):
+    """Reject even a valid CAS object when the selected input schema changes."""
+    from polisyos.core.artifacts import SchemaInfo
+
+    _, store, _, _ = recorded_panel_owner
+    state = _validated_staged_refs_state(recorded_panel_owner, tmp_path)
+    key = "ukraine_selected_foundry_method_contract_ref"
+    selected = state.inputs[key]
+    state.observational_data_ref = selected
+    outcome, verifier = _workspace_context_causal_node_result(recorded_panel_owner, state)
+    assert verifier.calls == 1
+    assert outcome.error is not None
+    assert outcome.error.details["blocker_codes"] == [
+        "polisyos.eval_safety.verifier_unappointed@1.0.0"
+    ]
+    manifest = store.get_manifest(selected)
+    assert manifest.artifact_schema is not None
+    for payload, schema in (
+        (store.get_bytes(selected), SchemaInfo(name="other.panel", version="1.0")),
+        (b'{"source":30}', manifest.artifact_schema),
+    ):
+        replacement = store.put_bytes(
+            payload,
+            PutOptions(
+                kind=selected.kind,
+                media_type=selected.media_type,
+                schema=schema,
+                inputs=manifest.inputs,
+            ),
+            return_selected_profile=True,
+        )
+        state.inputs[key] = replacement
+        state.observational_data_ref = replacement
+        outcome, verifier = _workspace_context_causal_node_result(recorded_panel_owner, state)
+        assert verifier.calls == 0
+        assert outcome.error is not None
+        assert "input_binding_issues" in outcome.error.details
 
 
 def test_staged_result_lineage_cannot_hide_supplied_intake_by_removing_state_slots(

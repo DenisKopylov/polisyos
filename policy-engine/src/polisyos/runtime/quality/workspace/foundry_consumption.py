@@ -339,6 +339,11 @@ def verify_staged_foundry_input_state(
         if len(selected_keys) != 1:
             raise ValueError("foundry_staged_selected_contract_not_owner_emitted")
         selected_key = selected_keys[0]
+        if state.params.get("ukraine_foundry_method_selection") != {
+            "contract_key": selected_key,
+            "method_fqn": bound.receipt.method_fqn,
+        }:
+            raise ValueError("foundry_staged_method_selection_mismatch")
         if (
             state.causal_method_fqn != bound.receipt.method_fqn
             or replay.method_contracts[selected_key].model_dump(mode="json")
@@ -413,6 +418,22 @@ def install_verified_staged_foundry_inputs(
     result.artifacts_index[key] = core_artifacts.ArtifactRef.model_validate(
         offered.artifacts_index[key]
     )
+    selection_key = "ukraine_foundry_method_selection"
+    selection = offered.params.get(selection_key)
+    if not isinstance(selection, Mapping):
+        raise ValueError("foundry_staged_method_selection_missing")
+    if selection_key in result.params and result.params[selection_key] != selection:
+        raise ValueError("foundry_staged_method_selection_mismatch")
+    result.params[selection_key] = dict(selection)
+    if (
+        offered.observational_data_ref
+        not in (
+            result.inputs["ukraine_selected_foundry_method_contract_ref"],
+            bound.observational_data_ref,
+        )
+        or result.observational_data_ref != bound.observational_data_ref
+    ):
+        raise ValueError("foundry_staged_observation_mismatch")
     # Preserve the independently verified recorded measurement root; the
     # selected staged DTO must have exactly the same substantive input payload.
     verify_staged_foundry_input_state(

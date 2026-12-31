@@ -341,10 +341,15 @@ def test_bind_foundry_inputs_node_clears_prior_d2_fields_for_other_selection(tmp
 
 
 def test_bind_foundry_inputs_node_routes_explicit_compatible_panel_selection(tmp_path) -> None:
-    store = FileSystemCAS(tmp_path)
+    from polisyos.foundry.data_plane import load_ukraine_foundry_intake
+    from tests._helpers.ukraine_foundry_intake import _ukraine_intake_manifests
+
+    store = FileSystemCAS(tmp_path / "cas")
     ctx, registry_bundle_ref = _setup_ctx(store)
     data_snapshot_ref = _put_data_snapshot(store)
-    intake = _verified_ukraine_intake(store, data_snapshot_ref)
+    stages = _ukraine_intake_manifests(tmp_path, data_snapshot_ref=data_snapshot_ref)
+    intake = load_ukraine_foundry_intake(store, stage_manifests=stages, allowed_root=tmp_path)
+    assert intake.data_snapshot_ref == data_snapshot_ref
     state = ExperimentState(
         run_id="R_bind_ukraine_panel",
         inputs={
@@ -354,7 +359,7 @@ def test_bind_foundry_inputs_node_routes_explicit_compatible_panel_selection(tmp
         params={
             "ukraine_foundry_intake": {
                 "allowed_root": str(tmp_path),
-                "stage_manifests": {"d0_p0": "unused"},
+                "stage_manifests": {key: str(path) for key, path in stages.items()},
             },
             "ukraine_foundry_method_selection": {
                 "contract_key": "d2_panel_observational",
@@ -363,11 +368,7 @@ def test_bind_foundry_inputs_node_routes_explicit_compatible_panel_selection(tmp
         },
     )
 
-    with patch(
-        "polisyos.scientist.nodes.builtins.data.bind_foundry_inputs.load_ukraine_foundry_intake",
-        return_value=intake,
-    ):
-        outcome = BindFoundryInputsNode().execute(ctx, state)
+    outcome = BindFoundryInputsNode().execute(ctx, state)
 
     assert outcome.status == "ok", outcome.error
     selected_ref = outcome.state.inputs["ukraine_selected_foundry_method_contract_ref"]
@@ -397,9 +398,9 @@ def test_bind_foundry_inputs_node_routes_explicit_compatible_panel_selection(tmp
     # so the actual causal consumer must refuse execution after the valid binding step.
     assert causal_outcome.status == "fail"
     assert causal_outcome.error is not None
-    assert causal_outcome.error.details["blocker_codes"] == [
+    assert causal_outcome.error.details.get("blocker_codes") == [
         "polisyos.eval_safety.execution_context_missing@1.0.0"
-    ]
+    ], causal_outcome.error
     assert ARTIFACT_CAUSAL_METHOD_RESULT_REF not in causal_outcome.state.artifacts_index
 
 

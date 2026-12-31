@@ -511,32 +511,53 @@ def test_fail_when_method_job_has_issues(
 def test_method_job_carries_selected_contract_bundle_and_intake_lineage(
     execution_context,
     minimal_state,
-    artifact_ref_factory,
+    tmp_path,
     isolated_causal_failure_path,
 ):
-    selected_ref = artifact_ref_factory(
-        kind="foundry.ukraine_method_input",
-        data={"outcome": [[1, 2], [2, 3]]},
+    from polisyos.foundry.data_plane import load_ukraine_foundry_intake
+    from tests._helpers.ukraine_foundry_intake import _ukraine_intake_manifests
+
+    intake = load_ukraine_foundry_intake(
+        execution_context.store,
+        stage_manifests=_ukraine_intake_manifests(tmp_path),
+        allowed_root=tmp_path,
     )
-    bundle_ref = artifact_ref_factory(
-        kind="foundry.ukraine_method_input_bundle",
-        data={"contracts": {}},
-    )
-    intake_ref = artifact_ref_factory(
-        kind="foundry.ukraine_intake_receipt",
-        data={"validated_contracts": {}},
+    selected_ref = intake.method_contract_refs["d2_panel_observational"]
+    bundle_ref = intake.method_input_bundle_ref
+    intake_ref = intake.receipt_ref
+    method_fqn = "causal.inference.did.standard@1.0.0"
+    assert isinstance(intake.method_contracts["d2_panel_observational"], PanelObservationalData)
+    assert selected_ref.kind == "foundry.ukraine_method_input"
+    assert bundle_ref.kind == "foundry.ukraine_method_input_bundle"
+    assert intake_ref.kind == "foundry.ukraine_intake_receipt"
+    assert execution_context.store.get_manifest(selected_ref).artifact_schema == SchemaInfo(
+        name="foundry.causal.panel_observational_data.v1",
+        version="1.0",
     )
     state = minimal_state.model_copy(
         update={
             "observational_data_ref": selected_ref,
-            "causal_method_fqn": "causal.inference.did.standard@1.0.0",
+            "causal_method_fqn": method_fqn,
             "inputs": {
                 "ukraine_selected_foundry_method_contract_ref": selected_ref,
                 "ukraine_foundry_method_input_bundle_ref": bundle_ref,
             },
             "artifacts_index": {"ukraine_foundry_intake_receipt_ref": intake_ref},
+            "params": {
+                "ukraine_foundry_method_selection": {
+                    "contract_key": "d2_panel_observational",
+                    "method_fqn": method_fqn,
+                }
+            },
         }
     )
+    unselected = state.model_copy(update={"params": {}})
+    refusal = RunCausalEvaluationNode().execute(execution_context, unselected)
+    assert refusal.status == "fail"
+    assert refusal.error is not None
+    assert refusal.error.details["input_binding_issues"] == [
+        "params.ukraine_foundry_method_selection:missing_for_selected_contract"
+    ]
     captured_specs = []
     mock_job_result = MagicMock()
     mock_job_result.issues = ["stop after inspecting lineage"]

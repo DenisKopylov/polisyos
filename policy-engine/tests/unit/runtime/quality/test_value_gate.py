@@ -7694,10 +7694,7 @@ def test_n8_source_projection_runs_real_method_and_fresh_candidate_bounds(
     from polisyos.runtime.quality.intervention_atom_binding import (
         intervention_atom_content_hash,
     )
-    from polisyos.runtime.quality.substrate_registry import (
-        catalog_serving_source_scope,
-        default_substrate_catalog_paths,
-    )
+    from polisyos.runtime.quality.substrate_registry import catalog_serving_source_scope
     from tests._helpers.semantic_epoch_native import make_native_multivariable_active_projections
 
     method_scope = ExitStack()
@@ -7797,10 +7794,6 @@ def test_n8_source_projection_runs_real_method_and_fresh_candidate_bounds(
     )
     core_store = source_fixture.artifact_store
     ir_store = ensure_ir_artifact_store(core_store)
-    substrate_paths = replace(
-        default_substrate_catalog_paths(source_fixture.repo_root),
-        l1_dcat_path=source_fixture.baseline_path,
-    )
     catalog_source = admit_fixture_catalog_source(
         repo_root=source_fixture.repo_root, database_path=source_fixture.baseline_path
     )
@@ -8810,13 +8803,8 @@ def test_n8_source_profile_selects_exact_active_projection_before_row_cap(
     tmp_path: Path,
 ) -> None:
     """Read the exact selected member set and reject a malformed supplied projection."""
-    from dataclasses import replace
-
     from polisyos.runtime.quality import generation_cycle as gc
-    from polisyos.runtime.quality.substrate_registry import (
-        catalog_serving_source_scope,
-        default_substrate_catalog_paths,
-    )
+    from polisyos.runtime.quality.substrate_registry import catalog_serving_source_scope
     from tests._helpers.semantic_epoch_native import make_native_multivariable_active_projections
 
     source_rows = [
@@ -8899,10 +8887,6 @@ def test_n8_source_profile_selects_exact_active_projection_before_row_cap(
     projected_ids = {row.observation.observation_id for row in projection.observations}
     assert all(row["observation_id"] not in projected_ids for row in unprojected)
 
-    substrate_paths = replace(
-        default_substrate_catalog_paths(fixture.repo_root),
-        l1_dcat_path=fixture.baseline_path,
-    )
     catalog_source = admit_fixture_catalog_source(
         repo_root=fixture.repo_root, database_path=fixture.baseline_path
     )
@@ -8941,18 +8925,12 @@ def test_n8_source_profile_selects_exact_active_projection_before_row_cap(
 
 def test_n8_active_projection_rows_are_selected_before_large_owner_row_cap(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A large unrelated source population cannot starve a small active projection."""
-    from dataclasses import replace
     from types import SimpleNamespace
 
-    from polisyos.runtime.quality import data_state_substrate, substrate_registry
     from polisyos.runtime.quality.generation_cycle import RealValueOwnerGateway
-    from polisyos.runtime.quality.substrate_registry import (
-        catalog_serving_source_scope,
-        default_substrate_catalog_paths,
-    )
+    from polisyos.runtime.quality.substrate_registry import catalog_serving_source_scope
     from tests._helpers.semantic_epoch_native import make_native_multivariable_active_projections
 
     source_rows = [
@@ -8995,27 +8973,13 @@ def test_n8_active_projection_rows_are_selected_before_large_owner_row_cap(
     projection = fixture.projections["avg_income"]
     selected_ids = {row.observation.observation_id for row in projection.observations}
     assert len(selected_ids) == 4
-    local_paths = replace(
-        default_substrate_catalog_paths(fixture.repo_root),
-        l1_dcat_path=fixture.baseline_path,
-    )
-    monkeypatch.setattr(
-        data_state_substrate,
-        "default_substrate_catalog_paths",
-        lambda _root: local_paths,
-    )
-    monkeypatch.setattr(
-        substrate_registry,
-        "default_substrate_catalog_paths",
-        lambda _root: local_paths,
-    )
-
     catalog_source = admit_fixture_catalog_source(
         repo_root=fixture.repo_root, database_path=fixture.baseline_path
     )
     gateway = RealValueOwnerGateway(
         repo_root=fixture.repo_root,
         catalog_overlay_path=fixture.overlay_path,
+        catalog_serving_source=catalog_source,
         artifact_store=fixture.artifact_store,
         activated_observation_projection=projection,
     )
@@ -9024,6 +8988,9 @@ def test_n8_active_projection_rows_are_selected_before_large_owner_row_cap(
         outcome_of_interest=SimpleNamespace(target_variable="avg_income"),
         jurisdiction_time=SimpleNamespace(region="UA"),
     )
+    with pytest.raises(ValueOwnerAccessError) as refused:
+        gateway.load_value_data_profile(candidate=candidate, problem=problem, world_record=object())
+    assert refused.value.source_refusal_code == "catalog_source_context_mismatch"
     with catalog_serving_source_scope(catalog_source):
         profile = gateway.load_value_data_profile(
             candidate=candidate,
@@ -9032,7 +8999,28 @@ def test_n8_active_projection_rows_are_selected_before_large_owner_row_cap(
         )
     assert profile is not None
     assert profile.owner_row_count == len(selected_ids) == 4
-    assert {row.period_id for row in profile.rows} == {2021, 2022, 2023, 2024}
+    assert profile.measurement_unit == "ratio"
+    assert {row.period_id: row.outcome_value for row in profile.rows} == {
+        row["year"]: row["avg_income"] for row in source_rows
+    }
+    admitted = {item.observation.year: item.observation for item in projection.observations}
+    for row in profile.rows:
+        observation = admitted[row.period_id]
+        assert row.unit_id == observation.country_code == "UA"
+        assert row.measurement_unit == "ratio"
+        assert row.source_row_content_hashes == (
+            gy_content_hash(
+                {
+                    "outcome": "avg_income",
+                    "unit_id": "UA",
+                    "period_id": observation.year,
+                    "value": observation.value,
+                    "dataset_id": observation.dataset_id,
+                    "observation_id": observation.observation_id,
+                    "measurement_unit": "ratio",
+                }
+            ),
+        )
 
 
 def test_n8_source_projection_preserves_synthetic_asymmetric_ci_through_fresh_cas(
@@ -9175,10 +9163,7 @@ def _run_n8_source_projection_case(
         ValueOwnerSourceVariableProjectionV1,
     )
     from polisyos.runtime.quality import generation_cycle as gc
-    from polisyos.runtime.quality.substrate_registry import (
-        catalog_serving_source_scope,
-        default_substrate_catalog_paths,
-    )
+    from polisyos.runtime.quality.substrate_registry import catalog_serving_source_scope
     from tests._helpers.semantic_epoch_native import make_native_multivariable_active_projections
 
     problem, world = _avg_income_problem(), _world_record()
@@ -9295,10 +9280,6 @@ def _run_n8_source_projection_case(
     )
     core_store = source_fixture.artifact_store
     ir_store = ensure_ir_artifact_store(core_store)
-    substrate_paths = replace(
-        default_substrate_catalog_paths(source_fixture.repo_root),
-        l1_dcat_path=source_fixture.baseline_path,
-    )
     catalog_source = admit_fixture_catalog_source(
         repo_root=source_fixture.repo_root, database_path=source_fixture.baseline_path
     )
@@ -9638,13 +9619,8 @@ def test_n8_fresh_consumer_reads_recomputed_fixed_unit_owner_projection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Static unit conversion reaches the fresh N8 reader without changing assignment authority."""
-    from dataclasses import replace
-
     from polisyos.runtime.quality import generation_cycle as gc
-    from polisyos.runtime.quality.substrate_registry import (
-        catalog_serving_source_scope,
-        default_substrate_catalog_paths,
-    )
+    from polisyos.runtime.quality.substrate_registry import catalog_serving_source_scope
     from tests._helpers.semantic_epoch_native import make_native_multivariable_active_projections
 
     source_rows = [
@@ -9684,10 +9660,6 @@ def test_n8_fresh_consumer_reads_recomputed_fixed_unit_owner_projection(
     assert projection.source_time_status == "not_established"
     assert projection.predicate_provenance == "recomputed"
 
-    substrate_paths = replace(
-        default_substrate_catalog_paths(fixture.repo_root),
-        l1_dcat_path=fixture.baseline_path,
-    )
     catalog_source = admit_fixture_catalog_source(
         repo_root=fixture.repo_root, database_path=fixture.baseline_path
     )

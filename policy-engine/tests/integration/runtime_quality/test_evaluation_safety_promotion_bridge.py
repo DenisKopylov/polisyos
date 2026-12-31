@@ -1000,9 +1000,10 @@ def _run_blocked_generation_source_refuses_before_eval_safety_n9_classifier(
     assert leaf.cycle_run.cycles[-1].voi_decision.next_action == "blocked"
     assert leaf.cycle_run.cycles[-1].refinement_decision.decision == "block_candidate"
     assert leaf.cycle_run.cycles[-1].search_iteration.status == "blocked_no_retry"
-    from polisyos.runtime.quality.confidence_ledger import capture_loaded_deployment_identity
+    from polisyos.runtime.quality import confidence_ledger as ledger
 
-    loaded = capture_loaded_deployment_identity()
+    loaded = ledger.capture_loaded_deployment_identity()
+    observed_execution = ledger._OBSERVED_LEDGER_EXECUTION is not None
     deployment_identity = leaf.cycle_run.deployment_identity
     assert leaf.cycle_run.deployment_identity_status == loaded.status
     assert deployment_identity == loaded.deployment_identity
@@ -1147,20 +1148,26 @@ def _run_blocked_generation_source_refuses_before_eval_safety_n9_classifier(
             deployment_identity=deployment_identity,
         )
         assert observation.status == "not_promoted"
-        if loaded.status == "established":
+        if observed_execution:
+            assert loaded.status == "established"
             receipt = n9.CanonicalPromotionReceipt.model_validate(observation.receipts[0])
             assert receipt.owner_projection.open_world_gate is not None
             assert receipt.owner_projection.epoch_validity_projection is not None
             assert receipt.owner_projection.value_receipt.evaluation_mode == "field_pilot"
         else:
-            # With no deployment binding, the same real port refuses before
-            # constructing any receipt. Never manufacture one for this replay.
-            assert (
-                observation.reason
-                == "confidence_ledger_refused:deployment_identity_not_established"
+            # Ordinary source identity is established, but it does not appoint
+            # this process as the controlled executor. N9 must refuse the
+            # protected ledger open and emit no receipt or signature check.
+            refusal_code = (
+                "canonical_loaded_runtime_mismatch"
+                if loaded.status == "established"
+                else loaded.reason_code or "deployment_identity_not_established"
             )
+            expected_refusal = f"confidence_ledger_refused:{refusal_code}"
+            assert observation.reason == expected_refusal
             assert observation.receipts == ()
             assert not signature_calls
+            assert observation.certified_candidate_ids == ()
         n9_observations.append(observation)
 
         # Even a real negative N9 observation cannot replace the scheduler's
@@ -1276,7 +1283,7 @@ def _run_blocked_generation_source_refuses_before_eval_safety_n9_classifier(
     assert len(n9_observations) == 1
     assert n9_observations[0].status == "not_promoted"
     assert n9_observations[0].certified_candidate_ids == ()
-    assert requested_contexts == ([summary.candidate_id] if deployment_identity else [])
+    assert requested_contexts == ([summary.candidate_id] if observed_execution else [])
 
     # Read only the original source through its own completed Core run.
     selected = produced_station

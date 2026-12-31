@@ -1,16 +1,20 @@
 from __future__ import annotations
 
+import copy
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from polisyos.pdc import gy_content_hash
 from tests._helpers.controlled_candidate_profile import (
     ControlledCandidateGateway,
     _configured_procurement_profile,
     _current_compiler_problem,
     _seed_controlled_candidate_l6_source,
     _seed_controlled_selected_skg_source,
+    synthetic_controlled_candidate_provider_profile,
 )
 from tests._helpers.generic_n4_served_replay import (
     _RECORDING_ID,
@@ -42,13 +46,20 @@ def test_contract_testing_source_attempt_setting_is_dev_only(
 def candidate_gateway(monkeypatch: pytest.MonkeyPatch):
     """Use a controlled compiler and preserve the actual terminal N4 source."""
     monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", "http://127.0.0.1:1/v1")
-    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_API_KEY", "sk-synthetic-local-gateway-key")
     monkeypatch.setenv("POLISYOS_LLM_GATEWAY_MAX_RETRIES", "0")
     monkeypatch.setenv("POLISYOS_LLM_CACHE_TTL_S", "0")
     monkeypatch.setenv("POLISYOS_LLM_CACHE_MAXSIZE", "0")
     monkeypatch.setenv("POLISYOS_LLM_PROMPT_SANITIZER", "false")
     with ControlledCandidateGateway() as gateway:
-        monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", gateway.base_url)
+        environment = gateway.environment()
+        monkeypatch.setenv(
+            "POLISYOS_LLM_GATEWAY_BASE_URL",
+            environment["POLISYOS_LLM_GATEWAY_BASE_URL"],
+        )
+        monkeypatch.setenv(
+            "POLISYOS_LLM_GATEWAY_API_KEY",
+            environment["POLISYOS_LLM_GATEWAY_API_KEY"],
+        )
         yield gateway
 
 
@@ -80,7 +91,11 @@ def test_terminal_n4_attempt_stays_candidate_only_through_fresh_get(
     )
     from polisyos.runtime.quality.generation_source import GenerationSourceRepository
     from polisyos.runtime.quality.substrate_registry import persist_substrate_registry
-    from tests._helpers.control_worker import dispatch_one_control_job
+    from tests._helpers.control_worker import (
+        dispatch_one_control_job,
+        stop_embedded_control_worker,
+    )
+    from tests._helpers.local_nl_fixture import install_local_nl_fixture
     from tests.unit.runtime.http.test_control_job_execution_intent import (
         _valid_intake_for_mode,
     )
@@ -89,6 +104,7 @@ def test_terminal_n4_attempt_stays_candidate_only_through_fresh_get(
     )
 
     monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "0")
     monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "external")
     monkeypatch.setenv("POLISYOS_CONTROL_STATE_STORE_BACKEND", "sqlite")
     monkeypatch.setenv("POLISYOS_CONTROL_SQLITE_PATH", (tmp_path / "control.sqlite3").as_posix())
@@ -101,8 +117,52 @@ def test_terminal_n4_attempt_stays_candidate_only_through_fresh_get(
         for item in n4_contract._load_recordings(REPO_ROOT)
         if item.get("design_problem_id") == _RECORDING_ID
     )
-    problem = _current_compiler_problem(recording)
-    candidate_gateway.set_fixture(recording, problem=problem)
+    problem = _current_compiler_problem(recording, literal_constraint=True)
+    controlled_recording = copy.deepcopy(recording)
+    synthetic_recording_id = (
+        "synthetic_terminal_root_stages_"
+        + str(recording["recording_content_hash"]).removeprefix("sha256:")[:20]
+    )
+    controlled_recording.update(
+        {
+            "recording_id": synthetic_recording_id,
+            "recording_source": "synthetic_stage_functions_from_recorded_capture",
+            "derived_from_recording_id": recording["recording_id"],
+            "derived_from_content_hash": recording["recording_content_hash"],
+        }
+    )
+    controlled_recording["recording_content_hash"] = gy_content_hash(
+        {key: value for key, value in controlled_recording.items() if key != "recording_content_hash"}
+    )
+    provider_profile = synthetic_controlled_candidate_provider_profile(
+        recording,
+        controlled_recording,
+        problem=problem,
+        evidence_root=tmp_path / "synthetic-stage-exchanges",
+    )
+    assert provider_profile.source_recording_id == recording["recording_id"]
+    assert provider_profile.controlled_recording_content_hash == controlled_recording[
+        "recording_content_hash"
+    ]
+    assert provider_profile.profile_selection_ref == cycle_job_profile_selection_ref(problem)
+    assert provider_profile.bound_subject_ref is None
+    assert provider_profile.expected_compiled_profile_selection_ref is None
+    source_error_hashes = {
+        row["raw_response_hash"]
+        for row in recording["responses"]
+        if row.get("status") == "error" and isinstance(row.get("raw_response_hash"), str)
+    }
+    selected_parent_hashes = {
+        json.loads(encoded)["parent_response_hash"]
+        for _, encoded in provider_profile.response_rows
+    }
+    assert source_error_hashes
+    assert source_error_hashes.isdisjoint(selected_parent_hashes)
+    candidate_gateway.set_fixture(
+        recording,
+        problem=problem,
+        provider_profile=provider_profile,
+    )
     model_id = str(recording["model_id"])
     fixture_claims = build_fixture_identity_claims()
     tenant_id = fixture_claims.tenant_id
@@ -136,8 +196,11 @@ def test_terminal_n4_attempt_stays_candidate_only_through_fresh_get(
             runtime_api_context.store,
             base_inputs.substrate_registry,
         )
+    # Both profile builders materialize the same fixed world snapshot ID.
+    # Keep the second build's output root distinct while reusing the admitted
+    # selected source so the two real profile paths remain comparable.
     root_profile = _generic_profile_for_selection(
-        tmp_path=tmp_path,
+        tmp_path=tmp_path / "generic-profile-materialization",
         source_root=source_root,
         selected_skg_source=selected_skg_source,
         base_profile=base_profile,
@@ -157,7 +220,9 @@ def test_terminal_n4_attempt_stays_candidate_only_through_fresh_get(
 
     async def deterministic_compiler(**kwargs: Any):
         kwargs["span_support_client"] = _DeterministicSpanSupportClient()
-        return await original_compiler(**kwargs)
+        compiled_problem = await original_compiler(**kwargs)
+        candidate_gateway.admit_compiled_problem(compiled_problem)
+        return compiled_problem
 
     monkeypatch.setattr(
         generation_cycle_service,
@@ -173,22 +238,58 @@ def test_terminal_n4_attempt_stays_candidate_only_through_fresh_get(
         enable_contract_testing_credal_source_attempts=True,
     )
     with TestClient(app) as client:
+        service = app.state._control_service
+        stop_embedded_control_worker(service)
+        profile_id = install_local_nl_fixture(
+            service,
+            candidate_gateway,
+            tmp_path,
+            model_id=model_id,
+            questions=(problem.nl_provenance.raw_request,),
+        )
+        assert profile_id == "nl_local_fixture"
+        selected_provider_profile = service._registry_providers.model_profiles.get(profile_id)
+        assert selected_provider_profile is not None
+        assert selected_provider_profile.model_id == model_id
+        assert selected_provider_profile.base_url == candidate_gateway.base_url
+        issuer = service._local_nl_fixture
+        assert issuer is not None
+        assert issuer.simulation_profile_hashes is None
+        assert issuer.simulation_candidate_intent is None
+        request_json = {
+            "request": problem.nl_provenance.raw_request,
+            "llm_model": model_id,
+            "llm_profile_ids": [profile_id],
+            "context": {
+                "evaluation_safety_attempt": _valid_intake_for_mode("simulate_only").model_dump(
+                    mode="json"
+                )
+            },
+        }
         accepted_response = client.post(
             "/api/v1/control/runs/nl",
             headers={"Idempotency-Key": "test-r216-18b79c44c24f4676a2ec907bc7954430"},
-            json={
-                "request": problem.nl_provenance.raw_request,
-                "llm_model": model_id,
-                "context": {
-                    "evaluation_safety_attempt": _valid_intake_for_mode("simulate_only").model_dump(
-                        mode="json"
-                    )
-                },
-            },
+            json=request_json,
         )
         assert accepted_response.status_code == 200, accepted_response.text
         accepted = accepted_response.json()
-        service = app.state._control_service
+        queued_job = service._control_store.get_job(accepted["job_id"])
+        assert queued_job is not None and queued_job.payload_ref is not None
+        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+            queued_payload = service._load_payload_ref(
+                str(queued_job.payload_ref),
+                kind="runtime.control_job_payload.natural_language_run",
+            )
+            created_event = service._control_store.get_job_created_event_payload(
+                accepted["job_id"]
+            )
+        selected_job_profile = queued_payload["selected_llm_profile"]
+        assert selected_job_profile["profile_id"] == profile_id
+        assert selected_job_profile["model_id"] == model_id
+        assert selected_job_profile["base_url"] == candidate_gateway.base_url
+        assert created_event["nl_queue_profile_fingerprint"] == selected_job_profile[
+            "profile_fingerprint"
+        ]
         compiler_route_observations: list[dict[str, Any]] = []
         original_compile_route = service.compile_and_run_recursive_generation_cycle
 
@@ -218,7 +319,9 @@ def test_terminal_n4_attempt_stays_candidate_only_through_fresh_get(
             == accepted["job_id"]
         )
         job = service._control_store.get_job(accepted["job_id"])
-        assert job is not None and job.state == "completed"
+        assert job is not None and job.state == "completed", getattr(
+            job, "error_message", None
+        )
         assert len(compiler_route_observations) == 1
         route = compiler_route_observations[0]
         assert route["n4_proposal_only"] is False
@@ -282,10 +385,18 @@ def test_terminal_n4_attempt_stays_candidate_only_through_fresh_get(
         assert source.generation_result.status == "generation_unavailable"
         assert source.generation_result.preflight.status == "supported"
         assert source.generation_result.lever_space_prompt_slice.status == "unavailable"
+        assert source.generation_result.lever_space_prompt_slice.entries == ()
+        assert source.generation_result.lever_space_prompt_slice.owner_refs == ()
         assert (
             source.generation_result.lever_space_prompt_slice.failure_reason
-            == "credal_reference_unavailable:ValueError"
+            == "context_bound_owner_slice_unresolved"
         )
+        context = source.cycle_substrate_context
+        assert context.intervention_substrate is not None
+        assert context.intervention_substrate.knob_dictionary == {}
+        assert context.intervention_substrate.lex_intervention_map == {}
+        assert context.intervention_substrate.observation_manifest == {}
+        assert context.candidate_levers == ()
         assert source.generation_result.candidates == ()
         assert source.generation_result.grounding_dispositions == ()
         assert source.candidate_sources == ()

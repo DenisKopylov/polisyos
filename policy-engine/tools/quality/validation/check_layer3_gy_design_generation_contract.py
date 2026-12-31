@@ -1627,31 +1627,49 @@ def validate(repo_root: Path) -> dict[str, Any]:
     path = repo_root / OUTPUT_PATH
     issues: list[dict[str, Any]] = []
     recordings: list[dict[str, Any]] = []
+    recording_error: str | None = None
     try:
         recordings = _load_recordings(repo_root)
     except RuntimeError as exc:
-        issues.append({"code": "recording_fixture_integrity_failed", "error": str(exc)})
-        issues.append(
-            {
-                "code": "current_wmr_reissue_receipt_verification_blocked",
-                "reason": "recording_fixture_denominator_invalid",
-            }
+        reason = str(exc).partition(":")[0]
+        recording_error = reason if reason.isidentifier() else "recording_fixture_rejected"
+    except OSError:
+        recording_error = "recording_fixture_unavailable"
+    except UnicodeError:
+        recording_error = "recording_fixture_invalid_encoding"
+    except json.JSONDecodeError:
+        recording_error = "recording_fixture_invalid_json"
+    if recording_error is not None:
+        issues.extend(
+            [
+                {"code": "recording_fixture_integrity_failed", "error": recording_error},
+                {
+                    "code": "current_wmr_reissue_receipt_verification_blocked",
+                    "reason": "recording_fixture_denominator_invalid",
+                },
+            ]
         )
+    committed: dict[str, Any] | None = None
     if not path.is_file():
         issues.append({"code": "design_generation_contract_missing", "path": OUTPUT_PATH})
-        committed: dict[str, Any] | None = None
     else:
         try:
-            committed = json.loads(path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as exc:
-            committed = None
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except OSError:
+            issues.append({"code": "design_generation_contract_unavailable", "path": OUTPUT_PATH})
+        except UnicodeError:
             issues.append(
-                {
-                    "code": "design_generation_contract_invalid_json",
-                    "path": OUTPUT_PATH,
-                    "error": str(exc),
-                }
+                {"code": "design_generation_contract_invalid_encoding", "path": OUTPUT_PATH}
             )
+        except json.JSONDecodeError:
+            issues.append({"code": "design_generation_contract_invalid_json", "path": OUTPUT_PATH})
+        else:
+            if isinstance(payload, dict):
+                committed = payload
+            else:
+                issues.append(
+                    {"code": "design_generation_contract_invalid_shape", "path": OUTPUT_PATH}
+                )
     if committed is not None:
         committed_report = validate_payload(committed)
         issues.extend(committed_report["issues"])
@@ -2753,6 +2771,8 @@ def _mutate_problem_variation_invariant(payload: dict[str, Any]) -> None:
 def _load_recordings(repo_root: Path) -> list[dict[str, Any]]:
     path = repo_root / RECORDING_FIXTURE_PATH
     payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, Mapping):
+        raise RuntimeError("gy_n4_recordings_not_object")
     recordings = payload.get("recordings")
     if not isinstance(recordings, list):
         raise RuntimeError("gy_n4_recordings_missing")

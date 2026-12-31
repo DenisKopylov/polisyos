@@ -9,13 +9,19 @@ import json
 import os
 import signal
 import sqlite3
+import subprocess
+import sys
 import time
 import uuid
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch as unittest_patch
+from urllib.parse import urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -40,10 +46,14 @@ from polisyos.scientist.orchestration.engine.budget_ledger import (
     FileBudgetLedger,
 )
 from polisyos.scientist.orchestration.llm.factory import GatewayLLMConfig
-from tests._helpers.control_worker import dispatch_one_control_job
+from tests._helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
 from tests._helpers.controlled_candidate_profile import ControlledCandidateGateway
-from tests._helpers.generic_n4_served_replay import prepare_generic_n4_served_replay
+from tests._helpers.generic_n4_served_replay import (
+    _original_second_capture_candidate_only_raw_request,
+    prepare_generic_n4_served_replay,
+)
 from tests._helpers.local_methodjob_provider import wait_for_local_provider
+from tests._helpers.local_nl_fixture import install_local_nl_fixture
 from tests.integration.runtime.http.test_nl_paid_methodjob_cost_report import _selected
 from tests.integration.runtime.http.test_nl_paid_methodjob_provider_recovery import (
     _REPO,
@@ -82,6 +92,181 @@ def _stand_model_costs(exchange_root: Path, previous: set[Path]) -> list[Decimal
     return sorted(prices)
 
 
+def _local_gateway_handle(endpoint: str) -> ControlledCandidateGateway:
+    """Bind a fresh issuer to the live loopback gateway without starting a server."""
+    parsed = urlsplit(endpoint)
+    if (
+        parsed.scheme != "http"
+        or parsed.hostname != "127.0.0.1"
+        or parsed.port is None
+        or parsed.path != "/v1"
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise AssertionError("paid_recursive_fixture_gateway_must_be_numeric_loopback")
+    gateway = object.__new__(ControlledCandidateGateway)
+    object.__setattr__(
+        gateway, "_server", SimpleNamespace(server_address=(parsed.hostname, parsed.port))
+    )
+    return gateway
+
+
+def _capacity_witness() -> tuple[Any, Any]:
+    """Capture only a successfully verified standard N5 capacity stop."""
+    from polisyos.runtime.http.services.control import generation_cycle as cycle_service
+    from polisyos.runtime.quality.recursive_generation_cycle import (
+        RecursiveGenerationCyclePartialRunV4,
+    )
+
+    verified: list[RecursiveGenerationCyclePartialRunV4] = []
+    original = cycle_service.verify_recursive_standard_n5_capacity_partial_run
+
+    def capture(partial: Any, **kwargs: Any) -> Any:
+        result = original(partial, **kwargs)
+        if type(partial) is RecursiveGenerationCyclePartialRunV4:
+            verified.append(partial)
+        return result
+
+    def has_capacity_stop() -> bool:
+        return any(
+            partial.traversal_status == "capacity_stopped"
+            and partial.traversal_stop_reason == "standard_n5_invocation_capacity_exhausted"
+            and bool(partial.pending_child_node_ref)
+            for partial in verified
+        )
+
+    return capture, has_capacity_stop
+
+
+def _install_recursive_local_fixture(
+    service: object,
+    root: Path,
+    config: dict[str, Any],
+    *,
+    capacity_check: Any,
+) -> str:
+    """Install worker-owned admission for the exact quota family and question."""
+    from polisyos.runtime.quality.generic_simulation_admission import (
+        GenericCycleSimulationProfileV1,
+    )
+
+    profile_rows = config["generic_profiles"]
+    profiles = tuple(
+        GenericCycleSimulationProfileV1.model_validate_json(json.dumps(row)) for row in profile_rows
+    )
+    return install_local_nl_fixture(
+        service,
+        _local_gateway_handle(config["local_nl_gateway_base_url"]),
+        root,
+        model_id=config["local_nl_fixture_model_id"],
+        questions=(config["local_nl_fixture_question"],),
+        simulation_profiles=profiles,
+        simulation_candidate_intent=config["local_nl_fixture_candidate_intent"],
+        expected_partial_child_stages=1,
+        partial_capacity_check=capacity_check,
+    )
+
+
+def _dispatch_recursive_worker_child(root: Path) -> None:
+    """Dispatch one persisted job with a fresh worker-bound local NL admission."""
+    from unittest.mock import patch
+
+    from polisyos.runtime.http.services.control import generation_cycle as cycle_service
+    from polisyos.runtime.http.services.control_worker import ControlWorker
+
+    config = json.loads((root / "fixture.json").read_text(encoding="utf-8"))
+    app = _open_runtime(root, config)
+    capacity_capture, has_capacity_stop = _capacity_witness()
+    compiler = cycle_service.build_design_problem_from_nl_request
+
+    async def compile_with_local_span_support(**kwargs: Any) -> Any:
+        kwargs["span_support_client"] = _DeterministicSpanSupportClient()
+        return await compiler(**kwargs)
+
+    # The fixture app starts its background worker during lifespan startup. Suppress
+    # only that polling thread here so this child owns the explicit, killable attempt.
+    with (
+        patch.object(ControlWorker, "start", lambda self: None),
+        patch.object(
+            cycle_service,
+            "verify_recursive_standard_n5_capacity_partial_run",
+            capacity_capture,
+        ),
+        patch.object(
+            cycle_service,
+            "build_design_problem_from_nl_request",
+            compile_with_local_span_support,
+        ),
+        TestClient(app),
+    ):
+        service = app.state._control_service
+        profile_id = _install_recursive_local_fixture(
+            service, root, config, capacity_check=has_capacity_stop
+        )
+        assert profile_id == "nl_local_fixture"
+        ready_path = root / "worker-original.ready"
+        job_id_path = root / "worker-original.job_id"
+        ready_path.write_text("ready\n", encoding="utf-8")
+        wait_for_local_provider(
+            job_id_path.exists,
+            what="original recursive control job signal",
+            timeout_s=120,
+        )
+        job_id = job_id_path.read_text(encoding="utf-8").strip()
+        assert job_id
+        record = service._control_store.get_job(job_id)
+        assert record is not None and record.state == "pending" and record.attempt == 0, (
+            None if record is None else (record.state, record.attempt)
+        )
+        worker = ControlWorker(
+            store=service._control_store,
+            handler=service._process_control_job,
+            lease_seconds=2,
+            worker_id="local-paid-recursive-worker",
+        )
+        try:
+            dispatched = worker.dispatch_once()
+            if not dispatched:
+                current = service._control_store.get_job(job_id)
+                assert current is not None and current.state == "pending", (
+                    None
+                    if current is None
+                    else (current.state, current.attempt, (current.error_message or "")[:240])
+                )
+            assert dispatched
+        finally:
+            assert worker.stop()
+
+
+@contextmanager
+def _recursive_worker_process(root: Path) -> Iterator[subprocess.Popen[bytes]]:
+    """Run one isolated control worker process for the paid interruption cut."""
+    child_code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from tests.integration.runtime_quality.test_paid_recursive_recovery "
+        "import _dispatch_recursive_worker_child\n"
+        "_dispatch_recursive_worker_child(Path(sys.argv[1]))\n"
+    )
+    with (
+        (root / "worker-original.log").open("wb") as output,
+        subprocess.Popen(
+            [sys.executable, "-B", "-c", child_code, str(root)],
+            cwd=_REPO,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        ) as process,
+    ):
+        try:
+            yield process
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=10)
+
+
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_paid_worker_recovers_into_same_partial_recursive_job(
@@ -106,12 +291,14 @@ async def test_paid_worker_recovers_into_same_partial_recursive_job(
         "POLISYOS_LLM_CACHE_TTL_S": "0",
         "POLISYOS_LLM_CACHE_MAXSIZE": "0",
         "POLISYOS_LLM_PROMPT_SANITIZER": "false",
+        "POLISYOS_NL_PIPELINE_TIMEOUT_SECONDS": "120",
     }.items():
         monkeypatch.setenv(key, value)
     monkeypatch.delenv("POLISYOS_LLM_SIMULATION_MODE", raising=False)
 
     with ControlledCandidateGateway() as gateway:
-        monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", gateway.base_url)
+        for key, value in gateway.environment().items():
+            monkeypatch.setenv(key, value)
         gateway_config = GatewayLLMConfig.from_env()
         assert gateway_config is not None
         assert gateway_config.base_url == gateway.base_url and not gateway_config.fallback_urls
@@ -121,11 +308,34 @@ async def test_paid_worker_recovers_into_same_partial_recursive_job(
             monkeypatch=monkeypatch,
             tenant_id=tenant_id,
             cell_id=cell_id,
-            recording_mode="original_second_capture",
+            recording_mode="synthetic_n5_explicit_scope_capture",
             child_count=2,
             materialize_source_parameters=True,
             synthetic_settled_provider=True,
             condition_synthetic_provider_on_child_sources=True,
+            preapprove_compiler_scope_before_request=True,
+            raw_request_override=_original_second_capture_candidate_only_raw_request(),
+        )
+        assert prepared.source_recording_id
+        assert prepared.source_recording_content_hash
+        assert prepared.recording["recording_source"] == (
+            "synthetic_n5_explicit_scope_second_capture"
+        )
+        assert prepared.recording["derived_from_recording_id"] == prepared.source_recording_id
+        assert prepared.recording["derived_from_content_hash"] == (
+            prepared.source_recording_content_hash
+        )
+        assert prepared.recording["fixture_authority"] == "candidate_only_not_external_evidence"
+        assert (
+            prepared.recording["critic_provenance"]
+            == "new_synthetic_review_not_historical_critique"
+        )
+        assert all(
+            item["correspondence_to_source"] == "not_established"
+            for item in prepared.recording["synthetic_scope_assumptions"]
+        )
+        assert prepared.recording["scope_disclosure"] in (
+            prepared.recorded_problem.nl_provenance.raw_request
         )
         assert prepared.source_root is not None
         replicas = prepared.generic_child_profiles[0].n5.replications
@@ -184,27 +394,14 @@ async def test_paid_worker_recovers_into_same_partial_recursive_job(
             repo_root=str(prepared.source_root),
             generic_profiles=[profile.model_dump(mode="json") for profile in profiles],
             generic_root_profile_id=prepared.root_profile.profile_id,
+            local_nl_gateway_base_url=gateway.base_url,
+            local_nl_fixture_model_id=prepared.model_id,
+            local_nl_fixture_question=prepared.request_json["request"],
+            local_nl_fixture_candidate_intent="n4_unique_parent_source_members.v1",
         )
         (account / "fixture.json").write_text(json.dumps(config), encoding="utf-8")
-        launch_payload = {
-            **prepared.request_json,
-            "max_iterations": 1,
-            "run_budget_usd": requested,
-            "run_budget_scope": budget_scope,
-            "data_source": {"data_snapshot_ref": config["snapshot"]},
-        }
         model_exchange_root = tmp_path / "synthetic-stage-exchanges"
         prepared_exchanges = set(model_exchange_root.glob("*/receipt.json"))
-        with TestClient(_open_runtime(account, config)) as client, monkeypatch.context() as patch:
-            patch.setattr(run_context, "new_run_id", lambda: run_id)
-            launched = client.post(
-                "/api/v1/control/runs/nl",
-                headers={"Idempotency-Key": uuid.uuid4().hex},
-                json=launch_payload,
-            )
-            assert launched.status_code == 200, launched.text
-            job_id = launched.json()["job_id"]
-
         ledger = FileBudgetLedger(account / "runtime-ledger.json")
         budget_key = f"nl-run:{run_id}"
         with _process(account, "provider") as provider:
@@ -214,7 +411,64 @@ async def test_paid_worker_recovers_into_same_partial_recursive_job(
             )
             assert provider.poll() is None, (account / "provider.log").read_text()
             cut = provider_dir / "committed-before-ack.json"
-            with _process(account, "worker-original") as original:
+            with _recursive_worker_process(account) as original:
+                ready_path = account / "worker-original.ready"
+                wait_for_local_provider(
+                    lambda: ready_path.exists() or original.poll() is not None,
+                    what="warmed recursive control worker",
+                    timeout_s=90,
+                )
+                assert ready_path.exists(), (account / "worker-original.log").read_text()
+                with (
+                    TestClient(_open_runtime(account, config)) as client,
+                    monkeypatch.context() as patch,
+                ):
+                    patch.setattr(run_context, "new_run_id", lambda: run_id)
+                    capacity_capture, has_capacity_stop = _capacity_witness()
+                    patch.setattr(
+                        cycle_service,
+                        "verify_recursive_standard_n5_capacity_partial_run",
+                        capacity_capture,
+                    )
+                    service = client.app.state._control_service
+                    stop_embedded_control_worker(service)
+                    profile_id = install_local_nl_fixture(
+                        service,
+                        gateway,
+                        tmp_path,
+                        model_id=prepared.model_id,
+                        questions=(prepared.request_json["request"],),
+                        simulation_profiles=profiles,
+                        simulation_candidate_intent=config["local_nl_fixture_candidate_intent"],
+                        expected_partial_child_stages=1,
+                        partial_capacity_check=has_capacity_stop,
+                    )
+                    launch_payload = {
+                        **prepared.request_json,
+                        "joint_interaction_candidate_intent": config[
+                            "local_nl_fixture_candidate_intent"
+                        ],
+                        "llm_profile_ids": [profile_id],
+                        "max_iterations": 1,
+                        "run_budget_usd": requested,
+                        "run_budget_scope": budget_scope,
+                        "data_source": {"data_snapshot_ref": config["snapshot"]},
+                    }
+                    launched = client.post(
+                        "/api/v1/control/runs/nl",
+                        headers={"Idempotency-Key": uuid.uuid4().hex},
+                        json=launch_payload,
+                    )
+                    assert launched.status_code == 200, launched.text
+                    job_id = launched.json()["job_id"]
+                    queued = service._control_store.get_job(job_id)
+                    assert (
+                        queued is not None and queued.state == "pending" and queued.attempt == 0
+                    ), None if queued is None else (queued.state, queued.attempt)
+                job_id_signal = account / "worker-original.job_id"
+                temporary_job_id_signal = account / "worker-original.job_id.tmp"
+                temporary_job_id_signal.write_text(f"{job_id}\n", encoding="utf-8")
+                temporary_job_id_signal.replace(job_id_signal)
                 wait_for_local_provider(
                     lambda: cut.exists() or original.poll() is not None,
                     what="recursive case charge before worker acknowledgement",
@@ -255,9 +509,23 @@ async def test_paid_worker_recovers_into_same_partial_recursive_job(
                 original_lease_has_expired, what="initial recursive lease expiration"
             )
             reopened_worker = _open_runtime(account, config)
+            from polisyos.runtime.http.services.control_worker import ControlWorker
+
+            capacity_capture, has_capacity_stop = _capacity_witness()
             worker_start = time.monotonic_ns()
-            with TestClient(reopened_worker):
+            with (
+                unittest_patch.object(ControlWorker, "start", lambda self: None),
+                unittest_patch.object(
+                    cycle_service,
+                    "verify_recursive_standard_n5_capacity_partial_run",
+                    capacity_capture,
+                ),
+                TestClient(reopened_worker),
+            ):
                 service = reopened_worker.state._control_service
+                _install_recursive_local_fixture(
+                    service, account, config, capacity_check=has_capacity_stop
+                )
                 assert (
                     dispatch_one_control_job(
                         store=service._control_store,

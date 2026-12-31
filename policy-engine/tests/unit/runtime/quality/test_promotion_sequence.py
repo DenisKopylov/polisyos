@@ -3293,11 +3293,34 @@ def test_no_cg2_owner_grant_stays_shadow() -> None:
 
 
 def test_cg2_open_admissibility_obligation_keeps_promotion_red() -> None:
+    from tests.unit.runtime.quality.test_grounding_bind import _reference
     from tests.unit.runtime.quality.test_grounding_relation import _synonym_probe
 
-    reference = _credal_reference()
-    engine = GroundingRelationEngine(reference)
     proposal = _synonym_probe()
+    # Declared legal associations fail earlier at the robust support gate.
+    declared = _credal_reference()
+    unsupported = GroundingBindGate(declared).certificate_for(
+        GroundingRelationEngine(declared).certificate_for(
+            proposal, proposal_id="n9-cg2-declared-law"
+        )
+    )
+    assert unsupported.decisive_reason == "robust_singleton_empty"
+    assert unsupported.safe_t.safe_atom_ids == ()
+    assert unsupported.open_obligations == ("admissibility_closed",)
+    assert not unsupported.production_promotable
+    unsupported_receipt = _run(
+        _promotion_input(grounding_decision_certificate=unsupported, credal_reference=declared)
+    )
+    assert not unsupported_receipt.promoted
+    assert "identification:single_obligation_fail" in unsupported_receipt.refusal_reasons
+    assert (
+        _obligation(unsupported_receipt, PromotionObligationClass.IDENTIFICATION).status
+        == PromotionObligationStatus.FAILED
+    )
+
+    # Isolate the independent admissibility refusal with a supported singleton.
+    reference = _reference(include_legal_associations=False)
+    engine = GroundingRelationEngine(reference)
     cg1 = engine.certificate_for(
         proposal,
         proposal_id="n9-cg2-open-admissibility",
@@ -3349,7 +3372,8 @@ def test_cg2_open_admissibility_obligation_keeps_promotion_red() -> None:
         (),
         True,
     )
-    assert "admissibility_closed" in decision.open_obligations
+    assert decision.safe_t.robust_singleton is True
+    assert decision.open_obligations == ("admissibility_closed",)
     assert receipt.promoted is False
     identification = _obligation(receipt, PromotionObligationClass.IDENTIFICATION)
     assert identification.status == PromotionObligationStatus.FAILED
@@ -5816,7 +5840,7 @@ def test_injected_posture_flags_are_a_bounded_predicate_not_evidence_admission(
     assert all(row.status == PromotionObligationStatus.SATISFIED for row in rows)
     from tests.unit.runtime.quality.test_generation_cycle import _run_open_world_n9_case
 
-    _, _, _, receipt = _run_open_world_n9_case(tmp_path=tmp_path, monkeypatch=monkeypatch)
+    _, _, _, receipt, _session = _run_open_world_n9_case(tmp_path=tmp_path, monkeypatch=monkeypatch)
     assert receipt.consumer_promotable is False
     assert receipt.refusal_reasons
     print(
@@ -6940,59 +6964,48 @@ def test_verification_projection_is_not_n9_authority_provenance() -> None:
     )
 
 
-def test_schedule_slot_is_reserved_before_obligation_outcomes(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    events: list[tuple[str, object]] = []
+def test_schedule_slot_is_reserved_before_obligation_outcomes() -> None:
+    """Observe the persisted requests at compile entry without replacing ledger code."""
     promotion_input = _promotion_input()
-    session = _verification_ledger_session(
-        binding=promotion_input.design_problem_binding,
-    )
-    original_prepare_check = ConfidenceLedgerSession.prepare_check
+    session = _verification_ledger_session(binding=promotion_input.design_problem_binding)
+    reservations: list[ConfidenceLedgerCheck] = []
+    compile_code = promotion_sequence_module._compile_obligations.__code__
+    monitoring = sys.monitoring
+    tool_id = next((i for i in range(6) if monitoring.get_tool(i) is None), None)
+    assert tool_id is not None, "no local sys.monitoring tool slot is available"
 
-    def _record_prepare_check(
-        current: ConfidenceLedgerSession,
-        **kwargs: object,
-    ) -> object:
-        if current is session:
-            events.append(("prepare", kwargs))
-        return original_prepare_check(current, **kwargs)  # type: ignore[arg-type]
+    def observe_compile(code: object, _offset: int) -> None:
+        if code is compile_code:
+            reservations.extend(
+                event.check for event in session.receipt().events if event.event_type == "prepared"
+            )
+            raise RuntimeError("stop_after_reservation")
 
-    monkeypatch.setattr(
-        ConfidenceLedgerSession,
-        "prepare_check",
-        _record_prepare_check,
-    )
+    monitoring.use_tool_id(tool_id, "n9-reservation-order-test")
+    try:
+        monitoring.register_callback(tool_id, monitoring.events.PY_START, observe_compile)
+        monitoring.set_local_events(tool_id, compile_code, monitoring.events.PY_START)
+        with pytest.raises(RuntimeError, match="stop_after_reservation"):
+            promotion_sequence_module._run_canonical_promotion_sequence_for_verification(
+                promotion_input,
+                confidence_ledger_session=session,
+            )
+    finally:
+        monitoring.set_local_events(tool_id, compile_code, 0)
+        monitoring.register_callback(tool_id, monitoring.events.PY_START, None)
+        monitoring.free_tool_id(tool_id)
 
-    def _stop_after_reservation(*args: object, **kwargs: object) -> object:
-        del args, kwargs
-        events.append(("compile", None))
-        raise RuntimeError("stop_after_reservation")
-
-    monkeypatch.setattr(
-        promotion_sequence_module,
-        "_compile_obligations",
-        _stop_after_reservation,
-    )
-
-    with pytest.raises(RuntimeError, match="stop_after_reservation"):
-        promotion_sequence_module._run_canonical_promotion_sequence_for_verification(
-            promotion_input,
-            confidence_ledger_session=session,
-        )
-
-    assert [event for event, _ in events] == ["prepare", "prepare", "compile"]
-    reservations = [payload for event, payload in events if event == "prepare"]
-    assert all(isinstance(item, dict) for item in reservations)
-    assert tuple(item["obligation_class"] for item in reservations) == (
+    assert len(reservations) == 2
+    assert all(item.prepared_event_id == item.event_id for item in reservations)
+    assert tuple(item.obligation_class for item in reservations) == (
         PromotionObligationClass.CALIBRATION,
         PromotionObligationClass.DATA,
     )
-    assert tuple(item["instrument_id"] for item in reservations) == (
+    assert tuple(item.instrument_id for item in reservations) == (
         "fixed_time_confidence_interval",
         "owner_verified_e_process",
     )
-    assert tuple(item["certificate_ref"] for item in reservations) == (
+    assert tuple(item.certificate_ref for item in reservations) == (
         "s10://unit",
         "data-trust://unit",
     )
@@ -7780,7 +7793,10 @@ def test_failed_obligation_cannot_be_relabelled_into_decision_front(
 
 
 @_requires_cp_sat
-def test_promotion_history_remains_readable_after_exact_v3_to_v6_reissue() -> None:
+def test_promotion_history_remains_readable_after_exact_v3_to_v6_reissue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read historical receipts and require the comparison owner to decide each epoch."""
     from tests.unit.runtime.quality.historical_artifacts import (
         historical_generation_cycle_v1,
     )
@@ -7802,7 +7818,9 @@ def test_promotion_history_remains_readable_after_exact_v3_to_v6_reissue() -> No
     ):
         promotion_sequence_module.canonical_promotion_receipt_semantic_projection(historical)
 
-    frozen = json.loads((REPO_ROOT / validator.OUTPUT_PATH).read_text(encoding="utf-8"))
+    frozen_path = REPO_ROOT / validator.OUTPUT_PATH
+    original = frozen_path.read_bytes()
+    frozen = json.loads(original)
     live, plan = validator._build_payload_with_comparison_plan(REPO_ROOT)
     receipt_keys = (
         "contract_lane_anytime_refusal",
@@ -7831,7 +7849,23 @@ def test_promotion_history_remains_readable_after_exact_v3_to_v6_reissue() -> No
     live.pop("capture_wall_time_seconds", None)
     validator._set_comparison_identity(live, plan)
     live["contract_content_hash"] = validator._contract_content_hash(live)
+    assert validator.validate_payload(live)["status"] == "pass"
+    with pytest.raises(validator._PromotionContractReconciliationDriftError) as refusal:
+        validator._reconcile_frozen_contract(REPO_ROOT, live, plan)
+    assert refusal.value.code == "promotion_legacy_comparison_semantic_mismatch"
+    details = refusal.value.details
+    assert details["stage"] == "governing_projection"
+    assert details["owner_refusal"] == "current_governing_projection_drift"
+    assert len(details["compared_receipts"]) == len(receipt_keys)
+    assert "contract_lane_anytime_refusal" in details["changed_receipts"]
+    assert "non_promotable_contract_stamp" in details["changed_receipts"]
+    assert frozen_path.read_bytes() == original
+
+    current_path = tmp_path / "current.json"
+    current_path.write_text(json.dumps(live), encoding="utf-8")
+    monkeypatch.setattr(validator, "OUTPUT_PATH", str(current_path))
     reconciled = validator._reconcile_frozen_contract(REPO_ROOT, live, plan)
+    assert frozen_path.read_bytes() == original
 
     assert reconciled["comparison_admission_manifest"] == plan.manifest
     assert validator._comparison_identity_issues(reconciled) == []

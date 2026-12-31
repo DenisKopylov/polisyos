@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, SupportsFloat, SupportsIndex
 
-from polisyos.data_forge._legal_readiness import require_legal_source_relation_verification
 from polisyos.ir.api import lazy_dir, resolve_lazy_export
 
 from ._lazy import LEGAL_EXPORTS as _EXPORTS
@@ -14,6 +13,39 @@ from ._lazy import LEGAL_EXPORTS as _EXPORTS
 if TYPE_CHECKING:
     import duckdb
 
+    from polisyos.data_forge._legal_readiness import (
+        CURRENT_LEGAL_SOURCE_RELATION_DISPOSITION as CURRENT_LEGAL_SOURCE_RELATION_DISPOSITION,
+    )
+    from polisyos.data_forge._legal_readiness import (
+        LEGAL_SOURCE_RELATION_REFUSAL as LEGAL_SOURCE_RELATION_REFUSAL,
+    )
+    from polisyos.data_forge._legal_readiness import (
+        LEGAL_SOURCE_RELATION_REFUSAL_CODE as LEGAL_SOURCE_RELATION_REFUSAL_CODE,
+    )
+    from polisyos.data_forge._legal_readiness import (
+        LegalCandidateTrustTier as LegalCandidateTrustTier,
+    )
+    from polisyos.data_forge._legal_readiness import (
+        LegalSourceRelationDisposition as LegalSourceRelationDisposition,
+    )
+    from polisyos.data_forge._legal_readiness import (
+        LegalSourceRelationRefusal as LegalSourceRelationRefusal,
+    )
+    from polisyos.data_forge._legal_readiness import (
+        LegalSourceRelationRefusalCode as LegalSourceRelationRefusalCode,
+    )
+    from polisyos.data_forge._legal_readiness import (
+        LegalSourceRelationStatus as LegalSourceRelationStatus,
+    )
+    from polisyos.data_forge._legal_readiness import (
+        LegalSourceRelationVerificationMissingError as LegalSourceRelationVerificationMissingError,
+    )
+    from polisyos.data_forge._legal_readiness import (
+        current_legal_source_relation_disposition as current_legal_source_relation_disposition,
+    )
+    from polisyos.data_forge._legal_readiness import (
+        require_legal_source_relation_verification as require_legal_source_relation_verification,
+    )
     from polisyos.data_forge.domains.legal import (
         LEGAL_BATCH_RUNTIME_MODULE as LEGAL_BATCH_RUNTIME_MODULE,
     )
@@ -144,18 +176,6 @@ if TYPE_CHECKING:
         LegalRuntimeMaterialOwner as LegalRuntimeMaterialOwner,
     )
     from polisyos.data_forge.domains.legal.source_relation import (
-        CURRENT_LEGAL_SOURCE_RELATION_DISPOSITION as CURRENT_LEGAL_SOURCE_RELATION_DISPOSITION,
-    )
-    from polisyos.data_forge.domains.legal.source_relation import (
-        LEGAL_SOURCE_RELATION_REFUSAL as LEGAL_SOURCE_RELATION_REFUSAL,
-    )
-    from polisyos.data_forge.domains.legal.source_relation import (
-        LEGAL_SOURCE_RELATION_REFUSAL_CODE as LEGAL_SOURCE_RELATION_REFUSAL_CODE,
-    )
-    from polisyos.data_forge.domains.legal.source_relation import (
-        LegalCandidateTrustTier as LegalCandidateTrustTier,
-    )
-    from polisyos.data_forge.domains.legal.source_relation import (
         LegalCitationTarget as LegalCitationTarget,
     )
     from polisyos.data_forge.domains.legal.source_relation import (
@@ -171,34 +191,16 @@ if TYPE_CHECKING:
         LegalSourceRelationAttestation as LegalSourceRelationAttestation,
     )
     from polisyos.data_forge.domains.legal.source_relation import (
-        LegalSourceRelationDisposition as LegalSourceRelationDisposition,
-    )
-    from polisyos.data_forge.domains.legal.source_relation import (
         LegalSourceRelationReceipt as LegalSourceRelationReceipt,
     )
     from polisyos.data_forge.domains.legal.source_relation import (
-        LegalSourceRelationRefusal as LegalSourceRelationRefusal,
-    )
-    from polisyos.data_forge.domains.legal.source_relation import (
-        LegalSourceRelationRefusalCode as LegalSourceRelationRefusalCode,
-    )
-    from polisyos.data_forge.domains.legal.source_relation import (
         LegalSourceRelationRequest as LegalSourceRelationRequest,
-    )
-    from polisyos.data_forge.domains.legal.source_relation import (
-        LegalSourceRelationStatus as LegalSourceRelationStatus,
-    )
-    from polisyos.data_forge.domains.legal.source_relation import (
-        LegalSourceRelationVerificationMissingError as LegalSourceRelationVerificationMissingError,
     )
     from polisyos.data_forge.domains.legal.source_relation import (
         LegalSourceScope as LegalSourceScope,
     )
     from polisyos.data_forge.domains.legal.source_relation import (
         LegalSourceTrust as LegalSourceTrust,
-    )
-    from polisyos.data_forge.domains.legal.source_relation import (
-        current_legal_source_relation_disposition as current_legal_source_relation_disposition,
     )
     from polisyos.data_forge.domains.legal.source_relation import (
         persist_legal_source_attestation as persist_legal_source_attestation,
@@ -298,6 +300,9 @@ def search_legal_knowledge_graph(
     top_k: int,
 ) -> list[LegalKnowledgeGraphFact]:
     """Search a published Legal knowledge graph without importing legacy Lex facades."""
+
+    # The public lazy map is a projection, not the gate for the underlying read.
+    from polisyos.data_forge._legal_readiness import require_legal_source_relation_verification
 
     require_legal_source_relation_verification()
 

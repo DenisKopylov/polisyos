@@ -44,14 +44,23 @@ def test_legal_read_api_preserves_candidate_disposition_and_refuses_authority() 
     }
 
 
+@pytest.mark.parametrize("rebind", [False, True], ids=["missing", "replaced"])
 def test_legal_search_refusal_does_not_depend_on_the_public_export_map(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rebind: bool
 ) -> None:
     canonical = import_module("polisyos.data_forge.domains.legal.source_relation")
     verifier = "require_legal_source_relation_verification"
     assert getattr(legal, verifier) is getattr(canonical, verifier)
-    monkeypatch.delitem(legal._EXPORTS, verifier)
-    monkeypatch.delitem(vars(legal), verifier)
+    if rebind:
+        monkeypatch.setitem(
+            legal._EXPORTS,
+            verifier,
+            (canonical.__name__, "current_legal_source_relation_disposition"),
+        )
+        monkeypatch.setitem(vars(legal), verifier, lambda: None)
+    else:
+        monkeypatch.delitem(legal._EXPORTS, verifier)
+        monkeypatch.delitem(vars(legal), verifier)
 
     def reject_path_access(_path: Path) -> None:
         pytest.fail("Legal search reached the output path before source relation verification")

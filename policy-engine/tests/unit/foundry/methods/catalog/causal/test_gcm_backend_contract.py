@@ -642,6 +642,12 @@ def test_true_refit_sampling_interval_shrinks_predictive_distribution_does_not(
             )
         interval = output["query_result"].estimator_interval
         validate_persisted_estimator_interval(interval, model, query, store)
+        response = interval.refit_worker_response
+        assert len(response["result"]["bootstrap_models"]) == interval.replicate_count == 80
+        wire = bridge._json_bytes({k: v for k, v in response.items() if k != "parent_observed"})
+        observed = response["parent_observed"]
+        estimated = observed["resource_preflight"]["response_bytes_estimate"]
+        assert len(wire) <= estimated <= observed["max_message_bytes"]
         widths.append(interval.interval[1] - interval.interval[0])
         spans.append(output["query_result"].result_ci[1] - output["query_result"].result_ci[0])
         assert output["envelope"].distribution_family.value == "unknown"

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import os
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
@@ -71,32 +72,18 @@ def _fit_selected_gcm(tmp_path: Path) -> StructuralCausalModelSpec:
         ),
         canon_spec=CanonSpec(forbid_floats=False),
     )
-    configured_worker = os.environ.get("E02_TEST_DOWHY_WORKER_PYTHON")
-    if configured_worker is None and sys.platform != "linux":
-        pytest.skip(
-            "source-bound GCM fitting requires the selected Linux/Python 3.12 DoWhy worker; "
-            "set E02_TEST_DOWHY_WORKER_PYTHON for an explicit worker"
-        )
-    worker_python = (
-        Path(configured_worker)
-        if configured_worker is not None
-        else _worker_directory() / ".venv/bin/python"
-    )
-    assert worker_python.is_file(), "Install the selected locked GCM worker before this test"
     MethodRegistry.get_instance().register(HybridSCMFit, override=True)
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        monkeypatch.setenv("POLISYOS_DOWHY_WORKER_PYTHON", str(worker_python))
-        with causal_worker_execution_context(store=store, source_ref=source):
-            result = run_job(
-                JobSpec(
-                    job_kind="method",
-                    method_fqn=HybridSCMFit.signature.fqn,
-                    input_refs={"scm_fit_data": source},
-                    seed=23,
-                ),
-                cas_root=tmp_path / "cas",
-                method_state=data,
-            )
+    with causal_worker_execution_context(store=store, source_ref=source):
+        result = run_job(
+            JobSpec(
+                job_kind="method",
+                method_fqn=HybridSCMFit.signature.fqn,
+                input_refs={"scm_fit_data": source},
+                seed=23,
+            ),
+            cas_root=tmp_path / "cas",
+            method_state=data,
+        )
     assert not result.issues, result.issues
     assert result.method_result_ref is not None
     payload = from_canonical_bytes(store.get_bytes(result.method_result_ref))
@@ -116,8 +103,23 @@ def _fit_selected_gcm(tmp_path: Path) -> StructuralCausalModelSpec:
 
 
 @pytest.fixture(scope="module")
-def fitted_scm(tmp_path_factory: pytest.TempPathFactory) -> StructuralCausalModelSpec:
-    return _fit_selected_gcm(tmp_path_factory.mktemp("gcm-query"))
+def fitted_scm(tmp_path_factory: pytest.TempPathFactory) -> Iterator[StructuralCausalModelSpec]:
+    """Pin the selected interpreter for fit, persisted readback and query consumers."""
+    configured_worker = os.environ.get("E02_TEST_DOWHY_WORKER_PYTHON")
+    if configured_worker is None and sys.platform != "linux":
+        pytest.skip(
+            "source-bound GCM fitting requires the selected Linux/Python 3.12 DoWhy worker; "
+            "set E02_TEST_DOWHY_WORKER_PYTHON for an explicit worker"
+        )
+    worker_python = (
+        Path(configured_worker)
+        if configured_worker is not None
+        else _worker_directory() / ".venv/bin/python"
+    )
+    assert worker_python.is_file(), "Install the selected locked GCM worker before this test"
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setenv("POLISYOS_DOWHY_WORKER_PYTHON", str(worker_python))
+        yield _fit_selected_gcm(tmp_path_factory.mktemp("gcm-query"))
 
 
 def _manual_scm(*, y_family: MechanismFamily = MechanismFamily.LINEAR) -> StructuralCausalModelSpec:

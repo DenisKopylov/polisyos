@@ -102,6 +102,45 @@ def _json_bytes(value: Any) -> bytes:
     ).encode("utf-8")
 
 
+def _gcm_response_layout_bytes(request: Mapping[str, Any]) -> int:
+    """Estimate the compact wire layout when the coarse v2 projection exceeds capacity.
+
+    Each empirical or residual vector contains one finite number per row. The
+    longest round-trip binary64 JSON spelling has at most 24 ASCII bytes
+    (including sign and exponent). Row IDs are resampled with replacement,
+    so charge even the longest escaped ID on every draw. Keep only the empty
+    vector headers in memory, independently of the number of refits.
+    """
+    basis = request["basis"]
+    graph = request["graph"]["payload"]
+    incoming: dict[str, list[str]] = {name: [] for name in graph["nodes"]}
+    for parent, child in graph["edges"]:
+        incoming[child].append(parent)
+    number = -sys.float_info.max
+    mechanisms: dict[str, Any] = {}
+    for name, parents in incoming.items():
+        if parents:
+            mechanisms[name] = {
+                "parents": parents,
+                "family": "linear_additive_noise",
+                "intercept": number,
+                "coefficients": dict.fromkeys(parents, number),
+                "residual_samples": [],
+                "noise_std": number,
+            }
+        else:
+            mechanisms[name] = {"parents": [], "family": "empirical", "observed_samples": []}
+
+    header = {"mechanisms": mechanisms, "fit_function": "dowhy.gcm.fit", "row_ids": []}
+    row_id_bytes = max((len(_json_bytes(key)) for key in basis["row_ids"]), default=0)
+    # Include a separator for every item, even the last in each vector.
+    per_row = row_id_bytes + 1 + len(incoming) * (len(_json_bytes(number)) + 1)
+    per_model = len(_json_bytes(header)) + 1 + len(basis["rows"]) * per_row
+    models = 1 + len(request["parameters"].get("bootstrap_indices", ()))
+    # Keep the v2 allowance for package versions, reply metadata and binding.
+    return 64 * 1024 + len(_json_bytes(request["source"])) + models * per_model
+
+
 def _resource_estimates(
     request: Mapping[str, Any], request_bytes: int
 ) -> tuple[int, int, int, int]:
@@ -124,6 +163,13 @@ def _resource_estimates(
             + row_id_bytes * (bootstrap_count + 1)
             + output_samples * 32
         )
+        # An already admissible estimate is part of the historical receipt.
+        # Only refine refusals, before either launch or persisted readback.
+        if (
+            estimated_response_bytes > _RESOURCE_PROFILE.max_response_bytes
+            and request_bytes <= _RESOURCE_PROFILE.max_request_bytes
+        ):
+            estimated_response_bytes = _gcm_response_layout_bytes(request)
         estimated_peak_bytes = (
             96 * 1024 * 1024
             + request_bytes * 8

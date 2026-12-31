@@ -3,9 +3,15 @@ title = "Carry observed support and interval evidence into causal reports"
 type = "changed"
 component = "ir-analytics"
 owner = "team-ir"
-summary = "Causal and HTE outputs now distinguish observed treatment support from propensity diagnostics and require provenance for reported ATE intervals."
+summary = "Causal and HTE outputs now distinguish observed treatment support from propensity diagnostics and require provenance for reported ATE intervals. The DoWhy 0.14 linear ATE profile classifies unsupported treatment values or missing groups as invalid input before execution and rechecks the contrast on replay. Oversized GCM estimates are checked against the compact response layout without changing the worker transport ceiling or reducing the requested refits."
 evidence = [
   "src/polisyos/ir/analytics/causal.py",
+  "src/polisyos/foundry/methods/catalog/causal/_dowhy_worker.py",
+  "tests/unit/foundry/methods/catalog/causal/test_dowhy_worker.py",
+  "tests/unit/foundry/methods/catalog/causal/test_gcm_response_capacity.py",
+  "tests/unit/foundry/methods/catalog/causal/test_gcm_backend_contract.py",
+  "tests/unit/foundry/methods/catalog/causal/test_gcm_query.py",
+  "tests/unit/scientist/methods/causal/test_causal_evaluation_node.py",
   "src/polisyos/ir/analytics/hte.py",
   "src/polisyos/ir/analytics/observed_treatment_support.py",
   "schemas/snapshots/ir/causal_effect_report.schema.json",

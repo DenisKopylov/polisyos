@@ -2394,6 +2394,8 @@ def _spawn_worker_with_terminal_outcome(
     **_kwargs: object,
 ) -> None:
     pid = os.getpid()
+    if outcome in {"clean_exit", "reported_error"}:
+        os.write(1, b"worker diagnostic on inherited stdout\n")
     connection.send({"kind": "worker_ready", "pid": pid})
     next_ordinal = _send_stage_result(
         connection,
@@ -2460,7 +2462,7 @@ def _spawn_worker_with_terminal_outcome(
 def test_closeout_cli_requires_clean_worker_completion(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
+    capfd: pytest.CaptureFixture[str],
     mode: str,
     outcome: str,
     expected_issue: str | None,
@@ -2533,7 +2535,10 @@ def test_closeout_cli_requires_clean_worker_completion(
             "json",
         ]
     )
-    report = json.loads(capsys.readouterr().out)
+    captured = capfd.readouterr()
+    report = json.loads(captured.out)
+    if outcome in {"clean_exit", "reported_error"}:
+        assert "worker diagnostic on inherited stdout" in captured.err
 
     if mode == "--write":
         assert report["process_group_clean"] is True

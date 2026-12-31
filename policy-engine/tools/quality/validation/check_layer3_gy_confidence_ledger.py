@@ -24,8 +24,8 @@ import sys
 import tempfile
 import time
 import traceback
-from collections.abc import Callable, Mapping
-from contextlib import AbstractContextManager, suppress
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager, redirect_stdout, suppress
 from dataclasses import asdict, dataclass
 from decimal import ROUND_FLOOR, Decimal, localcontext
 from fractions import Fraction
@@ -5853,20 +5853,24 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = parse_args_for_timing(
-        build_parser(),
-        argv,
-        mode_options=(
-            "--check",
-            "--cold-rederive",
-            "--corrupt-field-drift-check",
-            "--rederive-audit",
-            "--source-flip-mutations",
-            "--warm-closeout",
-            "--write",
-        ),
-    )
+@contextmanager
+def _diagnostics_to_stderr() -> Iterator[None]:
+    """Reserve stdout for one JSON report, including across spawned workers."""
+    sys.stdout.flush()
+    original = os.dup(1)
+    try:
+        os.dup2(2, 1)
+        with redirect_stdout(sys.stderr):
+            yield
+    finally:
+        try:
+            sys.stderr.flush()
+        finally:
+            os.dup2(original, 1)
+            os.close(original)
+
+
+def _cli_report(args: argparse.Namespace) -> dict[str, Any]:
     root = args.repo_root.resolve()
     output = args.output if args.output.is_absolute() else root / args.output
     started = time.monotonic()
@@ -5954,6 +5958,28 @@ def main(argv: list[str] | None = None) -> int:
     report["wall_time_seconds"] = round(time.monotonic() - started, 6)
     if retained_scratch_root is not None:
         report["retained_scratch_root"] = retained_scratch_root.as_posix()
+    return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args_for_timing(
+        build_parser(),
+        argv,
+        mode_options=(
+            "--check",
+            "--cold-rederive",
+            "--corrupt-field-drift-check",
+            "--rederive-audit",
+            "--source-flip-mutations",
+            "--warm-closeout",
+            "--write",
+        ),
+    )
+    if args.output_format == "json":
+        with _diagnostics_to_stderr():
+            report = _cli_report(args)
+    else:
+        report = _cli_report(args)
     if args.output_format == "json":
         print(json.dumps(report, ensure_ascii=False, sort_keys=True))
     elif report["status"] == "pass":
